@@ -46,6 +46,7 @@ type Simulation = ScenarioResponse
 type ScenarioInputs = { downId: string; rushId: string; demand: number }
 type ScenarioRun = { inputs: ScenarioInputs; result: Simulation }
 type Page = 'board' | 'optimizer' | 'scenario'
+const FACTORY_READ_TIMEOUT_MS = 20_000
 const pageFromHash = (): Page => {
   const hash = window.location.hash
   return hash === '#optimizer' ? 'optimizer' : hash === '#scenario' ? 'scenario' : 'board'
@@ -180,10 +181,16 @@ function App() {
     refreshController.current?.abort()
     const controller = new AbortController()
     refreshController.current = controller
+    const timeoutError = new Error('The factory data request timed out. Try refreshing again.')
+    const timeoutId = window.setTimeout(
+      () => controller.abort(timeoutError),
+      FACTORY_READ_TIMEOUT_MS,
+    )
     try {
+      const request: RequestInit = { signal: controller.signal, cache: 'no-store' }
       const [b, catalog] = await Promise.all([
-        api<Board>('/api/flow-board', { signal: controller.signal }),
-        api<CatalogResponse>('/api/catalog', { signal: controller.signal }),
+        api<Board>('/api/flow-board', request),
+        api<CatalogResponse>('/api/catalog', request),
       ])
       if (sequence !== refreshSequence.current) return
       snapshotRevision.current += 1
@@ -206,11 +213,17 @@ function App() {
       setRefreshFailed(false)
       setError('')
     } catch (e) {
-      if (sequence !== refreshSequence.current || (e instanceof Error && e.name === 'AbortError'))
-        return
+      if (sequence !== refreshSequence.current) return
+      const failure = controller.signal.aborted ? controller.signal.reason : e
+      if (failure instanceof Error && failure.name === 'AbortError') return
       setRefreshFailed(true)
-      setError(e instanceof Error ? e.message : 'Could not connect to the IndoFlow API.')
+      setError(
+        failure instanceof Error ? failure.message : 'Could not connect to the IndoFlow API.',
+      )
     } finally {
+      window.clearTimeout(timeoutId)
+      controller.abort()
+      if (refreshController.current === controller) refreshController.current = null
       if (sequence === refreshSequence.current) setLoading(false)
     }
   }, [])

@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
@@ -6,6 +6,7 @@ import App from './App'
 afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 it('shows a loading state while the first snapshot is pending', async () => {
@@ -35,6 +36,48 @@ it('keeps focus on a stable refresh control when retry replaces the connection s
   await userEvent.keyboard('{Enter}')
   expect(screen.getByRole('heading', { name: 'Loading factory data' })).toBeVisible()
   expect(screen.getByRole('button', { name: 'Refresh data' })).toHaveFocus()
+})
+
+it('retains the last snapshot when a factory read stalls and recovers on refresh', async () => {
+  let stallCatalog = false
+  const fetchMock = vi.fn(async (url: string, options: RequestInit) => {
+    if (url === '/api/flow-board') {
+      return Response.json({
+        total_wip_orders: 0,
+        avg_wip_age_hours: 0,
+        queues: [],
+        active_bottleneck_alerts: [],
+      })
+    }
+    if (stallCatalog) {
+      return new Promise<Response>((_, reject) => {
+        options.signal?.addEventListener(
+          'abort',
+          () => reject(new DOMException('Response body cancelled', 'AbortError')),
+          { once: true },
+        )
+      })
+    }
+    return Response.json({ resources: [], work_orders: [] })
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  render(<App />)
+  await screen.findByRole('heading', { name: 'No open work orders' })
+  expect(fetchMock.mock.calls).toHaveLength(2)
+  expect(fetchMock.mock.calls.every(([, options]) => options.cache === 'no-store')).toBe(true)
+
+  vi.useFakeTimers()
+  stallCatalog = true
+  const refresh = screen.getByRole('button', { name: 'Refresh data' })
+  fireEvent.click(refresh)
+  await act(async () => vi.advanceTimersByTimeAsync(20_000))
+  expect(screen.getByRole('alert')).toHaveTextContent('The factory data request timed out')
+  expect(screen.getByRole('heading', { name: 'No open work orders' })).toBeVisible()
+
+  stallCatalog = false
+  await act(async () => fireEvent.click(refresh))
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  expect(screen.getByRole('heading', { name: 'No open work orders' })).toBeVisible()
 })
 
 it('disables schedule actions when there are no schedulable catalog orders', async () => {

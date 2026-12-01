@@ -1,6 +1,6 @@
 # Backend requests for frontend integration
 
-These requests support clearer and safer frontend behavior. They are not implemented by the frontend branch. Please review and implement them in the backend when practical.
+These requests support clearer and safer frontend behavior. Open items require the backend owner. Verified upstream changes list the backend revision that contains them.
 
 ## Priority 1: Explicit dataset safety metadata
 
@@ -10,9 +10,9 @@ Expose `dataset_type`, `dataset_id`, `is_synthetic`, `has_orders`, and `seed_saf
 
 Return supported provenance fields such as `solver_mode` (`CP_SAT`, `HEURISTIC`, or `FEASIBLE_FALLBACK`), `solver_status`, `solve_elapsed_ms`, and `feasible`. Return objective and optimality gap only where the solver can support them accurately. The frontend must not describe a feasible result as optimal without this evidence.
 
-## Priority 1: Scenario lock preservation
+## Verified upstream: Scenario lock preservation
 
-Source review on 2026-11-19 found that `_order_specs()` copies `locked_resource_id` and `locked_until_hour` into `OrderSpec` (`main.py`), but the scenario reconstruction in `simulate_schedule()` creates new `OrderSpec` values without either field (`main.py`, scenario mapping). Please preserve both fields when constructing scenario specs and add a backend regression test for locked orders. Also verify that a scenario with no changes preserves baseline order inputs and document intentional transformations in the contract. This finding is source-confirmed; no backend request was made to reproduce it.
+Backend commit `3e24543` preserves `locked_resource_id` and `locked_until_hour` in `simulate_schedule()`. At `d9ae616`, the test `test_simulation_keeps_locked_wip_and_excludes_quality_hold` passed. The frontend branch's backend snapshot predates this change. Document the remaining intentional transformations from baseline inputs in the scenario contract.
 
 ## Priority 2: Validate scenario rush orders against schedulable orders
 
@@ -34,7 +34,7 @@ If the API supports it, add paginated work-order detail, process routes, stage q
 
 ## Production access boundary
 
-The current browser client is for local demonstration. Before any public frontend, provide user-level authentication or a trusted server-side proxy. Do not expose shared admin or API tokens to browser JavaScript.
+The frontend uses same-origin `/api` requests. Backend `d9ae616` requires a PostgreSQL database and distinct regular and admin tokens in production. The production integration owner must set a user access policy, enforce it on a trusted server for API requests, and keep both backend tokens server-side. Verify allowed and denied access with the production database and intended users before opening the app to factory users. Local browser checks use isolated SQLite.
 
 ## Permission-cleared historical MIM snapshot
 
@@ -50,7 +50,6 @@ These are proposed additions. The current frontend does not consume them. Preser
 | --- | --- | --- |
 | Identify a safe demo dataset | Add metadata to `GET /api/catalog`, for example `{"dataset_type":"synthetic","is_synthetic":true,"seed_safe":true}`. Derive safety on the server. | Restrict seed controls to an explicitly enabled local demo and ask before resetting records. |
 | Identify a solve method | Add optional per-run metadata to the optimization and simulation responses, for example `{"solver_mode":"HEURISTIC","solve_elapsed_ms":320}`. Report the actual method and elapsed time. | Label schedules as model outputs. Leave optimality and solve duration unspecified. |
-| Preserve scenario locks | Keep the simulation response shape. Carry each original lock through scenario reconstruction and test the no-change case with a locked fixture. | Treat scenario output as advisory and disclose the model limit. |
 | Explain metric definitions | Add an optional `metric_definition_version` alongside returned metrics. Document units, horizon and included order population for each version. | Display the returned values and explain the known reference and horizon. |
 | Identify the input snapshot | Return an optional opaque `input_snapshot_id` with schedule versions. Specify whether IDs change after a factory edit or a reseed. | Keep comparisons tied to their returned result in this browser session. |
 | Support order drill-down | Propose a paginated route with stable order IDs, route stages, and queue timestamps with units and origin. Agree on the included statuses before implementation. | Use the available catalog and operation fields only. |

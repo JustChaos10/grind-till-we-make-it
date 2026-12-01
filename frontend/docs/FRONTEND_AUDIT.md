@@ -57,9 +57,17 @@ The results above describe the original fixture review. The current review uses 
 
 The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separately against 1,512 observed production intervals. A populated solver and browser review requires [approved historical metal injection molding records](BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot).
 
+## Production review
+
+The production build passed, as did frontend lint and all 75 frontend tests. The build emitted 286 kB JavaScript and 38 kB CSS before HTTP compression. In a separate checkout of backend `d9ae616`, Ruff and all 30 backend tests passed. The backend test run emitted a Starlette test-client deprecation warning about `httpx`.
+
+Edge at 390 × 844 loaded the built assets and read factory data through a temporary same-origin relay backed by an isolated, empty SQLite database. The relay authenticated to the backend. Requests made without its credential returned HTTP 401. A stalled catalog read showed the timeout message after 20 seconds, kept the last successful screen visible, and allowed retry. The next refresh cleared the error. Browser API traffic used GET with no bearer header, and the browser recorded no JavaScript page errors.
+
+The backend production startup checks require PostgreSQL and both backend credentials. The local relay check provides evidence for the browser and API contract. Production verification still needs an approved user access policy, the corresponding server-side authentication boundary, tests against PostgreSQL, and a workload representative of the intended factory. See [production access requirements](BACKEND_REQUESTS.md#production-access-boundary).
+
 ## Backend requests
 
-Requests for the backend owner are listed in `BACKEND_REQUESTS.md`. They include explicit dataset safety metadata, solver provenance, scenario lock preservation/regression coverage, metric formulas and time origin, and stronger schedule provenance. No backend behavior was changed to fill these gaps.
+The open requests in `BACKEND_REQUESTS.md` include dataset safety metadata, solver provenance, rush-order validation, metric formulas and time origin, and stronger schedule provenance. Backend `d9ae616` preserves scenario locks and passes its regression test.
 
 ## Run locally (Windows PowerShell)
 
