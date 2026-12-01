@@ -4,7 +4,9 @@ import { layoutScheduleRow, scheduleEndHour } from '../src/scheduleRange.ts'
 
 const dataset = JSON.parse(readFileSync(process.argv[2], 'utf8'))
 const rows = Object.entries(dataset)
-assert.equal(rows.length, 56)
+const includeErp = process.argv.includes('--include-erp')
+assert.equal(rows.length, includeErp ? 87 : 56)
+assert.equal(rows.filter(([name]) => name.startsWith('ERP ')).length, includeErp ? 31 : 0)
 let count = 0
 let overlapRows = 0
 
@@ -36,4 +38,5 @@ for (const [name, observations] of rows) {
   if (peak > 1) overlapRows += 1
 }
 
+assert.equal(count, includeErp ? 6046 : 1512)
 console.log(`PASS: ${count} observed intervals in ${rows.length} rows, ${overlapRows} with overlaps`)

@@ -7,8 +7,9 @@ Use the checks below to verify Gantt layout and browser interactions with publis
 - Gabriel Azevedo David, Kaiser Werlly Miranda Monson, and Celso de Araujo Soares Junior published a bottling-line downtime log. The check uses all 1,388 records across 55 days. It converts the recorded Excel wall-clock fractions to hours within each recorded day and checks the recorded duration. [Zenodo record](https://zenodo.org/records/18146866)
 - Frank Engelmann and Robert H. Schmitt published CNC machine telemetry from series production. The November 26, 2021 file contains 12,388 readings. The check derives 124 observed spans by joining adjacent readings with the same phase and a positive gap of at most five seconds. It skips 225 adjacent pairs at phase changes, duplicate timestamps, or longer gaps. [Zenodo record](https://zenodo.org/records/10853254)
 - Duygu Yilmaz Eroglu published a textile scheduling instance with 100 orders, 5 families, 10 machines, and 25 family changeover entries. The check verifies unique IDs and family references. The file has no realized machine assignments or operation timestamps. [Zenodo record](https://zenodo.org/records/15487235)
+- Dafna Levy published recorded activity from a manufacturing ERP system. The check uses 4,534 positive-duration events across 31 recorded resources and 225 cases from January through March 2012. It excludes nine zero-duration events and checks the publisher's archive checksum. [4TU.ResearchData record](https://doi.org/10.4121/uuid:68726926-5ac5-4fab-b873-ee76ea412399)
 
-The shared layout passed on 1,512 time intervals across 56 rows. One row contained overlapping events. The check verified bar coordinates against record timestamps, separation of overlapping events, and lane count against independently measured peak concurrency.
+The shared layout passed on 6,046 time intervals across 87 rows. Twenty rows contained overlapping events. The smaller bottling and CNC run also passed with 1,512 intervals across 56 rows and one row with overlaps. The check verified bar coordinates against record timestamps, separation of overlapping events, and lane count against independently measured peak concurrency.
 
 ## Run in PowerShell
 
@@ -20,10 +21,13 @@ New-Item -ItemType Directory -Force -Path $dataPath | Out-Null
 curl.exe --fail --location --output (Join-Path $dataPath 'production_raw.xlsx') 'https://zenodo.org/records/18146866/files/production_raw.xlsx?download=1'
 curl.exe --fail --location --output (Join-Path $dataPath 'Data_from_2021-11-26.csv') 'https://zenodo.org/records/10853254/files/Data_from_2021-11-26.csv?download=1'
 curl.exe --fail --location --output (Join-Path $dataPath 'textile-dataset.rar') 'https://zenodo.org/records/15487235/files/Dataset.rar?download=1'
+curl.exe --fail --location --output (Join-Path $dataPath 'manufacturing-erp.zip') 'https://data.4tu.nl/file/12697997/24045434'
 tar.exe -xf (Join-Path $dataPath 'textile-dataset.rar') -C $dataPath Dataset/Data_i100_f5_k10
-python scripts/public_data_records.py $dataPath
-node scripts/validate-public-timeline.mjs (Join-Path $dataPath 'observed-timeline.json')
+python scripts/public_data_records.py $dataPath --include-erp
+node scripts/validate-public-timeline.mjs (Join-Path $dataPath 'observed-timeline.json') --include-erp
 ```
+
+Omit `--include-erp` from both commands to repeat the smaller run.
 
 ## Browser measurement
 
@@ -35,14 +39,14 @@ python scripts/measure-public-gantt.py (Join-Path $dataPath 'observed-timeline.j
 
 The runner builds the app's Gantt component and styles in a local test page. Source groups supply the row labels, and record IDs identify the intervals. The source records do not carry order due dates. The browser checks that the bars announce “Status unavailable” and that both status filters exclude them. It reaches the last page, confirms that each page renders at most 100 bars, and checks zoom, resource filtering and filter reset at each viewport.
 
-The table shows the median and maximum in milliseconds from five runs per viewport in headless Edge 158 on this Windows PC. Initial render starts immediately before React mount and ends two animation frames after the bars enter the page. Interactions are measured from the browser event through two animation frames. Each resulting state is verified separately. These measurements cover the component with local records and exclude download, API and solver time.
+The table shows the median and maximum in milliseconds from five runs per viewport with 6,046 intervals in headless Edge 158 on this Windows PC. Initial render starts immediately before React mount and ends two animation frames after the bars enter the page. Interactions are measured from the browser event through two animation frames. Each resulting state is verified separately. These measurements cover the component with local records and exclude download, API and solver time.
 
 | Viewport | Initial render | Next page | Zoom | Resource filter | Clear filters |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop 1440 × 900 | 30.7 / 215.3 | 10.6 / 13.2 | 6.6 / 7.8 | 9.4 / 21.0 | 10.2 / 10.7 |
-| Laptop 1280 × 800 | 28.1 / 66.8 | 10.4 / 12.8 | 7.1 / 7.7 | 9.4 / 9.7 | 9.8 / 10.5 |
-| Tablet 768 × 1024 | 29.7 / 67.1 | 10.5 / 12.5 | 6.6 / 7.6 | 9.3 / 9.7 | 9.8 / 10.2 |
-| Phone 390 × 844 | 31.9 / 67.1 | 10.5 / 13.7 | 6.2 / 6.4 | 9.3 / 9.9 | 9.7 / 10.2 |
+| Desktop 1440 × 900 | 85.7 / 233.9 | 14.8 / 17.6 | 9.1 / 12.3 | 12.7 / 19.2 | 14.3 / 15.3 |
+| Laptop 1280 × 800 | 95.0 / 118.9 | 14.2 / 16.6 | 9.0 / 11.1 | 12.6 / 18.7 | 13.8 / 14.7 |
+| Tablet 768 × 1024 | 98.5 / 122.8 | 15.0 / 17.4 | 9.0 / 10.0 | 12.7 / 19.1 | 13.9 / 15.0 |
+| Phone 390 × 844 | 96.0 / 117.2 | 14.8 / 17.0 | 8.3 / 9.2 | 12.9 / 18.7 | 13.8 / 14.8 |
 
 ## Verify an approved historical snapshot
 

@@ -1,12 +1,13 @@
 """Check the published manufacturing files and emit observed timeline intervals."""
 
+import argparse
 import csv
 from collections import defaultdict
 from datetime import datetime, timedelta
 from hashlib import md5
+from io import TextIOWrapper
 import json
 from pathlib import Path
-import sys
 from xml.etree import ElementTree
 from zipfile import ZipFile
 
@@ -89,16 +90,54 @@ def check_textile(directory):
     print("Textile: verified 100 orders, 5 families, 10 machines and 25 setup pairs")
 
 
-def main(directory):
+def erp_rows(path):
+    timestamp_format = "%Y/%m/%d %H:%M:%S.%f"
+    with ZipFile(path) as archive, archive.open("Production_Data.csv") as data:
+        records = [
+            (
+                line,
+                row["Resource"],
+                datetime.strptime(row["Start Timestamp"], timestamp_format),
+                datetime.strptime(row["Complete Timestamp"], timestamp_format),
+            )
+            for line, row in enumerate(csv.DictReader(TextIOWrapper(data, encoding="utf-8-sig")), 2)
+        ]
+    origin = min(start for _, _, start, _ in records)
+    resources = defaultdict(list)
+    zero_duration = 0
+    for line, resource, start, end in records:
+        assert resource and end >= start, f"Invalid ERP interval on CSV line {line}"
+        if end == start:
+            zero_duration += 1
+            continue
+        resources[f"ERP {resource}"].append(interval(
+            f"ERP row {line}",
+            (start - origin).total_seconds() / 3600,
+            (end - origin).total_seconds() / 3600,
+        ))
+    assert len(records) == 4543 and zero_duration == 9 and len(resources) == 31
+    print(f"ERP: {len(records) - zero_duration} intervals across {len(resources)} resources; "
+          f"{zero_duration} records with zero duration excluded")
+    return resources
+
+
+def main(directory, include_erp):
     workbook = verified(directory / "production_raw.xlsx", "d9c095d5eba8706ac7dda92af63f5c35")
     cnc = verified(directory / "Data_from_2021-11-26.csv", "a224915e93e797404117230811f2c077")
     verified(directory / "textile-dataset.rar", "64008b541a8207b2ad04d985bfc6d7aa")
     check_textile(directory / "Dataset/Data_i100_f5_k10")
     rows = bottling_rows(workbook) | cnc_rows(cnc)
+    if include_erp:
+        erp = verified(directory / "manufacturing-erp.zip", "46174bf470258f9895dd153c78bc8b61")
+        rows.update(erp_rows(erp))
     output = directory / "observed-timeline.json"
     output.write_text(json.dumps(rows), encoding="utf-8")
     print(f"Observed records: {output}")
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("--include-erp", action="store_true", help="Include the 4TU production event log.")
+    args = parser.parse_args()
+    main(args.directory, args.include_erp)
