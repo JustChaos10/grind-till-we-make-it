@@ -1,7 +1,16 @@
+import type { SolverProvenance } from './types'
+
 export const fmt = (value: number | null | undefined, digits = 1) =>
   value == null || !Number.isFinite(value)
     ? '—'
     : value.toLocaleString(undefined, { maximumFractionDigits: digits })
+
+export function solverSummary(run: SolverProvenance) {
+  const method =
+    { FIFO_BASELINE: 'FIFO baseline', CP_SAT: 'CP-SAT', HEURISTIC: 'Heuristic' }[run.method] ??
+    run.method
+  return `${method} · ${run.solver_status.replaceAll('_', ' ').toLowerCase()} · ${fmt(run.solve_elapsed_ms, 2)} ms`
+}
 
 export class ApiError extends Error {
   detail: unknown

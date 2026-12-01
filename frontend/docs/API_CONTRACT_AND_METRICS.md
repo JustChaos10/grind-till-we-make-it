@@ -1,6 +1,6 @@
 # IndoFlow — API Contract, Metric Dictionary and Frontend Truth Rules
 
-**Reviewed from:** `main.py`, `domain.py`, `models.py`, `schedule_utils.py`, `baseline.py`, `solver.py`, `seed.py` and `frontend/src/App.tsx` in repository `JustChaos10/grind-till-we-make-it`, revision `6bd4c7e` on 2026-11-19. This is a **snapshot**: inspect current server code/OpenAPI on every new implementation session.
+Reviewed against `main.py`, `provenance.py`, `planner_web.py`, `schedule_utils.py` and `frontend/src/App.tsx` on 2026-12-01. The API schema and source define the complete response shapes.
 
 This is not a manufacturing system specification or a guarantee about actual Indo-MIM operations. It is the **current example backend contract** to help a frontend engineer avoid accidentally inventing data or promising things the solver cannot establish.
 
@@ -10,8 +10,8 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 
 - **Local development:** Python 3.12+; `APP_ENV=development`; SQLite default `indoflow.db`. Prefer isolated `DATABASE_URL=sqlite+aiosqlite:///./indoflow-demo.db` for all synthetic demo activity.
 - **Local frontend:** Vite dev server proxy forwards `/api` and `/health` to `http://127.0.0.1:8000`.
-- **Production API:** requires `APP_ENV=production`, PostgreSQL, `INDOFLOW_API_TOKEN`, `INDOFLOW_ADMIN_TOKEN`; its seed endpoint is disabled by default. The current browser frontend does **not** provide safe production authentication.
-- **Never** put a shared API token in browser JS, `VITE_*`, or `localStorage`. A trusted reverse proxy/BFF or user-based auth is future backend work.
+- The production API requires `APP_ENV=production`, PostgreSQL and distinct API and administrator tokens. Its seed endpoint is disabled by default.
+- The [planner gateway](../../docs/PLANNER_WEB_ACCESS.md) authenticates named users over HTTPS and supplies the API token server-side. Keep both backend tokens out of browser code, `VITE_*`, and browser storage. Administrator imports use the API directly through the trusted integration boundary.
 
 ### Existing endpoints
 
@@ -20,11 +20,17 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /health` | none | `{ status: 'ready', service: 'IndoFlow' }` or HTTP 503 | Readiness includes DB query |
 | `GET /health/live` | none | `{ status: 'alive', service: 'IndoFlow' }` | Process liveness only, not DB readiness |
 | `GET /api/flow-board` | none | WIP counters, queue data, alerts | May return valid zero-filled board with empty database |
-| `GET /api/catalog` | none | Resource and active-ish order labels/IDs | No separate part/plant details endpoint |
-| `POST /api/schedule/optimize` | JSON `time_limit_seconds` | Comparison + two timelines + late-order explanations | Persists **schedule versions**, not mutations to work orders |
+| `GET /api/catalog` | none | Resource IDs and schedulable order IDs | Used by scenario controls |
+| `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
+| `GET /api/import/freshness` | none | Recent imports with source and receipt times, counts and row errors | Source timestamps come from the importer |
+| `GET /api/work-orders` | `limit` and `offset` | Orders and route stages across all statuses | Paginated operational detail |
+| `GET /api/schedules` and `GET /api/schedules/{id}` | `limit` and `offset` for the list | Saved schedule versions and per-version modeled operation detail | Shows provenance when it was stored |
+| `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
+| `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Does **not** persist scenario; uses synthetic/loaded data |
-| `POST /api/seed` | no body | message + resource/part/order counts | **Deletes existing factory + saved schedule records** in current DB |
+| `POST /api/seed?only_safe=true` | no body | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
+| `POST /api/import/resources` and `POST /api/import/calendar` | JSON rows | Row-level results for machine capability and calendar imports | Admin authentication. Production imports require `X-Source-Timestamp`. |
 
 ## B. `GET /api/flow-board`
 
@@ -152,7 +158,7 @@ type OptimizeResponse = {
 }
 ```
 
-**Terminology:** The baseline is a simple `NAIVE_ERP` FIFO-like model that sends orders through sintering separately; it is **not a measured Indo-MIM ERP schedule**. UI should say `Illustrative FIFO reference`, not `current plant schedule`. Current solver may use CP-SAT, a deterministic fallback, or at >=300 active orders a dispatch heuristic. Backend response does not expose a reliable globally optimal status/gap. Use `Proposed schedule` rather than claiming proven optimum.
+The baseline is an illustrative `NAIVE_ERP` FIFO reference that sends orders through sintering separately. The proposed solve reports its actual method and status. At 300 or more active orders, the solver uses a dispatch heuristic. Use `Proposed schedule` for the result and keep solver status scoped to the model that produced it.
 
 ## E. `POST /api/schedule/simulate`
 
@@ -178,7 +184,7 @@ Example safe no-change request:
 }
 ```
 
-The backend implements **scenario quantities multiplied by `1 + demand_spike_pct/100`**, rounded upward. It doesn't add new independent forecast orders. Rush IDs become priority 5 and get a due time capped at 24 relative hours. Down resources are excluded for the scenario. In this snapshot, its scenario-transformation code reconstructs `OrderSpec` objects **without copying the original `locked_resource_id` and `locked_until_hour`**. This could change results even for a nominal no-change scenario when there are locked orders. **Do not claim zero-input scenarios are guaranteed to be numerically identical to reference; document this potential modeling issue for the backend collaborator if reproduced.** Don't patch the backend without approval.
+The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rounds up. Eligible rush orders become priority 5 and get a due time capped at 24 relative hours. The API returns HTTP 422 for unknown, completed and quality-hold rush order IDs. It excludes down resources and preserves resource assignment and lock time for locked work in progress.
 
 Response:
 
@@ -289,22 +295,9 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 
 **Confidence:** `Results depend on synthetic input durations, compatibility rules and available machine data.`
 
-## J. Recommended backend change requests, not frontend implementation
+## J. Audit limits
 
-Give the backend collaborator requests in a document, including priority and exact contract:
-
-1. **Solver provenance:** `solver_mode` (`CP_SAT`, `HEURISTIC`, `FEASIBLE_FALLBACK`), `solver_status`, `solve_elapsed_ms`, `feasible`, objective/gap if supported and trustworthy, so the UI doesn't imply optimality.
-2. **Run timestamps / planning origin:** explicit ISO timestamp and zone if future absolute-time labels are wanted.
-3. **Factory-empty metadata:** explicit `dataset_type`, `dataset_id`, `is_synthetic`, `has_orders`, `seed_safe`/demo-only safety gating instead of inferring solely from board count.
-4. **Metric definitions:** expose objective, comparison baseline provenance and detailed formulas/version for auditability.
-5. **Scenario lock preservation:** investigate whether scenario `OrderSpec` drops `locked_resource_id`/`locked_until_hour`, including null-change scenario behavior.
-6. **Full per-order detail / drilldown:** paginated work-order attributes, process route and approvals, if real planner work demands it.
-7. **Per-stage constraint evidence:** queue age bands, utilization time denominators, operation waiting times, genuine bottleneck evidence (not just largest busy-hours resource).
-8. **Auth and secure imports:** non-browser admin token exposure, scoped role auth, trusted BFF/proxy for production.
-9. **Saved schedule history and deterministic provenance:** filters for versions/results; audit trail and stable seed/snapshot ID.
-10. **Generic industry routing:** versioned workflow templates only after actual customer discovery and backend support.
-
-These are **future requests**, not existing features. Do not assume implementation or independently edit backend to create them.
+Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Absolute planning timestamps, observed queue entry and exit times, and calibrated utilization denominators require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
 
 ---
 

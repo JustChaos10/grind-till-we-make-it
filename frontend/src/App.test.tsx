@@ -10,14 +10,16 @@ const emptyBoard = {
   active_bottleneck_alerts: [],
 }
 
-function mockApi() {
+function mockApi(datasetType = 'empty', seedSafe = true) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input)
     const body = path.endsWith('/api/flow-board')
       ? emptyBoard
       : path.endsWith('/api/catalog')
         ? { resources: [], work_orders: [] }
-        : { message: 'Synthetic demo data loaded' }
+        : path.endsWith('/api/factory/metadata')
+          ? { dataset_type: datasetType, seed_safe: seedSafe }
+          : { message: 'Synthetic demo data loaded' }
     return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
   })
   vi.stubGlobal('fetch', fetchMock)
@@ -272,7 +274,7 @@ describe('frontend data states', () => {
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/seed'))).toBe(false)
   })
 
-  it('keeps the label from a confirmed synthetic seed until the catalog changes', async () => {
+  it('does not infer dataset identity from a seed or catalog', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
     const fetchMock = mockApi()
     vi.spyOn(window, 'confirm').mockReturnValue(true)
@@ -283,21 +285,30 @@ describe('frontend data states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load synthetic example' }))
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/seed',
+        '/api/seed?only_safe=true',
         expect.objectContaining({ method: 'POST' }),
       ),
     )
-    expect(await screen.findByText('Synthetic demo · no live ERP')).toBeVisible()
+    expect(await screen.findByText('API data · no live ERP')).toBeVisible()
 
     fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-    expect(await screen.findByText(/^Updated /)).toBeVisible()
-    expect(screen.getByText('Synthetic demo · no live ERP')).toBeVisible()
+    expect(await screen.findByText(/^Fetched /)).toBeVisible()
+    expect(screen.getByText('API data · no live ERP')).toBeVisible()
 
     fetchMock.mockImplementation(async (input) =>
       Response.json(String(input).endsWith('/api/catalog') ? makeCatalog() : emptyBoard),
     )
     fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
     expect(await screen.findByText('API data · no live ERP')).toBeVisible()
+  })
+
+  it('shows the API dataset classification and respects its demo reset guard', async () => {
+    vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
+    mockApi('mixed', false)
+    render(<App />)
+
+    expect(await screen.findByText('Synthetic and imported data · no live ERP')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Load synthetic example' })).toBeNull()
   })
 
   it('does not seed when the user cancels the confirmation', async () => {
@@ -310,7 +321,7 @@ describe('frontend data states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load synthetic example' }))
 
     expect(window.confirm).toHaveBeenCalledOnce()
-    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/seed'))).toBe(false)
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/seed'))).toBe(false)
     expect(screen.getByText('API data · no live ERP')).toBeVisible()
   })
 
@@ -530,7 +541,7 @@ describe('frontend data states', () => {
       resolveRefresh?.({ ok: true, json: async () => emptyBoard } as Response)
     })
     expect(screen.queryByText('Refreshing API data…')).toBeNull()
-    expect(screen.getByText(/^Updated /)).toBeTruthy()
+    expect(screen.getByText(/^Fetched /)).toBeTruthy()
   })
 
   it('does not let an older refresh replace a newer API snapshot', async () => {
@@ -893,6 +904,49 @@ describe('frontend data states', () => {
     ).toHaveLength(1)
   })
 
+  it('reuses the optimization key after a failed request and starts a new key on request', async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _options?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith('/api/schedule/optimize'))
+        return Response.json({ detail: 'Try again' }, { status: 503 })
+      return Response.json(
+        path.endsWith('/api/flow-board') ? { ...emptyBoard, total_wip_orders: 1 } : makeCatalog(),
+      )
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
+    await screen.findByRole('button', { name: 'Retry optimization' })
+    fireEvent.click(screen.getByRole('button', { name: 'Retry optimization' }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/api/schedule/optimize')),
+      ).toHaveLength(2),
+    )
+    await screen.findByRole('button', { name: 'Retry optimization' })
+    const calls = fetchMock.mock.calls.filter(([path]) =>
+      String(path).endsWith('/api/schedule/optimize'),
+    )
+    const key = (calls[0][1] as RequestInit).headers as Record<string, string>
+    expect(
+      ((calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
+    ).toBe(key['Idempotency-Key'])
+    fireEvent.click(screen.getByRole('button', { name: 'start a new optimization' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Run optimization' }))
+    await waitFor(() =>
+      expect(
+        fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/api/schedule/optimize')),
+      ).toHaveLength(3),
+    )
+    const latest = fetchMock.mock.calls.filter(([path]) =>
+      String(path).endsWith('/api/schedule/optimize'),
+    )[2]
+    expect(
+      ((latest[1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
+    ).not.toBe(key['Idempotency-Key'])
+  })
+
   it('posts one optimizer request and labels the API result as a proposed schedule', async () => {
     let finishOptimize: ((response: Response) => void) | undefined
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -1077,7 +1131,7 @@ describe('frontend data states', () => {
     expect(
       screen.getByText('The latest optimization failed. Showing the last successful result.'),
     ).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Run optimization' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Retry optimization' }))
     await act(async () => finish?.(Response.json(result)))
     expect(
       screen.queryByText('The latest optimization failed. Showing the last successful result.'),

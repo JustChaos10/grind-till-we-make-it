@@ -49,6 +49,7 @@ it('retains the last snapshot when a factory read stalls and recovers on refresh
         active_bottleneck_alerts: [],
       })
     }
+    if (url === '/api/factory/metadata') return new Response(null, { status: 404 })
     if (stallCatalog) {
       return new Promise<Response>((_, reject) => {
         options.signal?.addEventListener(
@@ -63,7 +64,11 @@ it('retains the last snapshot when a factory read stalls and recovers on refresh
   vi.stubGlobal('fetch', fetchMock)
   render(<App />)
   await screen.findByRole('heading', { name: 'No open work orders' })
-  expect(fetchMock.mock.calls).toHaveLength(2)
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    '/api/flow-board',
+    '/api/catalog',
+    '/api/factory/metadata',
+  ])
   expect(fetchMock.mock.calls.every(([, options]) => options.cache === 'no-store')).toBe(true)
 
   vi.useFakeTimers()

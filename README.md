@@ -45,15 +45,15 @@ Use a dedicated demo database so loading synthetic factory records cannot replac
 
    The frontend requires Node.js 20.19+ or 22.12+.
 
-3. Open the Vite URL shown in the terminal (usually `http://localhost:5173`) and choose **Load synthetic demo data**. The app asks before seeding. This deletes and recreates factory and saved schedule rows in the API database. Continue only after confirming the API in step 1 uses the dedicated `indoflow-demo.db` database.
+3. Open the Vite URL shown in the terminal (usually `http://localhost:5173`) and choose **Load synthetic demo data**. This button is available when the factory metadata confirms that the database is empty or contains verified synthetic data. The app asks before replacing the demo records and saved schedules. Use the dedicated `indoflow-demo.db` database from step 1.
 4. Walk through **Flow board**, **Schedule optimizer**, and **Scenario lab**. Try taking a furnace or CNC machine offline, then compare the impact.
 
 The local app uses the API's development mode and same-origin Vite proxy. Do not point it at a production database. The frontend is a local demo client; it does not store or expose a production API token.
 
-The frontend seeding button stays disabled unless `VITE_ENABLE_DEMO_SEED=true` is set before Vite starts. This flag only enables the demo button; it does not make an unsafe API database safe. The direct API request below bypasses the frontend confirmation, so use it only after the same database checks:
+Set `VITE_ENABLE_DEMO_SEED=true` before Vite starts to allow the demo button. The API checks database safety again before replacing any rows. To request the same guarded action directly in development, run the following command.
 
 ```powershell
-curl.exe -X POST http://127.0.0.1:8000/api/seed
+curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true"
 ```
 
 **The seed endpoint deletes existing factory and schedule rows before inserting synthetic demo data. It is disabled in production by default. Never enable it on a production database containing real data.**
@@ -62,6 +62,8 @@ curl.exe -X POST http://127.0.0.1:8000/api/seed
 
 - `GET /health` checks database readiness; `GET /health/live` checks process liveness.
 - `GET /api/flow-board` returns current WIP queues.
+- `GET /api/factory/metadata` identifies the current dataset and reports seed safety.
+- `GET /api/work-orders`, `GET /api/schedules` and `GET /api/schedules/{id}` provide order and saved schedule details. `GET /api/provenance/metrics` describes the metric formulas and time origin.
 - `POST /api/schedule/optimize` compares baseline and optimized schedules and persists both runs.
 - `POST /api/schedule/simulate` evaluates a downtime, rush-order, or demand scenario without persisting it.
 - `POST /api/import/erp-csv` imports valid work orders from a `text/csv` request body and reports rejected rows with row numbers and reasons.
@@ -74,7 +76,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/schedule/optimize `
   -d '{"time_limit_seconds":5}'
 ```
 
-The simulation endpoint accepts `down_resource_ids`, `rush_order_ids`, `demand_spike_pct`, and `time_limit_seconds`. Use IDs returned by the API.
+The simulation endpoint accepts `down_resource_ids`, `rush_order_ids`, `demand_spike_pct`, and `time_limit_seconds`. Use IDs returned by the API. To retry an optimization request, send the same `Idempotency-Key` header and request body. A changed request with the same key returns HTTP 409.
 
 Production CSV imports use the administrator bearer token. Missing recipe IDs are inferred from the normalized alloy family; invalid rows are logged and isolated from valid rows. Files must have unique headers and explicit `plant` and `segment` values, and are limited to 5 MiB and 10,000 rows. Supported columns include `wo_number`, `sku_code`, `plant`, `part_name`, `segment`, `alloy_family`, `sintering_recipe_id`, `quantity`, `due_date_hours`, `priority`, `current_stage`, `process_route`, `molding_cycle_mins`, `debinding_cycle_mins`, `sintering_cycle_mins`, `cnc_machining_cycle_mins`, `finishing_cycle_mins`, `wip_age_hours`, `requires_machining`, and `tool_id`. New SKUs must include valid positive cycle times for every stage in their route; existing SKUs use the registered part master and reject conflicting supplied values. `process_route` is optional and uses `>` between ordered stage names, such as `Molding > Debinding > Sintering > Finishing`.
 
@@ -98,7 +100,7 @@ The repository includes a Render Blueprint (`render.yaml`), Dockerfile, PostgreS
 
 The Render Blueprint starts with only local development CORS origins. Set `CORS_ORIGINS` to the exact trusted frontend or proxy origin when you deploy that layer. A browser app cannot safely hold the shared API bearer token: put a trusted server-side proxy or proper user authentication in front of browser requests before exposing the API to a public frontend.
 
-The current project supplies the API, deployment infrastructure, and a local React demo client. The frontend is not deployed, has no user-level authentication, and is not configured to safely call a token-protected public API. Production requires a trusted server-side frontend/API proxy or user authentication, a factory data connector, and validation against representative plant data and operational constraints before schedules are used to make shop-floor decisions.
+The [planner gateway](docs/PLANNER_WEB_ACCESS.md) serves the built frontend and allowlisted API routes on the same origin. It authenticates named planners and keeps backend credentials on the server. Before shop-floor use, verify approved accounts, import approved production data, and validate plant routings, calendars and model outputs with a plant planner.
 
 ## Configuration
 

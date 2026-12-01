@@ -367,7 +367,8 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
             if action:
                 expect(page.get_by_role('button', name=action, exact=True)).to_be_disabled()
 
-        assert set(requests) == {('GET', '/api/flow-board'), ('GET', '/api/catalog')}, requests
+        assert set(requests) == {('GET', '/api/flow-board'), ('GET', '/api/catalog'),
+                                 ('GET', '/api/factory/metadata')}, requests
         accessibility.detach()
         page.close()
         print(f'PASS: {device} ({width}×{height}), loading, empty screens, keyboard actions, refresh and outage recovery, live regions, forced colors, read-only API')
@@ -454,9 +455,10 @@ def main():
                 seen = []
                 fail_first = args.synthetic
                 allowed = {('GET', '/api/flow-board'), ('GET', '/api/catalog'),
+                           ('GET', '/api/factory/metadata'),
                            ('POST', '/api/schedule/optimize'), ('POST', '/api/schedule/simulate')}
                 if args.synthetic:
-                    allowed.add(('POST', '/api/seed'))
+                    allowed.add(('POST', '/api/seed?only_safe=true'))
 
                 def route_api(route):
                     req = route.request
@@ -475,10 +477,7 @@ def main():
                 page.goto(web_url)
                 if args.synthetic:
                     expect(page.get_by_role('alert')).to_contain_text('Smoke test outage')
-                    seed_button = page.get_by_role('button', name='Load synthetic demo data')
-                    expect(seed_button).to_be_disabled()
-                    expect(seed_button).to_have_attribute('aria-describedby', 'welcome-seed-help')
-                    expect(page.locator('#welcome-seed-help')).to_be_visible()
+                    expect(page.get_by_role('button', name='Load synthetic demo data')).to_have_count(0)
                     fail_first = False
                     retry = page.get_by_role('button', name='Retry API connection')
                     retry.focus()
@@ -494,7 +493,7 @@ def main():
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:
-                    assert sum(path == '/api/seed' for _, path, _ in seen) == 1
+                    assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1
                 browser.close()
             mode_name = 'historical snapshot copy' if args.historical_db else 'temporary synthetic demo'
             print(f'PASS: {mode_name}, comparison, timeline keyboard controls, outage and reset scenarios')

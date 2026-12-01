@@ -58,6 +58,31 @@ export type Metrics = {
   schedule_version_id?: string
 }
 
+export type InputProvenance = {
+  input_snapshot_id: string
+  captured_at: string
+  metric_definition_version: string
+  time_origin: string
+}
+
+export type SolverProvenance = {
+  method: string
+  solver_status: string
+  cp_sat_status: string | null
+  feasible: boolean
+  solve_elapsed_ms: number
+  solver_config: {
+    time_limit_seconds: number
+    random_seed: number
+    search_workers: number
+  } | null
+}
+
+type SavedMetrics = Metrics & {
+  schedule_version_id: string
+  provenance?: InputProvenance & SolverProvenance
+}
+
 export type LateOrder = {
   work_order_id: string
   wo_number: string
@@ -70,8 +95,8 @@ export type LateOrder = {
 
 export type OptimizeResponse = {
   comparison: {
-    baseline: Metrics & { schedule_version_id: string }
-    optimized: Metrics & { schedule_version_id: string }
+    baseline: SavedMetrics
+    optimized: SavedMetrics
     delta: {
       late_orders: number
       avg_wip_age_hours: number
@@ -104,6 +129,10 @@ export type DueDateImpact = {
 }
 
 export type ScenarioResponse = {
+  provenance?: InputProvenance & {
+    reference: SolverProvenance
+    scenario: SolverProvenance
+  }
   scenario_inputs: {
     down_resource_ids: string[]
     rush_order_ids: string[]

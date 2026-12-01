@@ -22,9 +22,10 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api, ApiError, fmt } from './api'
+import { api, ApiError, fmt, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
+import { DataDetails } from './DataDetails'
 import { scheduleEndHour } from './scheduleRange'
 import './Optimizer.css'
 import './Scenario.css'
@@ -45,6 +46,15 @@ type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
 type ScenarioInputs = { downId: string; rushId: string; demand: number }
 type ScenarioRun = { inputs: ScenarioInputs; result: Simulation }
+type FactoryMetadata = {
+  dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
+  seed_safe: boolean
+}
+const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = {
+  synthetic: 'Synthetic demo data',
+  mixed: 'Synthetic and imported data',
+  import_activity: 'API data with recorded imports',
+}
 type Page = 'board' | 'optimizer' | 'scenario'
 const FACTORY_READ_TIMEOUT_MS = 20_000
 const pageFromHash = (): Page => {
@@ -86,7 +96,11 @@ function throughputCaption(
 }
 
 function App() {
-  const demoSeedEnabled = import.meta.env.VITE_ENABLE_DEMO_SEED === 'true'
+  const [factoryMetadata, setFactoryMetadata] = useState<FactoryMetadata | null>(null)
+  const demoSeedEnabled =
+    import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' && factoryMetadata?.seed_safe === true
+  const datasetLabel =
+    (factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data'
   const [page, setPage] = useState<Page>(pageFromHash)
   const destinationHeading = useRef<HTMLHeadingElement>(null)
   const refreshButton = useRef<HTMLButtonElement>(null)
@@ -94,7 +108,6 @@ function App() {
   const [board, setBoard] = useState<Board | null>(null)
   const [resources, setResources] = useState<Resource[]>([])
   const [orders, setOrders] = useState<WorkOrder[]>([])
-  const [isSeededSnapshot, setIsSeededSnapshot] = useState(false)
   const [optimization, setOptimization] = useState<Optimization | null>(null)
   const [scenarioRun, setScenarioRun] = useState<ScenarioRun | null>(null)
   const [scenarioAnnouncement, setScenarioAnnouncement] = useState('')
@@ -149,8 +162,10 @@ function App() {
   }
   const refreshSequence = useRef(0)
   const refreshController = useRef<AbortController | null>(null)
-  const seededCatalog = useRef<string | null>(null)
   const scheduleRequestInFlight = useRef(false)
+  // Keep a run's key after an uncertain outcome so a retry cannot create another schedule.
+  const pendingOptimizationKey = useRef<string | null>(null)
+  const pendingOptimizationRevision = useRef<number | null>(null)
   const scenarioFieldRevisions = useRef<Record<string, number>>({})
   const simulation = scenarioRun?.result ?? null
   const describeResources = (ids: string[]) =>
@@ -175,7 +190,7 @@ function App() {
       scenarioRun.inputs.demand !== demand),
   )
 
-  const refresh = useCallback(async (afterDemoSeed = false) => {
+  const refresh = useCallback(async () => {
     const sequence = ++refreshSequence.current
     setLoading(true)
     refreshController.current?.abort()
@@ -188,27 +203,22 @@ function App() {
     )
     try {
       const request: RequestInit = { signal: controller.signal, cache: 'no-store' }
-      const [b, catalog] = await Promise.all([
+      const [b, catalog, metadata] = await Promise.all([
         api<Board>('/api/flow-board', request),
         api<CatalogResponse>('/api/catalog', request),
+        api<FactoryMetadata>('/api/factory/metadata', {
+          ...request,
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
+        }).catch(() => null),
       ])
       if (sequence !== refreshSequence.current) return
       snapshotRevision.current += 1
       setOptimizationSnapshotStale(true)
       setScenarioSnapshotStale(true)
       setBoard(b)
+      setFactoryMetadata(metadata)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
-      // The API has no provenance field. Keep the demo label while the catalog still matches.
-      if (afterDemoSeed) {
-        seededCatalog.current = JSON.stringify(catalog)
-      } else if (
-        seededCatalog.current !== null &&
-        seededCatalog.current !== JSON.stringify(catalog)
-      ) {
-        seededCatalog.current = null
-      }
-      setIsSeededSnapshot(seededCatalog.current !== null)
       setLastUpdated(new Date())
       setRefreshFailed(false)
       setError('')
@@ -216,6 +226,7 @@ function App() {
       if (sequence !== refreshSequence.current) return
       const failure = controller.signal.aborted ? controller.signal.reason : e
       if (failure instanceof Error && failure.name === 'AbortError') return
+      setFactoryMetadata(null)
       setRefreshFailed(true)
       setError(
         failure instanceof Error ? failure.message : 'Could not connect to the IndoFlow API.',
@@ -253,12 +264,7 @@ function App() {
   const maxHour = scheduleEndHour(shownOperations)
 
   async function seedDemo() {
-    if (!demoSeedEnabled) {
-      setError(
-        'Demo seeding is disabled. Enable VITE_ENABLE_DEMO_SEED=true only for a dedicated local demo database.',
-      )
-      return
-    }
+    if (!demoSeedEnabled || loading || busy) return
     if (
       !window.confirm(
         'Load the synthetic demo dataset? This resets factory rows in the database currently configured for the API.',
@@ -268,10 +274,10 @@ function App() {
     setBusy('seed')
     setError('')
     try {
-      await api('/api/seed', { method: 'POST' })
+      await api('/api/seed?only_safe=true', { method: 'POST' })
       setOptimization(null)
       setScenarioRun(null)
-      await refresh(true)
+      await refresh()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load demo data.')
     } finally {
@@ -282,7 +288,10 @@ function App() {
   async function optimize() {
     if (scheduleRequestInFlight.current || orders.length === 0) return
     scheduleRequestInFlight.current = true
-    const submittedSnapshot = snapshotRevision.current
+    const submittedSnapshot = pendingOptimizationRevision.current ?? snapshotRevision.current
+    pendingOptimizationRevision.current = submittedSnapshot
+    const key = pendingOptimizationKey.current ?? crypto.randomUUID()
+    pendingOptimizationKey.current = key
     navigateTo('optimizer')
     setBusy('optimize')
     setOptimizationAnnouncement('The model is running. Results will appear when the API responds.')
@@ -291,9 +300,12 @@ function App() {
       setOptimization(
         await api<Optimization>('/api/schedule/optimize', {
           method: 'POST',
+          headers: { 'Idempotency-Key': key },
           body: JSON.stringify({ time_limit_seconds: 3 }),
         }),
       )
+      pendingOptimizationKey.current = null
+      pendingOptimizationRevision.current = null
       setOptimizationSnapshotStale(snapshotRevision.current !== submittedSnapshot)
       setOptimizationFailed(false)
       setOptimizationAnnouncement('Optimization complete. Results are available below.')
@@ -461,8 +473,8 @@ function App() {
               <Factory size={16} />
             </span>
             <div>
-              <b>{isSeededSnapshot ? 'Synthetic factory' : 'Factory data'}</b>
-              <small>{isSeededSnapshot ? 'Example resources' : 'API catalog'}</small>
+              <b>Factory data</b>
+              <small>API catalog</small>
             </div>
           </div>
           <div className="side-user">
@@ -482,7 +494,7 @@ function App() {
           </div>
           <div className="top-actions">
             <span className="live-indicator">
-              <i /> {isSeededSnapshot ? 'Synthetic demo · no live ERP' : 'API data · no live ERP'}
+              <i /> {datasetLabel} · no live ERP
             </span>
             <span className="top-divider" />
             <span className="updated" role="status">
@@ -493,7 +505,7 @@ function App() {
                 : refreshFailed && lastUpdated
                   ? 'Refresh failed · previous data'
                   : lastUpdated
-                    ? `Updated ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    ? `Fetched ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · source age unknown`
                     : 'API unavailable'}
             </span>
             <button
@@ -666,7 +678,7 @@ function App() {
                       <button
                         className="primary-button"
                         onClick={seedDemo}
-                        disabled={busy !== null || !lastUpdated}
+                        disabled={busy !== null || loading || !lastUpdated}
                       >
                         <GitBranch size={16} />{' '}
                         {busy === 'seed' ? 'Loading example…' : 'Load synthetic example'}
@@ -779,7 +791,11 @@ function App() {
                   disabled={busy !== null || orders.length === 0}
                 >
                   <RefreshCw size={15} className={busy === 'optimize' ? 'spin' : ''} />
-                  {busy === 'optimize' ? 'Running model…' : 'Run optimization'}
+                  {busy === 'optimize'
+                    ? 'Running model…'
+                    : optimizationFailed
+                      ? 'Retry optimization'
+                      : 'Run optimization'}
                 </button>
               </div>
               <p
@@ -790,6 +806,22 @@ function App() {
               >
                 {optimizationAnnouncement}
               </p>
+              {optimizationFailed && busy !== 'optimize' && (
+                <p>
+                  Retry checks the same request. To run with current data,{' '}
+                  <button
+                    className="link-button"
+                    onClick={() => {
+                      pendingOptimizationKey.current = null
+                      pendingOptimizationRevision.current = null
+                      setOptimizationFailed(false)
+                    }}
+                  >
+                    start a new optimization
+                  </button>
+                  .
+                </p>
+              )}
               {busy === 'optimize' && (
                 <p className="optimizer-progress" aria-hidden="true">
                   The model is running. Results will appear when the API responds.
@@ -864,10 +896,19 @@ function App() {
                       Proposed schedule:{' '}
                       {optimization.comparison.optimized.schedule_version_id || 'Not provided'}
                     </p>
-                    <p>
-                      These IDs identify saved model results. They do not indicate production
-                      approval.
-                    </p>
+                    {optimization.comparison.baseline.provenance && (
+                      <p>
+                        Reference solver ·{' '}
+                        {solverSummary(optimization.comparison.baseline.provenance)}
+                      </p>
+                    )}
+                    {optimization.comparison.optimized.provenance && (
+                      <p>
+                        Proposed solver ·{' '}
+                        {solverSummary(optimization.comparison.optimized.provenance)}
+                      </p>
+                    )}
+                    <p>These IDs identify saved model results for planner review.</p>
                   </details>
                   <div className="comparison-grid">
                     <CompareCard
@@ -1308,6 +1349,13 @@ function App() {
                           </small>
                         </div>
                       </div>
+                      {simulation.provenance && (
+                        <details className="optimizer-metadata">
+                          <summary>Scenario solver details</summary>
+                          <p>Reference solver · {solverSummary(simulation.provenance.reference)}</p>
+                          <p>Scenario solver · {solverSummary(simulation.provenance.scenario)}</p>
+                        </details>
+                      )}
                       <div className="scenario-kpis">
                         <ImpactCard
                           label="Late orders"
@@ -1512,18 +1560,12 @@ function App() {
               )}
             </>
           )}
+          {board && <DataDetails />}
           <footer className="page-footer">
             <span>
               INDOFLOW <i>·</i> FACTORY FLOW INTELLIGENCE
             </span>
-            <span>
-              {isSeededSnapshot && (
-                <>
-                  DEMO DATA ONLY <i>·</i>{' '}
-                </>
-              )}
-              READ-ONLY SCHEDULING
-            </span>
+            <span>READ-ONLY SCHEDULING</span>
           </footer>
         </div>
       </main>

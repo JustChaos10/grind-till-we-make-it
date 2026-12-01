@@ -61,17 +61,21 @@ The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separat
 
 ## Production review
 
+On 2026-12-01, Edge used the planner gateway over local HTTPS with isolated PostgreSQL 16.16 and synthetic factory records. The browser verified the login challenge, authenticated data and work-order reads, a schedule comparison, saved schedule history, metric definitions and denied seed access. The public ingress, named factory accounts and plant workload require release checks. See the [planner gateway verification](../../docs/PLANNER_WEB_ACCESS.md#verification).
+
+### Earlier empty-database review
+
 The production build passed, as did frontend lint and all 75 frontend tests. The build emitted 286 kB JavaScript and 38 kB CSS before HTTP compression. In a separate checkout of backend `d9ae616`, Ruff and all 30 backend tests passed. The backend test run emitted a Starlette test-client deprecation warning about `httpx`.
 
 Backend `d9ae616` started with `APP_ENV=production` against an isolated, empty PostgreSQL 16.16 database. All four migrations ran through `0004_work_order_plant`. Liveness and authenticated board and catalog reads returned HTTP 200. Anonymous access returned 401, the regular token could not invoke the admin seed action, and production disabled the action even with the admin token.
 
 Edge at 390 × 844 loaded the built app and read from that backend through a temporary same-origin relay. A stalled catalog read timed out after 20 seconds, kept the prior screen visible, and allowed retry. The next refresh cleared the error. Browser requests used GET and carried no bearer credential. Edge recorded no JavaScript page errors.
 
-Production use still requires an approved user access policy, enforcement on a trusted server, and a representative factory workload test. See [production access requirements](BACKEND_REQUESTS.md#production-access-boundary).
+Production use still requires sign-off on the user access policy and a representative factory workload test. See [production access requirements](BACKEND_REQUESTS.md#production-access-boundary).
 
 ## Backend requests
 
-The open requests in `BACKEND_REQUESTS.md` include dataset safety metadata, solver provenance, rush-order validation, metric formulas and time origin, and stronger schedule provenance. Backend `d9ae616` preserves scenario locks and passes its regression test.
+The API now provides dataset safety metadata, actual solver provenance, rush-order validation, metric definitions, saved schedule history and operational detail. The [backend request record](BACKEND_REQUESTS.md) lists the verified contracts and remaining plant inputs.
 
 ## Run locally (Windows PowerShell)
 
@@ -128,7 +132,6 @@ Record the browser and screen-reader versions, what was spoken, and any focus pr
 1. Obtain a [permission-cleared MIM snapshot and an active resource ID](BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot). Run the [historical comparison, outage and reset check](PUBLIC_DATA_VALIDATION.md#verify-an-approved-historical-snapshot) and finish the [populated screen-reader check](#manual-screen-reader-check).
 2. Have the presenter rehearse the populated founder walkthrough in `docs/CEO_DEMO.md` using those records.
 3. Have the production integration owner verify the approved user access policy and a representative workload. Have a plant planner verify routings, calendars and model assumptions before shop-floor use.
-4. Review `BACKEND_REQUESTS.md` with the backend owner before making stronger solver or metric claims.
 
 ## Final commit record
 

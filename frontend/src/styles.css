@@ -1463,6 +1463,22 @@ a {
   min-height: 42px;
   white-space: nowrap;
 }
+
+.data-details {
+  min-width: 0;
+  margin-top: 1rem;
+  padding: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+.data-details .scenario-actions {
+  flex-wrap: wrap;
+}
+
+.data-details .secondary-button {
+  white-space: normal;
+}
+
 .run-scenario svg:last-child {
   margin-left: auto;
 }
