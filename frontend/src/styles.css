@@ -74,6 +74,7 @@
   --space-2: 8px;
   --space-3: 12px;
   --space-4: 16px;
+  --radius-xs: 4px;
   --radius-sm: 8px;
   --radius-md: 10px;
   --radius-lg: 12px;
@@ -127,7 +128,7 @@ a {
   inset: 0 auto 0 0;
   background: var(--surface-sidebar);
   border-right: 1px solid var(--line);
-  padding: 25px 16px 15px;
+  padding: 25px var(--space-4) 15px;
   display: flex;
   flex-direction: column;
   z-index: 3;
@@ -136,7 +137,7 @@ a {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 8px 32px;
+  padding: 0 var(--space-2) 32px;
 }
 .brand-mark {
   height: 35px;
@@ -260,7 +261,7 @@ a {
   display: flex;
   align-items: center;
   gap: 9px;
-  padding: 10px 4px 0;
+  padding: 10px var(--space-1) 0;
   border-top: 1px solid var(--line);
 }
 .side-user > svg {
@@ -297,7 +298,7 @@ a {
   color: var(--text-secondary);
 }
 .crumb span {
-  padding: 0 8px;
+  padding: 0 var(--space-2);
   color: var(--text-secondary);
 }
 .crumb b {
@@ -471,7 +472,7 @@ a {
 }
 .stat-card {
   min-height: 119px;
-  padding: 15px 16px 13px;
+  padding: 15px var(--space-4) 13px;
 }
 .stat-label {
   color: var(--muted);
@@ -628,7 +629,7 @@ a {
 .stage-bar {
   height: 4px;
   background: var(--track);
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   margin-top: 11px;
   overflow: hidden;
 }
@@ -636,7 +637,7 @@ a {
   height: 100%;
   display: block;
   background: #69ac77;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
 .stage-column:nth-child(3) .stage-bar span {
   background: #d8a643;
@@ -693,7 +694,7 @@ a {
   grid-template-columns: 26px 1fr 15px;
   align-items: center;
   gap: var(--space-2);
-  padding: 8px 0;
+  padding: var(--space-2) 0;
   border-top: 1px solid #f1f2ef;
 }
 .alert-symbol {
@@ -844,7 +845,7 @@ a {
   display: flex;
   justify-content: space-between;
   margin-top: 29px;
-  padding-top: 12px;
+  padding-top: var(--space-3);
   border-top: 1px solid var(--line);
   color: var(--text-secondary);
   font-size: var(--font-size-compact);
@@ -864,7 +865,7 @@ a {
   color: #926319;
   border: 1px solid #f3e4c5;
   border-radius: var(--radius-sm);
-  padding: 12px 13px;
+  padding: var(--space-3) 13px;
   margin-bottom: 17px;
 }
 .error-banner > div {
@@ -1062,7 +1063,7 @@ a {
 }
 .schedule-panel {
   margin-top: 13px;
-  padding-bottom: 12px;
+  padding-bottom: var(--space-3);
 }
 .schedule-heading {
   align-items: center;
@@ -1126,7 +1127,7 @@ a {
   color: #55645a;
   font-size: var(--font-size-compact);
   font-weight: 600;
-  padding-right: 8px;
+  padding-right: var(--space-2);
   background: var(--surface);
 }
 .machine-icon {
@@ -1156,7 +1157,7 @@ a {
   background-image: linear-gradient(to right, var(--surface-soft) 1px, transparent 1px);
   background-size: 25% 100%;
   background-color: #fafbf9;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   position: relative;
   overflow: visible;
 }
@@ -1207,7 +1208,7 @@ a {
   display: flex;
   gap: 15px;
   flex-wrap: wrap;
-  padding: 12px 0 0 155px;
+  padding: var(--space-3) 0 0 155px;
   color: var(--text-secondary);
   font-size: var(--font-size-compact);
 }
@@ -1262,7 +1263,7 @@ a {
   width: max-content;
   background: #fcf1e4;
   color: #785013;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
   padding: 3px 5px;
   font-size: var(--font-size-compact);
   font-weight: 700;
@@ -1511,8 +1512,8 @@ a {
   white-space: nowrap;
 }
 .impact-change {
-  border-radius: 4px;
-  padding: 3px 4px;
+  border-radius: var(--radius-xs);
+  padding: 3px var(--space-1);
   background: var(--surface-muted);
   color: var(--text-secondary);
   font-size: var(--font-size-compact);
@@ -1586,7 +1587,7 @@ a {
   display: flex;
   gap: 9px;
   margin-top: 11px;
-  padding: 11px 12px;
+  padding: 11px var(--space-3);
   background: #f4f0fa;
   border: 1px solid #ede7f5;
   border-radius: var(--radius-sm);
@@ -1704,7 +1705,7 @@ a {
     grid-template-columns: 1fr 210px;
   }
   .compare-card {
-    padding: 12px 10px;
+    padding: var(--space-3) 10px;
   }
   .compare-title {
     font-size: var(--font-size-compact);
@@ -1716,7 +1717,7 @@ a {
 @media (max-width: 900px) {
   .sidebar {
     width: 190px;
-    padding: 18px 10px 12px;
+    padding: 18px 10px var(--space-3);
   }
   .brand {
     padding: 0 5px 25px;
@@ -1818,7 +1819,7 @@ a {
     position: relative;
     height: 54px;
     min-width: 78px;
-    padding: 5px 8px;
+    padding: 5px var(--space-2);
     flex-direction: column;
     justify-content: center;
     gap: 3px;
@@ -1897,7 +1898,7 @@ a {
   }
   .flow-track {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 15px 12px;
+    gap: 15px var(--space-3);
   }
   .stage-count {
     font-size: 20px;
@@ -2035,7 +2036,7 @@ a {
 }
 .gantt-canvas {
   min-width: 860px;
-  padding: 2px 4px 8px 0;
+  padding: 2px var(--space-1) var(--space-2) 0;
 }
 .gantt-axis,
 .gantt-row {

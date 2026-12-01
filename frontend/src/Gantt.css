@@ -16,7 +16,7 @@
 .gantt-controls button {
   min-height: 34px;
   max-width: 180px;
-  padding: 5px 8px;
+  padding: 5px var(--space-2);
   border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--surface);
@@ -34,7 +34,7 @@
 }
 .gantt-skip {
   margin: 8px 0;
-  padding: 8px 12px;
+  padding: var(--space-2) var(--space-3);
   min-height: 44px;
   border: 1px solid var(--control-border);
   border-radius: 5px;
@@ -55,7 +55,7 @@
   height: auto;
   overflow: visible;
   clip-path: none;
-  padding: 8px;
+  padding: var(--space-2);
 }
 .gantt .gantt-axis > div {
   padding-left: 0;

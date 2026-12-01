@@ -34,7 +34,7 @@ If the API supports it, add paginated work-order detail, process routes, stage q
 
 ## Production access boundary
 
-The frontend uses same-origin `/api` requests. Backend `d9ae616` requires a PostgreSQL database and distinct regular and admin tokens in production. The production integration owner must set a user access policy, enforce it on a trusted server for API requests, and keep both backend tokens server-side. Verify allowed and denied access with the production database and intended users before opening the app to factory users. Local browser checks use isolated SQLite.
+The frontend uses same-origin `/api` requests. Backend `d9ae616` requires a PostgreSQL database and distinct regular and admin tokens in production. The production integration owner must set a user access policy, enforce it on a trusted server for API requests, and keep both backend tokens server-side. Verify allowed and denied access with the production database and intended users before opening the app to factory users. The local smoke test verified production startup, token checks and disabled demo seeding on empty, isolated PostgreSQL. See the [production review](FRONTEND_AUDIT.md#production-review).
 
 ## Permission-cleared historical MIM snapshot
 

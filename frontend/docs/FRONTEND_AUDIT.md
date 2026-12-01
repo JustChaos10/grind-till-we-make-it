@@ -55,15 +55,19 @@ The final responsive captures were made with browser device metrics set to each 
 
 The results above describe the original fixture review. The current review uses an isolated, unseeded API. Edge checked hover, keyboard focus, disabled actions, loading, empty screens, refresh failure and recovery at 1440 × 900, 768 × 1024 and 390 × 844. The lowest ratio across 600 sampled solid-background text pairs was 4.69:1. Named navigation, main landmarks, forced-colors focus and the native Windows reduced-motion setting were also checked. The [current checklist](UI_ACCEPTANCE_CHECKLIST.md) records the coverage.
 
-The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separately against 1,512 observed production intervals. A populated solver and browser review requires [approved historical metal injection molding records](BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot).
+The source audit covered shared spacing, corners, typography and colors. The revised spacing and corner variables resolve to the previous values across all five stylesheets. The current unseeded app passed 21 axe scans in Edge across the three viewport sizes.
+
+The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separately against 6,046 observed production intervals. A populated solver and browser review requires [approved historical metal injection molding records](BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot).
 
 ## Production review
 
 The production build passed, as did frontend lint and all 75 frontend tests. The build emitted 286 kB JavaScript and 38 kB CSS before HTTP compression. In a separate checkout of backend `d9ae616`, Ruff and all 30 backend tests passed. The backend test run emitted a Starlette test-client deprecation warning about `httpx`.
 
-Edge at 390 × 844 loaded the built assets and read factory data through a temporary same-origin relay backed by an isolated, empty SQLite database. The relay authenticated to the backend. Requests made without its credential returned HTTP 401. A stalled catalog read showed the timeout message after 20 seconds, kept the last successful screen visible, and allowed retry. The next refresh cleared the error. Browser API traffic used GET with no bearer header, and the browser recorded no JavaScript page errors.
+Backend `d9ae616` started with `APP_ENV=production` against an isolated, empty PostgreSQL 16.16 database. All four migrations ran through `0004_work_order_plant`. Liveness and authenticated board and catalog reads returned HTTP 200. Anonymous access returned 401, the regular token could not invoke the admin seed action, and production disabled the action even with the admin token.
 
-The backend production startup checks require PostgreSQL and both backend credentials. The local relay check provides evidence for the browser and API contract. Production verification still needs an approved user access policy, the corresponding server-side authentication boundary, tests against PostgreSQL, and a workload representative of the intended factory. See [production access requirements](BACKEND_REQUESTS.md#production-access-boundary).
+Edge at 390 × 844 loaded the built app and read from that backend through a temporary same-origin relay. A stalled catalog read timed out after 20 seconds, kept the prior screen visible, and allowed retry. The next refresh cleared the error. Browser requests used GET and carried no bearer credential. Edge recorded no JavaScript page errors.
+
+Production use still requires an approved user access policy, enforcement on a trusted server, and a representative factory workload test. See [production access requirements](BACKEND_REQUESTS.md#production-access-boundary).
 
 ## Backend requests
 
@@ -121,9 +125,10 @@ Record the browser and screen-reader versions, what was spoken, and any focus pr
 
 ## Next work
 
-1. Complete the populated portion of the [manual screen-reader check](#manual-screen-reader-check) after the approved historical records are available.
-2. Rehearse the populated founder presentation in `docs/CEO_DEMO.md` after the backend owner loads approved historical records into an isolated database.
-3. Review `BACKEND_REQUESTS.md` with the backend owner before stronger solver or metric claims are made.
+1. Obtain a [permission-cleared MIM snapshot and an active resource ID](BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot). Run the [historical comparison, outage and reset check](PUBLIC_DATA_VALIDATION.md#verify-an-approved-historical-snapshot) and finish the [populated screen-reader check](#manual-screen-reader-check).
+2. Have the presenter rehearse the populated founder walkthrough in `docs/CEO_DEMO.md` using those records.
+3. Have the production integration owner verify the approved user access policy and a representative workload. Have a plant planner verify routings, calendars and model assumptions before shop-floor use.
+4. Review `BACKEND_REQUESTS.md` with the backend owner before making stronger solver or metric claims.
 
 ## Final commit record
 

@@ -630,28 +630,28 @@ Prioritize correctness before novelty: (1) safe onboarding; (2) semantic accurac
 
 ## 13. Definition of done
 
-All must hold, or final report must explicitly mark which failed and why:
+See the [acceptance checklist](UI_ACCEPTANCE_CHECKLIST.md) for workflow coverage and the [audit](FRONTEND_AUDIT.md#production-review) for production checks and open requirements.
 
-- [ ] Actual repo used; no duplicate new app or backend fork.
-- [ ] Appropriate frontend feature branch, clean reviewable changes.
-- [ ] Baseline status/test findings recorded.
-- [ ] Existing API works locally against isolated demo DB.
-- [ ] Onboarding distinguishes healthy-empty from offline and requires confirmation before seed.
-- [ ] Three screens function end-to-end with real API responses.
-- [ ] Metrics have correct units, meaning and provenance labels.
-- [ ] Model comparison states simplified FIFO, not actual ERP baseline.
-- [ ] Complete Gantt navigation beyond existing truncated limits, with correct operations and accessible details.
-- [ ] Late orders inspectable beyond first 8.
-- [ ] Scenario inputs accurately describe backend transformations; results reflect submitted inputs.
-- [ ] No misleading live telemetry, optimality guarantee or validated savings claims.
-- [ ] Strict TypeScript; design tokens/components maintainable.
-- [ ] No frontend secrets, unsafe public auth or real plant data.
-- [ ] Desktop/tablet/mobile layouts inspected and legible.
-- [ ] Major keyboard/screen reader/reduced-motion needs addressed.
-- [ ] `npm run build`, `npm run lint`, new tests passing; regression checks reported.
-- [ ] Backend enhancement requests documented and separated.
-- [ ] At least one founder-friendly demo script updated and checked against the actual interface.
-- [ ] Work remains off `main`, no unapproved push, merge, deployment or production data modification.
+- [x] Used the existing repository and frontend app.
+- [x] Kept reviewable changes on `feat/frontend-experience`.
+- [x] Recorded baseline status and test results.
+- [x] Verified the existing API with an isolated demo database.
+- [x] Verified separate healthy-empty and offline states, with confirmation before demo seed.
+- [x] Tested all three screens against the real API with demo records in an isolated database.
+- [x] Added units, definitions and source labels to metrics.
+- [x] Labeled the comparison as a simplified FIFO model.
+- [x] Verified navigation across the full Gantt and access to operation details.
+- [x] Verified access to late orders beyond the first eight.
+- [x] Documented scenario transformations and verified that results identify submitted inputs.
+- [x] Labeled API data and solver results to distinguish them from live telemetry, proven optimality and realized savings.
+- [x] Enabled strict TypeScript and audited shared design tokens.
+- [ ] Kept shared API credentials and plant records out of the frontend. The production user access policy and its server-side enforcement still need approval and verification.
+- [x] Inspected desktop, tablet and phone layouts.
+- [ ] Checked keyboard use, reduced motion and unseeded Narrator behavior. The populated screen-reader review remains open.
+- [x] Recorded frontend build, lint and regression results.
+- [x] Documented backend requests for the backend owner.
+- [x] Updated the founder script and checked its unseeded walkthrough against the app. The populated rehearsal remains open.
+- [x] Pushed authorized feature branch checkpoints. The production database and `main` were outside the change scope.
 
 ---
 

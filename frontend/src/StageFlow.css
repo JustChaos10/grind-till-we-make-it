@@ -4,7 +4,7 @@
   gap: var(--space-1);
   min-width: 44px;
   min-height: 44px;
-  padding: 4px 2px;
+  padding: var(--space-1) 2px;
   border: 0;
   background: transparent;
   color: var(--green-dark);

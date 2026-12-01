@@ -9,7 +9,7 @@
   background: var(--surface);
 }
 .operation-list summary {
-  padding: 12px 14px;
+  padding: var(--space-3) 14px;
   color: var(--ink);
   font-weight: 700;
   cursor: pointer;
@@ -33,7 +33,7 @@
 .operation-list-item {
   width: 100%;
   min-height: 44px;
-  padding: 10px 12px;
+  padding: 10px var(--space-3);
   border: 1px solid var(--control-border);
   border-radius: 5px;
   background: var(--surface);
