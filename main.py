@@ -22,11 +22,22 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from baseline import schedule as run_baseline
 from database import get_session, init_db
 from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
+from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 from seed import RECIPES, seed_database
 from solver import SchedulingError, solve as run_solver
+from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
+MAX_ERP_CSV_BYTES = 5 * 1024 * 1024
+MAX_ERP_CSV_ROWS = 10_000
+CYCLE_TIME_COLUMNS = {
+    "Molding": "molding_cycle_mins",
+    "Debinding": "debinding_cycle_mins",
+    "Sintering": "sintering_cycle_mins",
+    "CNC Machining": "cnc_machining_cycle_mins",
+    "Finishing": "finishing_cycle_mins",
+}
 
 
 @asynccontextmanager
@@ -109,14 +120,13 @@ async def require_api_access(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> None:
     api_token = os.getenv("INDOFLOW_API_TOKEN", "")
-    admin_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
-    if os.getenv("APP_ENV", "development").lower() != "production" and not api_token and not admin_token:
+    if (
+        os.getenv("APP_ENV", "development").lower() != "production"
+        and not api_token and not os.getenv("INDOFLOW_ADMIN_TOKEN", "")
+    ):
         return
     token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
-    if token and (
-        _matches_configured_token(token, "INDOFLOW_API_TOKEN")
-        or _matches_configured_token(token, "INDOFLOW_ADMIN_TOKEN")
-    ):
+    if token and _matches_configured_token(token, "INDOFLOW_API_TOKEN"):
         return
     raise HTTPException(status_code=401, detail="Valid IndoFlow bearer token required", headers={"WWW-Authenticate": "Bearer"})
 
@@ -167,7 +177,21 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
     Invalid rows are isolated and returned with row numbers and actionable
     reasons; valid rows in the same file are committed.
     """
-    body = await request.body()
+    content_length = request.headers.get("content-length")
+    if content_length:
+        try:
+            if int(content_length) > MAX_ERP_CSV_BYTES:
+                raise HTTPException(status_code=413, detail="CSV exceeds the 5 MiB import limit")
+        except ValueError:
+            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from None
+    body_parts = []
+    total_bytes = 0
+    async for chunk in request.stream():
+        total_bytes += len(chunk)
+        if total_bytes > MAX_ERP_CSV_BYTES:
+            raise HTTPException(status_code=413, detail="CSV exceeds the 5 MiB import limit")
+        body_parts.append(chunk)
+    body = b"".join(body_parts)
     try:
         text_body = body.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text_body))
@@ -175,6 +199,13 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         raise HTTPException(status_code=400, detail=f"Invalid UTF-8 CSV: {exc}") from exc
     if not reader.fieldnames:
         raise HTTPException(status_code=422, detail="CSV must include a header row")
+    normalized_headers = [name.strip().casefold() for name in reader.fieldnames if name is not None]
+    if len(normalized_headers) != len(reader.fieldnames) or len(set(normalized_headers)) != len(normalized_headers):
+        raise HTTPException(status_code=422, detail="CSV headers must be non-empty and unique")
+    required_headers = {"wo_number", "sku_code", "plant", "segment", "alloy_family", "quantity", "due_date_hours", "current_stage"}
+    missing_headers = sorted(required_headers - set(normalized_headers))
+    if missing_headers:
+        raise HTTPException(status_code=422, detail=f"CSV is missing required columns: {', '.join(missing_headers)}")
 
     def canonical(value: str | None, values: tuple[str, ...]) -> str | None:
         key = (value or "").strip().casefold().replace("_", "-")
@@ -191,16 +222,23 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         for order in (await session.scalars(select(WorkOrder))).all()
     }
     seen_orders: set[str] = set()
+    known_plants = sorted({
+        resource.plant for resource in (await session.scalars(select(Resource))).all()
+    })
     imported = 0
     rejected = []
     for row_number, raw in enumerate(reader, start=2):
+        if row_number > MAX_ERP_CSV_ROWS + 1:
+            raise HTTPException(status_code=413, detail="CSV exceeds the 10000 row import limit")
         row = {
             key.strip().casefold(): str(value or "").strip()
             for key, value in raw.items() if key is not None
         }
         errors: list[str] = []
-        if None in raw or len(row) != len(raw):
+        if None in raw:
             errors.append("row has more values than the CSV header")
+        if any(value is None for value in raw.values()):
+            errors.append("row has fewer values than the CSV header")
         wo_number = row.get("wo_number", "")
         sku_code = row.get("sku_code", "").upper()
         if not wo_number:
@@ -230,7 +268,31 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         stage = next((item for item in STAGES if item.casefold() == stage_input), None)
         if not stage:
             errors.append(f"current_stage must be one of: {', '.join(STAGES)}")
-        segment = canonical(row.get("segment"), SEGMENTS) or "Automotive"
+        route_input = row.get("process_route", "")
+        process_route = None
+        if route_input:
+            process_route = []
+            for value in route_input.split(">"):
+                normalized_stage = value.strip().casefold().replace("_", " ")
+                matched_stage = next(
+                    (item for item in STAGES if item.casefold() == normalized_stage), None
+                )
+                process_route.append(matched_stage or value.strip())
+            invalid_route = (
+                any(item not in STAGES for item in process_route)
+                or len(set(process_route)) != len(process_route)
+                or process_route != sorted(
+                    process_route,
+                    key=lambda item: STAGES.index(item) if item in STAGES else len(STAGES),
+                )
+            )
+            if invalid_route:
+                errors.append("process_route must list unique known stages in order, separated by '>'")
+            elif stage and stage not in process_route:
+                errors.append(f"current_stage '{stage}' must be present in process_route")
+        segment = canonical(row.get("segment"), SEGMENTS)
+        if not segment:
+            errors.append(f"unknown or missing segment '{row.get('segment', '')}'; choose one of: {', '.join(SEGMENTS)}")
         try:
             due = float(row.get("due_date_hours", ""))
             if not math.isfinite(due):
@@ -255,13 +317,56 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         machining_value = row.get("requires_machining", "true").casefold()
         if machining_value not in {"1", "0", "true", "false", "yes", "no", "y", "n"}:
             errors.append("requires_machining must be true or false")
+        requires_machining = machining_value in {"1", "true", "yes", "y"}
         if not sku_code:
             errors.append("sku_code is required")
+        plant_input = row.get("plant", "")
+        plant = next((name for name in known_plants if name.casefold() == plant_input.casefold()), None)
+        if not plant:
+            errors.append(f"unknown or missing plant '{plant_input}'; choose one of: {', '.join(known_plants)}")
         existing_part = existing_parts.get(sku_code.casefold())
+        if existing_part and not recipe_input:
+            recipe = existing_part.sintering_recipe_id
         if existing_part and alloy and existing_part.alloy_family != alloy:
             errors.append(
                 f"SKU {sku_code} is registered as {existing_part.alloy_family}, not {alloy}"
             )
+        full_route = process_route or tuple(
+            item for item in STAGES if requires_machining or item != "CNC Machining"
+        )
+        cycle_times: dict[str, float] = {}
+        for cycle_stage, column in CYCLE_TIME_COLUMNS.items():
+            cycle_text = row.get(column, "")
+            if not cycle_text:
+                if existing_part is None and cycle_stage in full_route:
+                    errors.append(f"{column} is required for new SKU {sku_code} because its route includes {cycle_stage}")
+                continue
+            try:
+                cycle_value = float(cycle_text)
+                if not math.isfinite(cycle_value) or cycle_value <= 0:
+                    raise ValueError
+                cycle_times[cycle_stage] = cycle_value
+            except (TypeError, ValueError):
+                errors.append(f"{column} must be a positive finite number of minutes")
+        if existing_part:
+            if segment and existing_part.segment != segment:
+                errors.append(f"SKU {sku_code} is registered in segment {existing_part.segment}, not {segment}")
+            if recipe and existing_part.sintering_recipe_id != recipe:
+                errors.append(f"SKU {sku_code} is registered with recipe {existing_part.sintering_recipe_id}, not {recipe}")
+            registered_route = tuple(existing_part.process_route or tuple(
+                item for item in STAGES
+                if existing_part.requires_machining or item != "CNC Machining"
+            ))
+            if route_input and registered_route != tuple(process_route or ()):
+                errors.append(f"SKU {sku_code} has a different registered process_route")
+            if "requires_machining" in row and existing_part.requires_machining != requires_machining:
+                errors.append(f"SKU {sku_code} has a different registered machining requirement")
+            if row.get("tool_id") and existing_part.tool_id != row["tool_id"]:
+                errors.append(f"SKU {sku_code} is registered with a different physical tool_id")
+            for cycle_stage, cycle_value in cycle_times.items():
+                registered = (existing_part.cycle_times_mins or {}).get(cycle_stage)
+                if registered is None or abs(float(registered) - cycle_value) > 1e-6:
+                    errors.append(f"SKU {sku_code} has a different registered {cycle_stage} cycle time")
         if errors:
             logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
@@ -276,14 +381,9 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
                 segment=segment,
                 alloy_family=alloy,
                 sintering_recipe_id=recipe,
-                cycle_times_mins={
-                    "Molding": 2.0,
-                    "Debinding": 390,
-                    "Sintering": 600,
-                    "CNC Machining": 3.0,
-                    "Finishing": 1.2,
-                },
-                requires_machining=machining_value in {"1", "true", "yes", "y"},
+                cycle_times_mins=cycle_times,
+                requires_machining=requires_machining,
+                process_route=process_route,
                 tool_id=row.get("tool_id") or None,
             )
             session.add(part)
@@ -292,6 +392,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
             id=f"erp-wo-{uuid.uuid4().hex}",
             wo_number=wo_number,
             part_id=part.id,
+            plant=plant,
             quantity=quantity,
             due_date_hours=due,
             priority=priority,
@@ -367,6 +468,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
             "id": order.id,
             "wo_number": order.wo_number,
             "sku_code": parts[order.part_id].sku_code,
+            "plant": order.plant,
             "stage": order.current_stage,
             "status": order.status,
             "due_date_hours": order.due_date_hours,
@@ -381,6 +483,10 @@ async def _load_factory(session: AsyncSession):
     work_orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.wo_number))).all())
     if not resources or not parts or not work_orders:
         raise HTTPException(status_code=409, detail="Factory data is empty. Call POST /api/seed first.")
+    try:
+        validate_factory_data(resources, parts, work_orders)
+    except FactoryDataError as exc:
+        raise HTTPException(status_code=409, detail=f"Factory data needs correction: {exc}") from exc
     return resources, parts, work_orders
 
 
@@ -397,6 +503,7 @@ def _order_specs(work_orders: list[WorkOrder]) -> list[OrderSpec]:
         status=order.status,
         locked_resource_id=order.locked_resource_id,
         locked_until_hour=order.locked_until_hour,
+        plant=order.plant,
     ) for order in work_orders]
 
 
@@ -460,6 +567,23 @@ async def _persist_schedule(session: AsyncSession, result, orders: list[WorkOrde
     return version_id
 
 
+def _validate_generated_schedule(result, orders, parts, resources, *, unavailable_resource_ids=None) -> None:
+    """Reject solver output before exposing it or persisting a schedule run."""
+    try:
+        validate_schedule_rows(
+            result.operations,
+            orders,
+            parts,
+            resources,
+            unavailable_resource_ids=unavailable_resource_ids,
+        )
+    except (ScheduleValidationError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(
+            status_code=500,
+            detail="Generated schedule failed independent validation",
+        ) from exc
+
+
 @app.post("/api/schedule/optimize", dependencies=[Depends(require_api_access)])
 async def optimize(
     request: OptimizeRequest,
@@ -476,6 +600,8 @@ async def optimize(
         )
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    _validate_generated_schedule(baseline_result, specs, parts, resources)
+    _validate_generated_schedule(optimized_result, specs, parts, resources)
     baseline_id = await _persist_schedule(session, baseline_result, work_orders)
     optimized_id = await _persist_schedule(session, optimized_result, work_orders)
     await session.commit()
@@ -533,6 +659,10 @@ async def simulate(
         priority=5 if order.id in rush_ids else order.priority,
         current_stage=order.current_stage,
         wip_age_hours=order.wip_age_hours,
+        status=order.status,
+        locked_resource_id=order.locked_resource_id,
+        locked_until_hour=order.locked_until_hour,
+        plant=order.plant,
     ) for order in original_specs]
     part_map = {part.id: part for part in parts}
     try:
@@ -546,6 +676,15 @@ async def simulate(
         )
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _validate_generated_schedule(reference, original_specs, parts, resources)
+    _validate_generated_schedule(
+        scenario,
+        scenario_specs,
+        parts,
+        resources,
+        unavailable_resource_ids=set(request.down_resource_ids),
+    )
 
     original_by_id = {order.id: order for order in original_specs}
     scenario_by_id = {order.id: order for order in scenario_specs}
@@ -599,6 +738,7 @@ async def simulate(
                 current_stage=spec.current_stage,
                 status="QUEUED",
                 wip_age_hours=spec.wip_age_hours,
+                plant=spec.plant,
             ) for spec in scenario_specs
         ]),
         "gantt": _timeline(scenario, work_orders, parts, resources),

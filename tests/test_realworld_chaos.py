@@ -11,6 +11,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from domain import ALLOYS, STAGES, OrderSpec
+from factory_validation import FactoryDataError, validate_factory_data
 from main import app
 from seed import RECIPES, make_parts, make_resources
 from solver import solve
@@ -23,12 +24,12 @@ def _parts_and_resources():
     return {part.id: part for part in parts}, make_resources()
 
 
-def _order(part, index: int, *, stage="Molding", status="QUEUED", due=160, lock=None, lock_until=0):
+def _order(part, index: int, *, stage="Molding", status="QUEUED", due=160, lock=None, lock_until=0, plant=None, quantity=10):
     return OrderSpec(
         id=f"chaos-{index:04d}",
         wo_number=f"CHAOS-WO-{index:04d}",
         part_id=part.id,
-        quantity=10,
+        quantity=quantity,
         due_date_hours=float(due),
         priority=(index % 5) + 1,
         current_stage=stage,
@@ -36,6 +37,7 @@ def _order(part, index: int, *, stage="Molding", status="QUEUED", due=160, lock=
         status=status,
         locked_resource_id=lock,
         locked_until_hour=float(lock_until),
+        plant=plant,
     )
 
 
@@ -71,7 +73,11 @@ def test_brownfield_wip_resumes_locked_orders_and_excludes_quality_hold():
     for index in range(45, 55):
         orders.append(_order(source[index % len(source)], index, stage="Molding", status="QUALITY_HOLD"))
     for index in range(55, 100):
-        orders.append(_order(source[index % len(source)], index, stage=STAGES[index % len(STAGES)]))
+        part = source[index % len(source)]
+        stage = STAGES[index % len(STAGES)]
+        if stage == "CNC Machining" and not part.requires_machining:
+            stage = "Finishing"
+        orders.append(_order(part, index, stage=stage))
 
     result = solve(orders, resources, parts, time_limit_seconds=1.0)
     scheduled_ids = {op.work_order_id for op in result.operations}
@@ -100,6 +106,43 @@ def test_shared_physical_mold_cannot_run_in_two_presses():
     _assert_independently_feasible(result, orders, parts, resources)
 
 
+def test_part_specific_route_skips_unneeded_machining_and_validates():
+    parts, resources = _parts_and_resources()
+    part = list(parts.values())[0]
+    part.process_route = ["Molding", "Debinding", "Sintering", "Finishing"]
+    order = _order(part, 701, due=500)
+
+    result = solve([order], resources, parts, time_limit_seconds=1.0)
+
+    assert [op.stage for op in sorted(result.operations, key=lambda op: op.start_hour)] == [
+        "Molding", "Debinding", "Sintering", "Finishing",
+    ]
+    _assert_independently_feasible(result, [order], parts, resources)
+
+
+def test_order_plant_prevents_cross_plant_stage_assignments():
+    parts, resources = _parts_and_resources()
+    part = next(part for part in parts.values() if part.alloy_family == "MIM-17-4PH")
+    order = _order(part, 702, due=500, plant="Hoskote")
+
+    result = solve([order], resources, parts, time_limit_seconds=1.0)
+
+    assert result.operations
+    plants = {next(resource for resource in resources if resource.id == op.resource_id).plant for op in result.operations}
+    assert plants == {"Hoskote"}
+    _assert_independently_feasible(result, [order], parts, resources)
+
+
+def test_oversized_lot_is_rejected_before_debinding_capacity_is_violated():
+    parts, resources = _parts_and_resources()
+    for resource in resources:
+        resource.blackout_windows = []
+    part = next(part for part in parts.values() if part.alloy_family == "MIM-17-4PH")
+    order = _order(part, 703, due=500, plant="Hoskote", quantity=500)
+    with pytest.raises(FactoryDataError, match="exceeds the largest compatible debinding vessel"):
+        validate_factory_data(resources, list(parts.values()), [order])
+
+
 def test_independent_validator_rejects_tampered_schedule_rows():
     parts, resources = _parts_and_resources()
     source = list(parts.values())[:4]
@@ -115,7 +158,9 @@ def test_independent_validator_rejects_tampered_schedule_rows():
     assert len(molding_rows) >= 2
     # Deliberately lie in the schedule's non-authoritative solver flag fields;
     # the validator must still detect a physical tool collision from raw rows.
-    molding_rows[1].start_hour = molding_rows[0].start_hour
+    shift = molding_rows[0].start_hour - molding_rows[1].start_hour
+    molding_rows[1].start_hour += shift
+    molding_rows[1].end_hour += shift
     molding_rows[1].is_late = False
     with pytest.raises(ScheduleValidationError, match="physical mold MOLD-TOOL-RAW-CHECK"):
         validate_schedule_rows(raw_rows, orders, list(parts.values()), resources)
@@ -188,24 +233,27 @@ async def test_dirty_erp_csv_import_sanitizes_rows_and_optimization_continues(cs
     output = io.StringIO()
     writer = csv.writer(output)
     writer.writerow([
-        "wo_number", "sku_code", "part_name", "segment", "alloy_family",
-        "sintering_recipe_id", "quantity", "due_date_hours", "priority", "current_stage",
+        "wo_number", "sku_code", "plant", "part_name", "segment", "alloy_family",
+        "sintering_recipe_id", "quantity", "due_date_hours", "priority", "current_stage", "process_route",
+        "molding_cycle_mins", "debinding_cycle_mins", "sintering_cycle_mins",
+        "cnc_machining_cycle_mins", "finishing_cycle_mins",
     ])
     writer.writerow([
-        "ERP-CHAOS-001", " dirty-sku-01 ", "Imported part", "aerospace",
+        "ERP-CHAOS-001", " dirty-sku-01 ", " HOSKOTE ", "Imported part", "aerospace",
         " mim-17-4ph ", "", "5", "-24", "5", "Molding",
+        "Molding > Debinding > Sintering > Finishing", "2", "390", "600", "", "1.2",
     ])
     writer.writerow([
-        "ERP-CHAOS-001", "DIRTY-SKU-02", "Duplicate", "Aerospace",
-        "MIM-17-4PH", "", "4", "24", "3", "Molding",
+        "ERP-CHAOS-001", "DIRTY-SKU-02", "Hoskote", "Duplicate", "Aerospace",
+        "MIM-17-4PH", "", "4", "24", "3", "Molding", "", "", "", "", "", "",
     ])
     writer.writerow([
-        "ERP-CHAOS-002", "DIRTY-SKU-03", "Zero quantity", "Medical",
-        "MIM-316L", "", "0", "24", "3", "Molding",
+        "ERP-CHAOS-002", "DIRTY-SKU-03", "Hoskote", "Zero quantity", "Medical",
+        "MIM-316L", "", "0", "24", "3", "Molding", "", "", "", "", "", "",
     ])
     writer.writerow([
-        "ERP-CHAOS-003", "DIRTY-SKU-04", "Missing alloy", "Medical",
-        "", "", "2", "24", "3", "Molding",
+        "ERP-CHAOS-003", "DIRTY-SKU-04", "Hoskote", "Missing alloy", "Medical",
+        "", "", "2", "24", "3", "Molding", "", "", "", "", "", "",
     ])
 
     response = await csv_import_client.post(
@@ -232,6 +280,44 @@ async def test_dirty_erp_csv_import_sanitizes_rows_and_optimization_continues(cs
 
     async with SessionLocal() as session:
         await validate_schedule(session, schedule_version_id)
+
+
+async def test_erp_csv_requires_explicit_classification_and_unique_headers(csv_import_client):
+    missing_segment = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+        "ERP-CHAOS-004,NO-SEGMENT,Hoskote,,MIM-17-4PH,1,24,Molding\n"
+    )
+    response = await csv_import_client.post(
+        "/api/import/erp-csv", content=missing_segment,
+        headers={"Content-Type": "text/csv"},
+    )
+    assert response.status_code == 200
+    assert response.json()["imported"] == 0
+    assert any("segment" in error for error in response.json()["rejected_rows"][0]["errors"])
+
+    duplicate_header = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,SKU_CODE\n"
+        "ERP-CHAOS-005,DUP-HEADER,Hoskote,Aerospace,MIM-17-4PH,1,24,Molding,DUP-HEADER\n"
+    )
+    response = await csv_import_client.post(
+        "/api/import/erp-csv", content=duplicate_header,
+        headers={"Content-Type": "text/csv"},
+    )
+    assert response.status_code == 422
+    assert "unique" in response.json()["detail"]
+
+    no_cycle_times = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+        "ERP-CHAOS-006,NO-CYCLE-TIMES,Hoskote,Aerospace,MIM-17-4PH,1,24,Molding\n"
+    )
+    response = await csv_import_client.post(
+        "/api/import/erp-csv", content=no_cycle_times,
+        headers={"Content-Type": "text/csv"},
+    )
+    assert response.status_code == 200
+    assert response.json()["imported"] == 0
+    errors = response.json()["rejected_rows"][0]["errors"]
+    assert any("molding_cycle_mins is required" in error for error in errors)
 
 
 def test_thousand_order_45_machine_scale_is_feasible_and_improves_both_kpis():

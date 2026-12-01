@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Integrated the scheduling backend from `d9ae616` into the frontend branch. The integration baseline passed all 30 backend and 75 frontend tests. This gives both applications one revision for the remaining production checks.
+
 - Factory board and catalog reads bypass the browser cache and share a 20-second limit. A failed read retains the last successful snapshot and re-enables Refresh. The built app passed an Edge check against backend `d9ae616` in production mode with an empty PostgreSQL 16.16 database and a temporary local API relay. Migrations, access controls, the production seed guard, a stalled catalog request and recovery passed. The approved user access policy and a representative load test are still required. See the [production review](FRONTEND_AUDIT.md#production-review).
 - The public Gantt checks covered 6,046 observed intervals across 87 rows after adding a published manufacturing ERP log. Edge reached the last page and verified zoom, resource filtering, filter reset and missing due-date status at desktop, laptop, tablet and phone widths. Median initial render was 86 to 99 ms, with a maximum of 234 ms. These checks use the Gantt component with local records. See [sources, timings and reproduction steps](PUBLIC_DATA_VALIDATION.md).
 - Completed the source audit of shared spacing, corner radii, typography and colors. The spacing and corner variables resolve to the previous values across all five stylesheets. Strict TypeScript is explicit in the app and Vite configs. All 75 frontend tests, lint, the production build and all 30 upstream backend tests passed. The unseeded Edge review found zero violations in 21 axe scans.

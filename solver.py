@@ -184,7 +184,7 @@ def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds:
 
     def route_and_work(order):
         part = parts_by_id[order.part_id]
-        route = route_for(order, part.requires_machining)
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
         work = sum(duration_ticks(order, part, stage) for stage in route)
         return route, work
 
@@ -202,10 +202,20 @@ def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds:
         part = parts_by_id[order.part_id]
         ready = 0
         for stage in routes[order.id]:
-            candidates = eligible_resources(available, part, stage)
+            candidates = eligible_resources(
+                available, part, stage, plant=order.plant, quantity=order.quantity
+            )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
             if not candidates:
+                compatible_but_undersized = (
+                    stage == "Debinding"
+                    and eligible_resources(available, part, stage, plant=order.plant)
+                )
+                if compatible_but_undersized:
+                    raise SchedulingError(
+                        f"No compatible debinding vessel can hold {order.quantity} units for {order.wo_number}"
+                    )
                 raise SchedulingError(f"No active compatible resource for {order.wo_number} at {stage}")
             duration = duration_ticks(order, part, stage)
             choices = []
@@ -310,7 +320,7 @@ def solve(
     # Create a start/end pair for each operation before linking precedence.
     for order in orders:
         part = parts_by_id[order.part_id]
-        route = route_for(order, part.requires_machining)
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
         routes[order.id] = route
         for stage in route:
             start = model.NewIntVar(0, MAX_TIME_TICKS, f"s_{order.id}_{_safe_name(stage)}")
@@ -336,15 +346,23 @@ def solve(
             if stage == "Sintering":
                 continue
             task = task_vars[(order.id, stage)]
-            candidates = eligible_resources(available, part, stage)
+            candidates = eligible_resources(
+                available, part, stage, plant=order.plant, quantity=order.quantity
+            )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
                 task["locked_until_tick"] = hours_to_ticks(order.locked_until_hour)
                 model.Add(task["start"] >= task["locked_until_tick"])
             if not candidates:
+                compatible_but_undersized = (
+                    stage == "Debinding"
+                    and eligible_resources(available, part, stage, plant=order.plant)
+                )
                 reason = (
                     f"locked resource {order.locked_resource_id} is unavailable"
                     if stage == order.current_stage and order.locked_resource_id
+                    else f"No compatible debinding vessel can hold {order.quantity} units"
+                    if compatible_but_undersized
                     else "No active compatible resource"
                 )
                 raise SchedulingError(f"{reason} for {order.wo_number} at {stage}")
@@ -375,16 +393,19 @@ def solve(
     for order in orders:
         if "Sintering" in routes[order.id]:
             part = parts_by_id[order.part_id]
-            sinter_ids_by_recipe.setdefault(part.sintering_recipe_id, []).append(order.id)
+            group = f"{part.sintering_recipe_id}@@{order.plant or ''}"
+            sinter_ids_by_recipe.setdefault(group, []).append(order.id)
 
     batch_resource: dict[tuple[str, int], dict[str, object]] = {}
     order_batch_slots: dict[str, tuple[str, int]] = {}
     batch_records: dict[tuple[str, int], dict] = {}
 
-    for recipe_id, order_ids in sinter_ids_by_recipe.items():
+    for recipe_and_plant, order_ids in sinter_ids_by_recipe.items():
+        recipe_id, plant = recipe_and_plant.split("@@", 1)
+        plant = plant or None
         order_ids.sort(key=lambda oid: (order_map[oid].due_date_hours, -order_map[oid].priority, order_map[oid].wo_number))
         first_part = parts_by_id[order_map[order_ids[0]].part_id]
-        candidates = [r for r in eligible_resources(available, first_part, "Sintering")
+        candidates = [r for r in eligible_resources(available, first_part, "Sintering", plant=plant)
                       if not (r.recipe_compatibility or []) or recipe_id in r.recipe_compatibility]
         if not candidates:
             raise SchedulingError(f"No active compatible furnace for recipe {recipe_id}")
@@ -400,8 +421,8 @@ def solve(
             batch["load"] += quantity
 
         for slot, batch in enumerate(packed):
-            key = (recipe_id, slot)
-            safe_recipe = _safe_name(recipe_id)
+            key = (recipe_and_plant, slot)
+            safe_recipe = _safe_name(recipe_and_plant)
             batch_candidates = [resource for resource in candidates if resource.capacity_units >= batch["load"]]
             if not batch_candidates:
                 raise SchedulingError(

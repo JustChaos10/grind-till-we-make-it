@@ -25,9 +25,22 @@ def test_configured_api_token_and_seed_admin_token(client, monkeypatch):
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
     assert client.get("/api/flow-board").status_code == 401
     assert client.get("/api/flow-board", headers={"Authorization": "Bearer test-api-token"}).status_code == 200
+    assert client.get("/api/flow-board", headers={"Authorization": "Bearer test-admin-token"}).status_code == 401
+    assert client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1},
+                       headers={"Authorization": "Bearer test-admin-token"}).status_code == 401
     assert client.post("/api/seed", headers={"Authorization": "Bearer test-api-token"}).status_code == 403
     assert client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"}).status_code == 200
     monkeypatch.delenv("INDOFLOW_API_TOKEN")
+    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
+
+
+def test_admin_token_does_not_open_or_authorize_normal_api(client, monkeypatch):
+    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
+    assert client.get("/api/flow-board").status_code == 401
+    assert client.get(
+        "/api/flow-board", headers={"Authorization": "Bearer test-admin-token"}
+    ).status_code == 401
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
 
 
@@ -86,3 +99,59 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
         "SELECT COUNT(*) FROM schedule_versions"
     ).fetchone()[0]
     assert after_versions == before_versions
+
+
+def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypatch):
+    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
+    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
+    assert client.post("/api/seed").status_code == 200
+    database_path = client.app.state.database_path
+    with sqlite3.connect(database_path) as connection:
+        locked_order_id, locked_plant = connection.execute(
+            """SELECT w.id, w.plant FROM work_orders w JOIN parts p ON p.id = w.part_id
+               WHERE p.requires_machining = 1 LIMIT 1"""
+        ).fetchone()
+        locked_resource_id = connection.execute(
+            "SELECT id FROM resources WHERE stage = 'CNC Machining' AND plant = ? ORDER BY id LIMIT 1",
+            (locked_plant,),
+        ).fetchone()[0]
+        held_order_id = connection.execute(
+            "SELECT id FROM work_orders WHERE id != ? LIMIT 1", (locked_order_id,)
+        ).fetchone()[0]
+        connection.execute(
+            "UPDATE work_orders SET current_stage = 'CNC Machining', locked_resource_id = ?, locked_until_hour = 12 WHERE id = ?",
+            (locked_resource_id, locked_order_id),
+        )
+        connection.execute(
+            "UPDATE work_orders SET status = 'QUALITY_HOLD' WHERE id = ?", (held_order_id,)
+        )
+
+    response = client.post("/api/schedule/simulate", json={"time_limit_seconds": 0.1})
+    assert response.status_code == 200, response.text
+    operations = response.json()["gantt"]
+    assert held_order_id not in {operation["work_order_id"] for operation in operations}
+    cnc = next(
+        operation for operation in operations
+        if operation["work_order_id"] == locked_order_id and operation["stage"] == "CNC Machining"
+    )
+    assert cnc["resource_id"] == locked_resource_id
+    assert cnc["start_hour"] >= 12
+
+
+def test_incomplete_part_master_is_rejected_before_solver_runs(client, monkeypatch):
+    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
+    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
+    assert client.post("/api/seed").status_code == 200
+    database_path = client.app.state.database_path
+    with sqlite3.connect(database_path) as connection:
+        part_id = connection.execute(
+            """SELECT w.part_id FROM work_orders w
+               WHERE w.status NOT IN ('COMPLETED', 'QUALITY_HOLD') LIMIT 1"""
+        ).fetchone()[0]
+        connection.execute("UPDATE parts SET cycle_times_mins = '{}' WHERE id = ?", (part_id,))
+
+    response = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
+    assert response.status_code == 409
+    assert "cycle time" in response.json()["detail"]
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM schedule_versions").fetchone()[0] == 0
