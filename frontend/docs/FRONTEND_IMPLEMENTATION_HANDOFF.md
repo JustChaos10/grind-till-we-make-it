@@ -2,6 +2,8 @@
 
 ## Current state
 
+- API responses carry a generated request ID. The application request log records the route template, HTTP status and elapsed time. Production startup rejects identical API and administrator tokens. Two new regression tests passed. The published manufacturing ERP archive was downloaded again and its SHA-256 matched the local copy. The public timeline check passed across 6,046 intervals and 87 rows.
+
 - Integrated the scheduling backend from `d9ae616` into the frontend branch. The integration baseline passed all 30 backend and 75 frontend tests. This gives both applications one revision for the remaining production checks.
 
 - Factory board and catalog reads bypass the browser cache and share a 20-second limit. A failed read retains the last successful snapshot and re-enables Refresh. The built app passed an Edge check against backend `d9ae616` in production mode with an empty PostgreSQL 16.16 database and a temporary local API relay. Migrations, access controls, the production seed guard, a stalled catalog request and recovery passed. The approved user access policy and a representative load test are still required. See the [production review](FRONTEND_AUDIT.md#production-review).

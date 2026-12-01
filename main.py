@@ -25,6 +25,7 @@ from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 from seed import RECIPES, seed_database
+from request_telemetry import RequestTelemetry
 from solver import SchedulingError, solve as run_solver
 from validator import ScheduleValidationError, validate_schedule_rows
 
@@ -45,6 +46,8 @@ async def lifespan(_app: FastAPI):
     if os.getenv("APP_ENV", "development").lower() == "production":
         if not os.getenv("INDOFLOW_API_TOKEN") or not os.getenv("INDOFLOW_ADMIN_TOKEN"):
             raise RuntimeError("INDOFLOW_API_TOKEN and INDOFLOW_ADMIN_TOKEN are required in production")
+        if _matches_configured_token(os.environ["INDOFLOW_ADMIN_TOKEN"], "INDOFLOW_API_TOKEN"):
+            raise RuntimeError("Production requires separate API and administrator tokens")
         database_url = os.getenv("DATABASE_URL", "")
         if not database_url.startswith(("postgresql+asyncpg://", "postgresql://")):
             raise RuntimeError("Production requires DATABASE_URL using PostgreSQL")
@@ -109,11 +112,12 @@ app.add_middleware(
     allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["*"],
 )
+app.add_middleware(RequestTelemetry)
 
 
 def _matches_configured_token(token: str, variable: str) -> bool:
     expected = os.getenv(variable, "")
-    return bool(expected) and hmac.compare_digest(token, expected)
+    return bool(expected) and hmac.compare_digest(token.encode(), expected.encode())
 
 
 async def require_api_access(
@@ -482,7 +486,7 @@ async def _load_factory(session: AsyncSession):
     parts = list((await session.scalars(select(Part).order_by(Part.sku_code))).all())
     work_orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.wo_number))).all())
     if not resources or not parts or not work_orders:
-        raise HTTPException(status_code=409, detail="Factory data is empty. Call POST /api/seed first.")
+        raise HTTPException(status_code=409, detail="Factory data is empty. Load the factory master data and work orders first.")
     try:
         validate_factory_data(resources, parts, work_orders)
     except FactoryDataError as exc:
