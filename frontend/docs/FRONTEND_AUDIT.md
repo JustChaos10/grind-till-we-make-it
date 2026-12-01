@@ -63,6 +63,34 @@ The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separat
 
 On 2026-12-01, Edge used the planner gateway over local HTTPS with isolated PostgreSQL 16.16 and synthetic factory records. The browser verified the login challenge, authenticated data and work-order reads, a schedule comparison, saved schedule history, metric definitions and denied seed access. The public ingress, named factory accounts and plant workload require release checks. See the [planner gateway verification](../../docs/PLANNER_WEB_ACCESS.md#verification).
 
+### Loaded scheduling check
+
+One production-mode worker served a temporary named account over local HTTPS and isolated PostgreSQL 16.16. The demo fixture contained 150 synthetic orders, 50 parts and 18 resources. Three copies of each order, with distinct IDs and order numbers, expanded the fixture to 600 orders.
+
+| Request or check | Observed result |
+| --- | --- |
+| Flow board during two concurrent optimization requests | 0.34 s |
+| Optimization and same-key retry | 0.66 s and 0.64 s. Responses matched and saved history contained exactly two versions, one per plan. |
+| Comparison payload | 1.36 MB before HTTP compression. Each plan contained 2,096 scheduled operations. The optimizer reported `HEURISTIC_SCALE_FALLBACK`. |
+| Machine M-1 outage, rush order and 10% demand increase | 0.21 s. No operation used M-1. Saved history was unchanged. |
+| Scenario with the inputs cleared | 0.22 s. Its timeline matched the saved optimized plan and its planning metrics matched the scenario reference. Solver wall time was recorded independently for each run. |
+
+To repeat the check, migrate a fresh isolated PostgreSQL database and run `seed.py` in development mode. Use the database below only for synthetic load testing. The insert runs once on the 150-order seed.
+
+```sql
+INSERT INTO work_orders (
+    id, wo_number, part_id, plant, quantity, due_date_hours, priority,
+    current_stage, status, wip_age_hours, locked_until_hour
+)
+SELECT id || '-' || copy, wo_number || '-' || copy, part_id, plant,
+       quantity, due_date_hours, priority, current_stage, status, wip_age_hours, 0
+FROM work_orders CROSS JOIN generate_series(1, 3) AS copy;
+```
+
+Start the planner gateway in production mode. Send two authenticated `POST /api/schedule/optimize` requests with an identical new `Idempotency-Key`, a matching `Origin` and a body containing `{"time_limit_seconds": 3}`. Read `GET /api/flow-board` while the solves run. Check response equality and query `GET /api/schedules` for the two saved versions. Send `POST /api/schedule/simulate` with the same time limit, `down_resource_ids: ["M-1"]`, `rush_order_ids: ["wo-0001"]` and `demand_spike_pct: 10`. Send it again with just the time limit and verify the restored timeline and unchanged history. See the [planner gateway setup](../../docs/PLANNER_WEB_ACCESS.md#operator-setup-not-executed-as-deployment).
+
+These are local timings from one synthetic run. Release assessment still needs a representative historical MIM workload, elapsed times through the factory ingress, and a planner to verify the routes, calendars and model assumptions.
+
 ### Earlier empty-database review
 
 The production build passed, as did frontend lint and all 75 frontend tests. The build emitted 286 kB JavaScript and 38 kB CSS before HTTP compression. In a separate checkout of backend `d9ae616`, Ruff and all 30 backend tests passed. The backend test run emitted a Starlette test-client deprecation warning about `httpx`.
