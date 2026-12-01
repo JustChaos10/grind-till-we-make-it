@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Added bounded imports for orders, resources and calendars with audit counts, source timestamps and stale-batch rejection. Schedule generation now has load limits and safe retry keys, and stores the input fingerprint, metrics version, and method and result for each saved run. Added protected factory metadata, work-order details and schedule history. The backend passed 54 tests and Ruff. The populated PostgreSQL upgrade and restore check compared all seven application tables. See the [API contract](API_CONTRACT_AND_METRICS.md) and the [PostgreSQL recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md).
+
 - API responses carry a generated request ID. The application request log records the route template, HTTP status and elapsed time. Production startup rejects identical API and administrator tokens. Two new regression tests passed. The published manufacturing ERP archive was downloaded again and its SHA-256 matched the local copy. The public timeline check passed across 6,046 intervals and 87 rows.
 
 - Integrated the scheduling backend from `d9ae616` into the frontend branch. The integration baseline passed all 30 backend and 75 frontend tests. This gives both applications one revision for the remaining production checks.

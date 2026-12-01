@@ -2,17 +2,19 @@
 
 from __future__ import annotations
 
-import asyncio
 from contextlib import asynccontextmanager
 import csv
 import hmac
 import io
+import json
 import math
 import os
 import logging
+from time import perf_counter
 import uuid
 from datetime import datetime, timezone
-from fastapi import Depends, FastAPI, HTTPException, Request
+from typing import Annotated
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field
@@ -22,11 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from baseline import schedule as run_baseline
 from database import get_session, init_db
 from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
+import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
-from solver import SchedulingError, solve as run_solver
+from solver import CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, SchedulingError, solve as run_solver
+from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
@@ -150,6 +154,10 @@ async def require_admin(
     raise HTTPException(status_code=403, detail="Administrator bearer token required")
 
 
+from provenance import factory_fingerprint, router as provenance_router  # noqa: E402
+app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
+
+
 @app.get("/health")
 async def health(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     try:
@@ -165,13 +173,30 @@ async def liveness() -> dict[str, str]:
 
 
 @app.post("/api/seed", response_model=SeedResponse, dependencies=[Depends(require_admin)])
-async def seed() -> SeedResponse:
+async def seed(only_safe: bool = False) -> SeedResponse:
     """Reset and repopulate the deterministic demo dataset."""
     if (os.getenv("APP_ENV", "development").lower() == "production"
             and os.getenv("ENABLE_PRODUCTION_SEED", "false").lower() != "true"):
         raise HTTPException(status_code=404, detail="Seed endpoint disabled in production")
-    counts = await seed_database()
+    counts = await seed_database(only_safe=only_safe)
+    if counts is None:
+        raise HTTPException(status_code=409, detail="Demo seeding is unsafe for the current factory dataset")
     return SeedResponse(message="Factory data reset and seeded", **counts)
+
+
+async def _read_import_body(request: Request, label: str) -> bytes:
+    message = f"{label} exceeds the 5 MiB import limit"
+    try:
+        if int(request.headers.get("content-length", "0")) > MAX_ERP_CSV_BYTES:
+            raise HTTPException(status_code=413, detail=message)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid Content-Length header") from None
+    body = bytearray()
+    async for chunk in request.stream():
+        if len(body) + len(chunk) > MAX_ERP_CSV_BYTES:
+            raise HTTPException(status_code=413, detail=message)
+        body.extend(chunk)
+    return bytes(body)
 
 
 @app.post("/api/import/erp-csv", dependencies=[Depends(require_admin)])
@@ -181,21 +206,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
     Invalid rows are isolated and returned with row numbers and actionable
     reasons; valid rows in the same file are committed.
     """
-    content_length = request.headers.get("content-length")
-    if content_length:
-        try:
-            if int(content_length) > MAX_ERP_CSV_BYTES:
-                raise HTTPException(status_code=413, detail="CSV exceeds the 5 MiB import limit")
-        except ValueError:
-            raise HTTPException(status_code=400, detail="Invalid Content-Length header") from None
-    body_parts = []
-    total_bytes = 0
-    async for chunk in request.stream():
-        total_bytes += len(chunk)
-        if total_bytes > MAX_ERP_CSV_BYTES:
-            raise HTTPException(status_code=413, detail="CSV exceeds the 5 MiB import limit")
-        body_parts.append(chunk)
-    body = b"".join(body_parts)
+    body = await _read_import_body(request, "CSV")
     try:
         text_body = body.decode("utf-8-sig")
         reader = csv.DictReader(io.StringIO(text_body))
@@ -217,19 +228,22 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
 
     recipe_by_alloy = {alloy: RECIPES[alloy] for alloy in ALLOYS}
     recipe_aliases = {recipe.casefold(): recipe for recipe in RECIPES.values()}
+    from factory_import import begin_batch, finish_batch
+
+    batch = await begin_batch(session, "erp", request.headers.get("x-source-timestamp"))
     existing_parts = {
         part.sku_code.casefold(): part
         for part in (await session.scalars(select(Part))).all()
     }
     existing_orders = {
-        order.wo_number.casefold()
+        order.wo_number.casefold(): order
         for order in (await session.scalars(select(WorkOrder))).all()
     }
     seen_orders: set[str] = set()
     known_plants = sorted({
         resource.plant for resource in (await session.scalars(select(Resource))).all()
     })
-    imported = 0
+    imported = created = updated = unchanged = 0
     rejected = []
     for row_number, raw in enumerate(reader, start=2):
         if row_number > MAX_ERP_CSV_ROWS + 1:
@@ -247,8 +261,10 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         sku_code = row.get("sku_code", "").upper()
         if not wo_number:
             errors.append("wo_number is required")
-        elif wo_number.casefold() in seen_orders or wo_number.casefold() in existing_orders:
+        elif wo_number.casefold() in seen_orders:
             errors.append(f"duplicate work-order ID '{wo_number}'")
+        if wo_number:
+            seen_orders.add(wo_number.casefold())
         quantity_text = row.get("quantity", "")
         try:
             quantity = int(quantity_text)
@@ -371,6 +387,14 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
                 registered = (existing_part.cycle_times_mins or {}).get(cycle_stage)
                 if registered is None or abs(float(registered) - cycle_value) > 1e-6:
                     errors.append(f"SKU {sku_code} has a different registered {cycle_stage} cycle time")
+        existing_order = existing_orders.get(wo_number.casefold())
+        if existing_order and existing_part and existing_order.part_id != existing_part.id:
+            errors.append("existing work order belongs to a different SKU")
+        if stage and stage not in (process_route or (existing_part.process_route if existing_part else None) or full_route):
+            errors.append("current_stage must be present in the registered route")
+        status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
+        if status not in {"QUEUED", "IN_PROGRESS", "LATE_RISK", "COMPLETED", "QUALITY_HOLD"}:
+            errors.append("status must be QUEUED, IN_PROGRESS, LATE_RISK, COMPLETED, or QUALITY_HOLD")
         if errors:
             logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
@@ -392,28 +416,63 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
             )
             session.add(part)
             existing_parts[sku_code.casefold()] = part
-        order = WorkOrder(
-            id=f"erp-wo-{uuid.uuid4().hex}",
-            wo_number=wo_number,
-            part_id=part.id,
-            plant=plant,
-            quantity=quantity,
-            due_date_hours=due,
-            priority=priority,
-            current_stage=stage,
-            status="QUEUED",
-            wip_age_hours=wip_age,
-        )
-        session.add(order)
-        seen_orders.add(wo_number.casefold())
+        values = dict(part_id=part.id, plant=plant, quantity=quantity,
+                      due_date_hours=due, priority=priority, current_stage=stage,
+                      status=status, wip_age_hours=wip_age)
+        if existing_order:
+            if any(getattr(existing_order, key) != value for key, value in values.items()):
+                for key, value in values.items():
+                    setattr(existing_order, key, value)
+                updated += 1
+            else:
+                unchanged += 1
+        else:
+            session.add(WorkOrder(id=f"erp-wo-{uuid.uuid4().hex}", wo_number=wo_number, **values))
+            created += 1
         imported += 1
 
+    finish_batch(session, batch, created, updated, unchanged, rejected)
     await session.commit()
-    return {"imported": imported, "rejected": len(rejected), "rejected_rows": rejected}
+    return {"imported": imported, "created": created, "updated": updated,
+            "unchanged": unchanged, "rejected": len(rejected), "rejected_rows": rejected,
+            "batch_id": batch.id}
+
+
+@app.post("/api/import/resources", dependencies=[Depends(require_admin)])
+async def import_resources(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    from factory_import import import_resource_rows
+    try:
+        payload = json.loads(await _read_import_body(request, "JSON"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON") from exc
+    return await import_resource_rows(session, payload, request.headers.get("x-source-timestamp"))
+
+
+@app.post("/api/import/calendar", dependencies=[Depends(require_admin)])
+async def import_calendar(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    from factory_import import import_calendar_rows
+    try:
+        payload = json.loads(await _read_import_body(request, "JSON"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON") from exc
+    return await import_calendar_rows(session, payload, request.headers.get("x-source-timestamp"))
+
+
+@app.get("/api/import/freshness", dependencies=[Depends(require_api_access)])
+async def import_freshness(session: AsyncSession = Depends(get_session)) -> dict:
+    from factory_import import freshness
+    return await freshness(session)
+
+
+@app.get("/api/factory/metadata", dependencies=[Depends(require_api_access)])
+async def factory_metadata(session: AsyncSession = Depends(get_session)) -> dict:
+    await factory_import.lock_factory(session)
+    return await factory_import.dataset_metadata(session)
 
 
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
 async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardResponse:
+    await factory_import.lock_factory(session)
     orders = list((await session.scalars(select(WorkOrder))).all())
     resources = list((await session.scalars(select(Resource))).all())
     open_orders = [order for order in orders if order.status != "COMPLETED"]
@@ -456,6 +515,7 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
 
 @app.get("/api/catalog", dependencies=[Depends(require_api_access)])
 async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
+    await factory_import.lock_factory(session)
     """Return the public IDs and labels needed to configure what-if runs."""
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
@@ -544,7 +604,7 @@ def _why_late(result, orders: list[WorkOrder]) -> list[dict]:
     } for order_id in result.late_order_ids]
 
 
-async def _persist_schedule(session: AsyncSession, result, orders: list[WorkOrder]) -> str:
+async def _persist_schedule(session: AsyncSession, result, provenance: dict) -> str:
     version_id = f"sv-{uuid.uuid4().hex}"
     version = ScheduleVersion(
         id=version_id,
@@ -554,6 +614,7 @@ async def _persist_schedule(session: AsyncSession, result, orders: list[WorkOrde
         avg_wip_age_hours=result.metrics["avg_wip_age_hours"],
         bottleneck_resource_id=result.metrics.get("bottleneck_resource_id"),
         summary_metrics=result.metrics,
+        provenance=provenance,
     )
     session.add(version)
     session.add_all([ScheduledOperation(
@@ -592,27 +653,48 @@ def _validate_generated_schedule(result, orders, parts, resources, *, unavailabl
 async def optimize(
     request: OptimizeRequest,
     session: AsyncSession = Depends(get_session),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
+    async with request_deadline(session) as deadline:
+        await factory_import.lock_factory(session, write=session.get_bind().dialect.name == "sqlite")
+        record = await claim_request(session, idempotency_key, request.model_dump())
+        if record is not None and record.response is not None:
+            return record.response
+        response = await _optimize_run(request, session)
+        if record is not None:
+            record.response = response
+        check_deadline(deadline)
+        await session.commit()
+        return response
+
+
+async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
     """Save and compare FIFO ERP and optimized CP-SAT schedules."""
     resources, parts, work_orders = await _load_factory(session)
+    input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
+    captured_at = datetime.now(timezone.utc).isoformat()
     specs = _order_specs(work_orders)
     part_map = {part.id: part for part in parts}
     try:
-        baseline_result, optimized_result = await asyncio.gather(
-            asyncio.to_thread(run_baseline, specs, resources, part_map),
-            asyncio.to_thread(run_solver, specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
-        )
+        baseline_run, optimized_run = await solve_pool.run(lambda: (
+            _timed_schedule(run_baseline, specs, resources, part_map),
+            _timed_schedule(run_solver, specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
+        ))
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    baseline_result, baseline_ms = baseline_run
+    optimized_result, optimized_ms = optimized_run
     _validate_generated_schedule(baseline_result, specs, parts, resources)
     _validate_generated_schedule(optimized_result, specs, parts, resources)
-    baseline_id = await _persist_schedule(session, baseline_result, work_orders)
-    optimized_id = await _persist_schedule(session, optimized_result, work_orders)
-    await session.commit()
+    common = _input_provenance(input_snapshot_id, captured_at)
+    baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, baseline=True)}
+    optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms)}
+    baseline_id = await _persist_schedule(session, baseline_result, baseline_provenance)
+    optimized_id = await _persist_schedule(session, optimized_result, optimized_provenance)
 
     comparison = {
-        "baseline": {**baseline_result.metrics, "schedule_version_id": baseline_id},
-        "optimized": {**optimized_result.metrics, "schedule_version_id": optimized_id},
+        "baseline": {**baseline_result.metrics, "schedule_version_id": baseline_id, "provenance": baseline_provenance},
+        "optimized": {**optimized_result.metrics, "schedule_version_id": optimized_id, "provenance": optimized_provenance},
         "delta": {
             "late_orders": optimized_result.metrics["late_orders"] - baseline_result.metrics["late_orders"],
             "avg_wip_age_hours": round(optimized_result.metrics["avg_wip_age_hours"] - baseline_result.metrics["avg_wip_age_hours"], 2),
@@ -635,13 +717,54 @@ async def optimize(
     }
 
 
+def _timed_schedule(method, *args, **kwargs):
+    start = perf_counter()
+    result = method(*args, **kwargs)
+    return result, round((perf_counter() - start) * 1_000, 2)
+
+
+def _input_provenance(input_snapshot_id, captured_at):
+    return {
+        "input_snapshot_id": input_snapshot_id,
+        "captured_at": captured_at,
+        "metric_definition_version": "schedule-metrics-v1",
+        "time_origin": "planning_snapshot_relative_hours",
+    }
+
+
+def _solver_provenance(result, elapsed_ms, *, baseline=False):
+    cp_status = None if baseline else result.metrics["cp_sat_status"]
+    solver_status = "HEURISTIC" if baseline else result.metrics["solver_status"]
+    method = "HEURISTIC" if "FALLBACK" in solver_status else "CP_SAT"
+    return {
+        "method": "FIFO_BASELINE" if baseline else method,
+        "solver_status": solver_status,
+        "cp_sat_status": cp_status,
+        "feasible": True,
+        "solve_elapsed_ms": elapsed_ms,
+        "solver_config": None if cp_status in (None, "NOT_RUN_SCALE_FALLBACK") else {
+            "time_limit_seconds": result.metrics["solver_time_limit_seconds"],
+            "random_seed": CP_SAT_RANDOM_SEED,
+            "search_workers": CP_SAT_SEARCH_WORKERS,
+        },
+    }
+
+
 @app.post("/api/schedule/simulate", dependencies=[Depends(require_api_access)])
 async def simulate(
     request: ScenarioRequest,
     session: AsyncSession = Depends(get_session),
 ) -> dict:
+    async with request_deadline(session):
+        await factory_import.lock_factory(session)
+        return await _simulate_run(request, session)
+
+
+async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict:
     """Run a non-persistent what-if scenario and report its impact."""
     resources, parts, work_orders = await _load_factory(session)
+    input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
+    captured_at = datetime.now(timezone.utc).isoformat()
     resource_ids = {resource.id for resource in resources}
     order_ids = {order.id for order in work_orders}
     unknown_resources = sorted(set(request.down_resource_ids) - resource_ids)
@@ -650,6 +773,11 @@ async def simulate(
         raise HTTPException(status_code=422, detail=f"Unknown down_resource_ids: {unknown_resources}")
     if unknown_orders:
         raise HTTPException(status_code=422, detail=f"Unknown rush_order_ids: {unknown_orders}")
+    unavailable_orders = sorted(order.id for order in work_orders
+                                if order.id in request.rush_order_ids
+                                and order.status.upper() in {"COMPLETED", "QUALITY_HOLD"})
+    if unavailable_orders:
+        raise HTTPException(status_code=422, detail=f"Unschedulable rush_order_ids: {unavailable_orders}")
 
     original_specs = _order_specs(work_orders)
     rush_ids = set(request.rush_order_ids)
@@ -670,17 +798,19 @@ async def simulate(
     ) for order in original_specs]
     part_map = {part.id: part for part in parts}
     try:
-        reference, scenario = await asyncio.gather(
-            asyncio.to_thread(run_solver, original_specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
-            asyncio.to_thread(
+        reference_run, scenario_run = await solve_pool.run(lambda: (
+            _timed_schedule(run_solver, original_specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
+            _timed_schedule(
                 run_solver, scenario_specs, resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
             ),
-        )
+        ))
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    reference, reference_ms = reference_run
+    scenario, scenario_ms = scenario_run
     _validate_generated_schedule(reference, original_specs, parts, resources)
     _validate_generated_schedule(
         scenario,
@@ -716,6 +846,13 @@ async def simulate(
                 "delay_delta_hours": round(delay_after - delay_before, 2),
             })
     return {
+        "provenance": {**_input_provenance(input_snapshot_id, captured_at), "persisted": False,
+                       "reference": _solver_provenance(reference, reference_ms),
+                       "scenario": _solver_provenance(scenario, scenario_ms),
+                       "reference_solver_status": reference.metrics["solver_status"],
+                       "scenario_solver_status": scenario.metrics["solver_status"],
+                       "reference_cp_sat_status": reference.metrics["cp_sat_status"],
+                       "scenario_cp_sat_status": scenario.metrics["cp_sat_status"]},
         "scenario_inputs": {
             "down_resource_ids": request.down_resource_ids,
             "rush_order_ids": request.rush_order_ids,

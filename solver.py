@@ -13,6 +13,8 @@ from schedule_utils import ScheduleResult, calculate_metrics
 
 MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
+CP_SAT_SEARCH_WORKERS = 4
+CP_SAT_RANDOM_SEED = 29
 
 
 class SchedulingError(RuntimeError):
@@ -597,8 +599,8 @@ def solve(
     cp_solver = cp_model.CpSolver()
     effective_time_limit = max(0.1, min(time_limit_seconds, MAX_SOLVER_SECONDS))
     cp_solver.parameters.max_time_in_seconds = effective_time_limit
-    cp_solver.parameters.num_search_workers = 4
-    cp_solver.parameters.random_seed = 29
+    cp_solver.parameters.num_search_workers = CP_SAT_SEARCH_WORKERS
+    cp_solver.parameters.random_seed = CP_SAT_RANDOM_SEED
     status = cp_solver.Solve(model)
     if status == cp_model.INFEASIBLE or status == cp_model.MODEL_INVALID:
         raise SchedulingError(f"CP-SAT could not find a schedule (status={cp_solver.StatusName(status)})")

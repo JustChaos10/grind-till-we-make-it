@@ -5,6 +5,9 @@ import sqlite3
 import subprocess
 import sys
 
+from alembic.config import Config
+from alembic.script import ScriptDirectory
+
 
 def test_fresh_database_migrates_to_head(tmp_path):
     database_path = tmp_path / "migration-check.db"
@@ -22,7 +25,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     with sqlite3.connect(database_path) as connection:
         revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
         tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert revision == "0004_work_order_plant"
+    assert revision == ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
     assert {"resources", "parts", "work_orders", "schedule_versions", "scheduled_operations"} <= tables
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}

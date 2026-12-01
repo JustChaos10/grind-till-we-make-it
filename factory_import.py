@@ -1,0 +1,238 @@
+"""Import audit and resource calendar reconciliation."""
+from datetime import datetime, timezone
+import math
+import os
+import uuid
+
+from fastapi import HTTPException
+from sqlalchemy import DateTime, Integer, JSON, String, select, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from models import Base, Part, Resource, WorkOrder
+from domain import ALLOYS, STAGES
+from seed import RECIPES
+
+
+class ImportBatch(Base):
+    __tablename__ = "import_batches"
+    id: Mapped[str] = mapped_column(String(80), primary_key=True)
+    source: Mapped[str] = mapped_column(String(32), index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    source_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created: Mapped[int] = mapped_column(Integer)
+    updated: Mapped[int] = mapped_column(Integer)
+    unchanged: Mapped[int] = mapped_column(Integer)
+    rejected: Mapped[int] = mapped_column(Integer)
+    rejected_rows: Mapped[list] = mapped_column(JSON)
+
+
+def parse_timestamp(value):
+    if not value:
+        return None
+    try:
+        result = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if result.tzinfo is None or result.utcoffset() is None:
+            raise ValueError
+        return result.astimezone(timezone.utc)
+    except (ValueError, AttributeError):
+        raise HTTPException(status_code=422, detail="X-Source-Timestamp must be an ISO 8601 timestamp with timezone") from None
+
+
+async def lock_factory(session, *, write=False):
+    """Keep a multi-query factory read or write on one consistent revision."""
+    dialect = session.get_bind().dialect.name
+    if dialect == "postgresql":
+        if write:
+            await session.execute(text("SELECT pg_advisory_xact_lock(449010103322)"))
+        else:
+            await session.execute(text("SELECT pg_advisory_xact_lock_shared(449010103322)"))
+    elif dialect == "sqlite":
+        await session.execute(text("BEGIN IMMEDIATE" if write else "BEGIN"))
+    else:
+        raise HTTPException(status_code=503, detail="Factory locking is not supported by this database")
+
+
+async def begin_batch(session, source, timestamp):
+    stamp = parse_timestamp(timestamp)
+    if not stamp and os.getenv("APP_ENV", "development").lower() == "production":
+        raise HTTPException(status_code=422, detail="X-Source-Timestamp is required in production")
+    await lock_factory(session, write=True)
+    previous = (await session.scalars(select(ImportBatch).where(
+        ImportBatch.source == source,
+        (ImportBatch.created + ImportBatch.updated + ImportBatch.unchanged) > 0,
+    ).order_by(ImportBatch.received_at.desc()).limit(1))).first()
+    if previous:
+        if previous.source_timestamp and not stamp:
+            raise HTTPException(status_code=409, detail="A timestamp is required after a timestamped import")
+        old = previous.source_timestamp or previous.received_at
+        if old.tzinfo is None:
+            old = old.replace(tzinfo=timezone.utc)
+        if stamp and stamp <= old:
+            raise HTTPException(status_code=409, detail="Source timestamp must be newer than the last accepted import")
+    return ImportBatch(id=str(uuid.uuid4()), source=source, received_at=datetime.now(timezone.utc),
+                       source_timestamp=stamp, created=0, updated=0, unchanged=0, rejected=0, rejected_rows=[])
+
+
+def finish_batch(session, batch, created, updated, unchanged, rejected):
+    batch.created, batch.updated, batch.unchanged = created, updated, unchanged
+    batch.rejected, batch.rejected_rows = len(rejected), rejected
+    session.add(batch)
+
+
+async def import_calendar_rows(session, payload, timestamp):
+    if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+        raise HTTPException(status_code=422, detail="Expected an object with a rows array")
+    if len(payload["rows"]) > 10000:
+        raise HTTPException(status_code=413, detail="Calendar exceeds the 10000 row import limit")
+    batch = await begin_batch(session, "calendar", timestamp)
+    resources = {r.id: r for r in (await session.scalars(select(Resource))).all()}
+    seen, rejected = set(), []
+    updated = unchanged = 0
+    for number, row in enumerate(payload["rows"], 1):
+        errors = []
+        resource_id = row.get("resource_id") if isinstance(row, dict) else None
+        if not isinstance(resource_id, str) or not resource_id:
+            errors.append("resource_id is required")
+        elif resource_id in seen:
+            errors.append("duplicate resource_id in import")
+        elif resource_id not in resources:
+            errors.append("unknown resource_id")
+        if isinstance(resource_id, str):
+            seen.add(resource_id)
+        windows = row.get("blackout_windows") if isinstance(row, dict) else None
+        valid = isinstance(windows, list)
+        parsed = []
+        if valid:
+            for window in windows:
+                if (not isinstance(window, list) or len(window) != 2 or
+                    any(isinstance(v, bool) or not isinstance(v, (float, int)) or not math.isfinite(v) for v in window) or
+                    window[0] < 0 or window[1] <= window[0]):
+                    valid = False
+                    break
+                parsed.append([float(window[0]), float(window[1])])
+        if valid:
+            parsed.sort()
+            if any(parsed[i][0] < parsed[i-1][1] for i in range(1, len(parsed))):
+                valid = False
+        if not valid:
+            errors.append("blackout_windows must be non-overlapping [start, end] hours with 0 <= start < end")
+        if errors:
+            rejected.append({"row": number, "resource_id": resource_id, "errors": errors})
+            continue
+        resource = resources[resource_id]
+        if resource.blackout_windows == parsed:
+            unchanged += 1
+        else:
+            resource.blackout_windows = parsed
+            updated += 1
+    finish_batch(session, batch, 0, updated, unchanged, rejected)
+    await session.commit()
+    return {"updated": updated, "unchanged": unchanged, "rejected": len(rejected),
+            "rejected_rows": rejected, "batch_id": batch.id}
+
+
+async def freshness(session):
+    batches = (await session.scalars(select(ImportBatch).where(ImportBatch.source != "demo_seed")
+                                     .order_by(ImportBatch.received_at.desc()).limit(100))).all()
+    return {"batches": [{"id": b.id, "source": b.source, "received_at": b.received_at.isoformat(),
+                         "source_timestamp": b.source_timestamp.isoformat() if b.source_timestamp else None,
+                         "created": b.created, "updated": b.updated, "unchanged": b.unchanged,
+                         "rejected": b.rejected, "rejected_rows": b.rejected_rows} for b in batches]}
+
+
+async def dataset_origin(session):
+    """Describe known origin without guessing the origin of pre-audit records."""
+    marker = (await session.scalars(select(ImportBatch).where(ImportBatch.source == "demo_seed")
+                                    .order_by(ImportBatch.received_at.desc()).limit(1))).first()
+    modified = await session.scalar(select(select(ImportBatch.id).where(
+        ImportBatch.source != "demo_seed", (ImportBatch.created + ImportBatch.updated) > 0,
+    ).exists()))
+    if marker:
+        return ("mixed" if modified else "synthetic"), marker.id
+    return ("import_activity" if modified else "unknown"), None
+
+
+async def dataset_metadata(session):
+    has_orders = bool(await session.scalar(select(select(WorkOrder.id).exists())))
+    populated = has_orders or bool(await session.scalar(select(
+        select(Part.id).exists() | select(Resource.id).exists()
+    )))
+    kind, dataset_id = await dataset_origin(session) if populated else ("empty", None)
+    return {
+        "dataset_type": kind,
+        "dataset_id": dataset_id,
+        "has_orders": has_orders,
+        "seed_safe": kind in {"empty", "synthetic"} and os.getenv("APP_ENV", "development").lower() != "production",
+    }
+
+async def import_resource_rows(session, payload, timestamp):
+    """Upsert resource master records; calendars are managed separately."""
+    if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
+        raise HTTPException(status_code=422, detail="Expected an object with a rows array")
+    if len(payload["rows"]) > 10000:
+        raise HTTPException(status_code=413, detail="Resource import exceeds the 10000 row limit")
+    batch = await begin_batch(session, "resources", timestamp)
+    resources = {r.id: r for r in (await session.scalars(select(Resource))).all()}
+    names = {r.name.casefold(): r.id for r in resources.values()}
+    seen = set()
+    created = updated = unchanged = 0
+    rejected = []
+    for number, row in enumerate(payload["rows"], 1):
+        errors = []
+        row = row if isinstance(row, dict) else {}
+        rid = row.get("resource_id")
+        if not isinstance(rid, str) or not rid.strip() or len(rid) > 80:
+            errors.append("resource_id must be a non-empty string of at most 80 characters")
+            rid = None
+        elif rid in seen:
+            errors.append("duplicate resource_id in import")
+        if rid:
+            seen.add(rid)
+        name, plant, stage = row.get("name"), row.get("plant"), row.get("stage")
+        for value, field, maximum in ((name, "name", 120), (plant, "plant", 32)):
+            if not isinstance(value, str) or not value.strip() or len(value) > maximum:
+                errors.append(f"{field} must be a non-empty string of at most {maximum} characters")
+        if isinstance(name, str) and name.casefold() in names and names[name.casefold()] != rid:
+            errors.append("resource name is already in use")
+        if stage not in STAGES:
+            errors.append("stage must be a supported stage")
+        capacity, setup = row.get("capacity_units"), row.get("setup_changeover_mins", 0)
+        if type(capacity) is not int or capacity < 1:
+            errors.append("capacity_units must be a positive integer")
+        if type(setup) is not int or setup < 0:
+            errors.append("setup_changeover_mins must be a non-negative integer")
+        alloys, recipes = row.get("alloy_compatibility"), row.get("recipe_compatibility")
+        if not isinstance(alloys, list) or any(not isinstance(x, str) or x not in ALLOYS for x in alloys):
+            errors.append("alloy_compatibility must be a list of supported alloy IDs")
+        if not isinstance(recipes, list) or any(not isinstance(x, str) or x not in RECIPES.values() for x in recipes):
+            errors.append("recipe_compatibility must be a list of supported recipe IDs")
+        status = row.get("status", "ACTIVE")
+        if status not in ("ACTIVE", "DOWN", "INACTIVE"):
+            errors.append("status must be ACTIVE, DOWN, or INACTIVE")
+        existing = resources.get(rid)
+        if existing and (existing.plant != plant or existing.stage != stage):
+            errors.append("an existing resource's plant and stage cannot be changed")
+        if errors:
+            rejected.append({"row": number, "resource_id": rid, "errors": errors})
+            continue
+        values = dict(name=name, plant=plant, stage=stage, capacity_units=capacity,
+                      setup_changeover_mins=setup, alloy_compatibility=alloys,
+                      recipe_compatibility=recipes, status=status)
+        if existing:
+            if any(getattr(existing, key) != value for key, value in values.items()):
+                names.pop(existing.name.casefold(), None)
+                for key, value in values.items():
+                    setattr(existing, key, value)
+                updated += 1
+            else:
+                unchanged += 1
+        else:
+            existing = Resource(id=rid, blackout_windows=[], **values)
+            session.add(existing)
+            resources[rid] = existing
+            created += 1
+        names[name.casefold()] = rid
+    finish_batch(session, batch, created, updated, unchanged, rejected)
+    await session.commit()
+    return {"created": created, "updated": updated, "unchanged": unchanged,
+            "rejected": len(rejected), "rejected_rows": rejected, "batch_id": batch.id}

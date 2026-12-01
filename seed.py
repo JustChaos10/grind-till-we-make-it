@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import os
 import random
+import uuid
+from datetime import datetime, timezone
 
 from sqlalchemy import delete
 
 from database import SessionLocal, init_db
 from domain import ALLOYS, SEGMENTS, STAGES
-from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import Part, Resource, ScheduleVersion, ScheduledOperation, SolveRequest, WorkOrder
 
 SEED = 20261118
 RECIPES = {
@@ -138,20 +140,27 @@ def make_work_orders(parts: list[Part], rng: random.Random, resources: list[Reso
     return orders
 
 
-async def seed_database() -> dict[str, int]:
+async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
+    from factory_import import ImportBatch, dataset_metadata, finish_batch, lock_factory
+
     production = os.getenv("APP_ENV", "development").lower() == "production"
     if production and os.getenv("ENABLE_PRODUCTION_SEED", "false").lower() != "true":
         raise RuntimeError("Production seeding is disabled; set ENABLE_PRODUCTION_SEED=true explicitly")
     if not production:
         await init_db()
     async with SessionLocal() as session:
-        for model in (ScheduledOperation, ScheduleVersion, WorkOrder, Part, Resource):
+        await lock_factory(session, write=True)
+        if only_safe and not (await dataset_metadata(session))["seed_safe"]:
+            return None
+        for model in (SolveRequest, ScheduledOperation, ScheduleVersion, WorkOrder, Part, Resource, ImportBatch):
             await session.execute(delete(model))
         rng = random.Random(SEED)
         resources = make_resources()
         parts = make_parts(rng)
         orders = make_work_orders(parts, rng, resources)
         session.add_all(resources + parts + orders)
+        marker = ImportBatch(id=str(uuid.uuid4()), source="demo_seed", received_at=datetime.now(timezone.utc))
+        finish_batch(session, marker, len(orders), 0, 0, [])
         await session.commit()
     return {"resources": len(resources), "parts": len(parts), "work_orders": len(orders)}
 

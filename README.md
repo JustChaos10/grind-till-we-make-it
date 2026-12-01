@@ -128,3 +128,15 @@ Do not commit `.env` files, database credentials, or API tokens.
 `validator.py` independently checks raw persisted operation rows against orders, parts, and resources. It validates remaining route order, cycle-time duration, non-overlap, shared mold contention, setup gaps, furnace recipe/capacity, active-resource use, and blackout windows without reading solver status flags or summary metrics.
 
 This backend is a scheduling prototype, not a validated Indo-MIM production execution system. Public Indo-MIM materials describe additional operations and both batch and continuous furnace technologies; this version models only the stages/resources present in its master data. Validate actual routing, process parameters, calendars, quality release rules, and resource qualifications with plant engineering before using a schedule operationally.
+
+### Factory imports and freshness
+
+Factory imports require the admin token. In production, send an `X-Source-Timestamp` header containing the source snapshot time as ISO 8601 with a timezone. For each source (`resources`, `erp`, or `calendar`), a successful batch must have a strictly newer timestamp than the previous successful batch. Equal or older timestamps return HTTP 409. In development only, an unstamped batch is allowed until a stamped batch is accepted. If a stamped batch follows an unstamped batch, its timestamp must be later than the unstamped batch's receipt time. Batches with only rejected rows do not advance the watermark. All import types are serialized across PostgreSQL workers; SQLite uses an immediate write transaction.
+
+Bootstrap an empty database with `POST /api/import/resources`, sending `application/json` like:
+
+```json
+{"rows":[{"resource_id":"press-1","name":"Press 1","plant":"Plant A","stage":"Molding","capacity_units":1,"alloy_compatibility":["MIM-17-4PH"],"recipe_compatibility":[],"setup_changeover_mins":10,"status":"ACTIVE"}]}
+```
+
+Use actual resource IDs, names, plants, stage, capacity, alloy and recipe qualifications, and setup times for each plant. The supported stages, alloys, and recipe IDs are defined in `domain.py` and `seed.py`; unmodeled values require a model change. Existing resource plant and stage cannot be changed through import. This endpoint does not replace omitted resources or calendars. Upload absolute blackout windows separately through `POST /api/import/calendar`, for example `{"rows":[{"resource_id":"press-1","blackout_windows":[[8,16]]}]}`. An empty windows array clears the resource calendar. ERP CSV then adds or updates work orders by work-order number; omitted orders are not deleted. Every response lists accepted counts and rejected rows. `GET /api/import/freshness` shows the latest 100 batches, including receipt and source times, counts, and row errors. Import timestamps are source watermarks, not proof that factory data is complete or current.

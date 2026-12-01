@@ -79,6 +79,7 @@ class ScheduleVersion(Base):
     avg_wip_age_hours: Mapped[float] = mapped_column(Float, default=0)
     bottleneck_resource_id: Mapped[str | None] = mapped_column(ForeignKey("resources.id", ondelete="SET NULL"), nullable=True)
     summary_metrics: Mapped[dict] = mapped_column(JSON, default=dict)
+    provenance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
 
 
 class ScheduledOperation(Base):
@@ -98,3 +99,13 @@ class ScheduledOperation(Base):
     batch_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     is_late: Mapped[bool] = mapped_column(Boolean, default=False)
     delay_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class SolveRequest(Base):
+    """Retry receipt committed in the same transaction as both schedule versions."""
+
+    __tablename__ = "solve_requests"
+
+    key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
+    payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
