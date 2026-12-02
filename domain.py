@@ -6,7 +6,10 @@ import math
 import re
 from dataclasses import dataclass
 
-STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
+DEFAULT_STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
+INSPECTION_STAGE = "Quality Inspection"
+STAGES = (*DEFAULT_STAGES, INSPECTION_STAGE)
+DISCRETE_STAGES = frozenset({"Molding", "CNC Machining", "Finishing", INSPECTION_STAGE})
 SEGMENTS = ("Aerospace", "Medical", "Automotive", "ECM")
 ALLOYS = ("MIM-17-4PH", "MIM-316L", "MIM-4605", "Ti-6Al-4V")
 TICKS_PER_HOUR = 4  # 15-minute solver resolution
@@ -59,6 +62,10 @@ def stage_index(stage: str) -> int:
         raise ValueError(f"Unknown manufacturing stage: {stage}") from exc
 
 
+def default_route(requires_machining: bool) -> tuple[str, ...]:
+    return tuple(stage for stage in DEFAULT_STAGES if requires_machining or stage != "CNC Machining")
+
+
 def route_for(order: OrderSpec, requires_machining: bool, process_route=None) -> tuple[str, ...]:
     """Resolve a part's ordered route and return the remaining stages.
 
@@ -66,7 +73,7 @@ def route_for(order: OrderSpec, requires_machining: bool, process_route=None) ->
     records retain the legacy route implied by ``requires_machining``.
     """
     if process_route is None:
-        route = tuple(stage for stage in STAGES if requires_machining or stage != "CNC Machining")
+        route = default_route(requires_machining)
     else:
         route = tuple(process_route)
         if not route or any(stage not in STAGES for stage in route):
@@ -106,11 +113,11 @@ def transfer_ticks(order, stage: str) -> int:
 def duration_ticks(order: OrderSpec, part, stage: str) -> int:
     """Return run duration in 15-minute ticks.
 
-    Molding, CNC, and finishing cycle values are per-part minutes. Debinding
-    and sintering values describe a fixed batch/lot cycle.
+    Discrete stages use per-part minutes. Debinding and sintering use fixed
+    batch or lot cycles.
     """
     cycle_mins = float(part.cycle_times_mins[stage])
-    if stage in ("Molding", "CNC Machining", "Finishing"):
+    if stage in DISCRETE_STAGES:
         cycle_mins *= order.quantity
     return max(1, math.ceil(cycle_mins / 15.0 - 1e-9))
 

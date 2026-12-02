@@ -12,7 +12,7 @@ import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
 from baseline import schedule as run_baseline
-from domain import ALLOYS, STAGES, OrderSpec
+from domain import ALLOYS, DEFAULT_STAGES, OrderSpec
 from factory_validation import FactoryDataError, validate_factory_data
 from main import app
 from seed import RECIPES, make_parts, make_resources
@@ -76,7 +76,7 @@ def test_brownfield_wip_resumes_locked_orders_and_excludes_quality_hold():
         orders.append(_order(source[index % len(source)], index, stage="Molding", status="QUALITY_HOLD"))
     for index in range(55, 100):
         part = source[index % len(source)]
-        stage = STAGES[index % len(STAGES)]
+        stage = DEFAULT_STAGES[index % len(DEFAULT_STAGES)]
         if stage == "CNC Machining" and not part.requires_machining:
             stage = "Finishing"
         orders.append(_order(part, index, stage=stage))

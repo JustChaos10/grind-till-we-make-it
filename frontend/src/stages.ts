@@ -1,4 +1,6 @@
-// The backend currently models these five MIM stages in this order.
+export const inspectionStage = 'Quality Inspection'
+
+// Keep the display order aligned with the backend route.
 export const stages = [
   {
     name: 'Molding',
@@ -29,5 +31,11 @@ export const stages = [
     short: 'Finishing',
     help: 'Finishing covers final processing of parts.',
     optional: false,
+  },
+  {
+    name: inspectionStage,
+    short: 'Inspection',
+    help: 'Quality inspection checks finished parts before release.',
+    optional: true,
   },
 ]

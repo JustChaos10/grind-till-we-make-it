@@ -10,8 +10,8 @@ from typing import Literal
 from ortools.sat.python import cp_model
 
 from domain import (
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks,
-    route_for, stage_plants, ticks_to_hours, transfer_ticks,
+    DISCRETE_STAGES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources,
+    hours_to_ticks, route_for, stage_plants, ticks_to_hours, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -140,7 +140,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                 if candidate_node[0] == "order":
                     part = parts_by_id[order_map[candidate_node[1]].part_id]
                     if (
-                        candidate_node[2] in {"Molding", "CNC Machining", "Finishing"}
+                        candidate_node[2] in DISCRETE_STAGES
                         and resource_id in last_part
                         and last_part[resource_id] != part.id
                     ):
@@ -166,7 +166,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
         end = start + duration
         times[node] = (start, end, resource_id)
         free_at[resource_id] = end
-        if node[0] == "order" and node[2] in {"Molding", "CNC Machining", "Finishing"}:
+        if node[0] == "order" and node[2] in DISCRETE_STAGES:
             part = parts_by_id[order_map[node[1]].part_id]
             last_part[resource_id] = part.id
         if node[0] == "order" and node[2] == "Molding":
@@ -213,7 +213,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
             for resource in candidates:
                 setup = 0
                 if (
-                    stage in {"Molding", "CNC Machining", "Finishing"}
+                    stage in DISCRETE_STAGES
                     and resource.id in last_part
                     and last_part[resource.id] != part.id
                 ):
@@ -228,7 +228,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
             start, resource_id = min(choices)
             end = start + duration
             free_at[resource_id] = end
-            if stage in {"Molding", "CNC Machining", "Finishing"}:
+            if stage in DISCRETE_STAGES:
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
                 tool_free_at[part.tool_id] = end
@@ -597,14 +597,13 @@ def solve(
             )
 
     # Resource exclusivity and transition setup. Circuits encode immediate
-    # predecessor/successor setup gaps on each discrete press, CNC, or finisher.
+    # predecessor/successor setup gaps on each discrete resource.
     setup_circuits = {}
-    sequence_stages = {"Molding", "CNC Machining", "Finishing"}
     for resource_id, intervals in intervals_by_resource.items():
         resource = resource_map[resource_id]
         if intervals:
             model.AddNoOverlap(intervals)
-        if resource.stage not in sequence_stages:
+        if resource.stage not in DISCRETE_STAGES:
             continue
         stage = resource.stage
         sequence_orders = [

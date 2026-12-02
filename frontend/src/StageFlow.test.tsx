@@ -5,6 +5,25 @@ import { StageFlow } from './StageFlow'
 afterEach(cleanup)
 
 describe('production stage flow', () => {
+  it('shows inspection only when the factory reports that stage', () => {
+    const onSchedule = vi.fn()
+    const { rerender } = render(<StageFlow queues={[]} onSchedule={onSchedule} />)
+    expect(
+      screen.queryByRole('button', { name: 'Help for Quality Inspection' }),
+    ).not.toBeInTheDocument()
+
+    rerender(
+      <StageFlow
+        queues={[{ stage: 'Quality Inspection', queue_depth: 4, avg_wip_age_hours: 2 }]}
+        onSchedule={onSchedule}
+      />,
+    )
+    const help = screen.getByRole('button', { name: 'Help for Quality Inspection' })
+    expect(within(help.closest<HTMLElement>('.stage-column')!).getByText('4')).toBeInTheDocument()
+    fireEvent.focus(help)
+    expect(screen.getByText(/Quality inspection checks finished parts/)).toBeInTheDocument()
+  })
+
   it('distinguishes a zero queue from a missing reading and explains optional CNC', () => {
     render(
       <StageFlow

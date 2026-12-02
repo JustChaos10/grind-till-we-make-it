@@ -28,8 +28,8 @@ from admin_accounts import configured_accounts, named_actor
 from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
-    ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, factory_code,
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, stage_plants,
+    ALLOYS, INSPECTION_STAGE, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, default_route, factory_code, stage_plants,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
@@ -62,6 +62,7 @@ CYCLE_TIME_COLUMNS = {
     "Sintering": "sintering_cycle_mins",
     "CNC Machining": "cnc_machining_cycle_mins",
     "Finishing": "finishing_cycle_mins",
+    INSPECTION_STAGE: "quality_inspection_cycle_mins",
 }
 
 
@@ -747,9 +748,7 @@ async def _reconcile_erp_csv(
             errors.append(
                 f"SKU {sku_code} is registered as {existing_part.alloy_family}, not {alloy}"
             )
-        full_route = process_route or tuple(
-            item for item in STAGES if requires_machining or item != "CNC Machining"
-        )
+        full_route = process_route or default_route(requires_machining)
         if existing_part is None and not recipe_input:
             recipe = RECIPES.get(alloy) or ("NONE" if "Sintering" not in full_route else None)
         cycle_times: dict[str, float] = {}
@@ -771,10 +770,7 @@ async def _reconcile_erp_csv(
                 errors.append(f"SKU {sku_code} is registered in segment {existing_part.segment}, not {segment}")
             if recipe and existing_part.sintering_recipe_id != recipe:
                 errors.append(f"SKU {sku_code} is registered with recipe {existing_part.sintering_recipe_id}, not {recipe}")
-            registered_route = tuple(existing_part.process_route or tuple(
-                item for item in STAGES
-                if existing_part.requires_machining or item != "CNC Machining"
-            ))
+            registered_route = tuple(existing_part.process_route or default_route(existing_part.requires_machining))
             if route_input and registered_route != tuple(process_route or ()):
                 errors.append(f"SKU {sku_code} has a different registered process_route")
             if "requires_machining" in row and existing_part.requires_machining != requires_machining:
@@ -1021,8 +1017,11 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
     open_orders = [order for order in orders if order.status.upper() not in TERMINAL_ORDER_STATUSES]
     total = len(open_orders)
     avg_age = round(sum(order.wip_age_hours for order in open_orders) / max(1, total), 2)
+    configured_stages = {resource.stage for resource in resources} | {order.current_stage for order in open_orders}
     queues = []
     for stage in STAGES:
+        if stage == INSPECTION_STAGE and stage not in configured_stages:
+            continue
         stage_orders = [order for order in open_orders if order.current_stage == stage]
         queues.append(StageQueue(
             stage=stage,

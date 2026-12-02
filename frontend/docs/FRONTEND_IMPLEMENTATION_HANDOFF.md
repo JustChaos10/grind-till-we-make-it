@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Factory planners can schedule Quality Inspection as the last step in a SKU route. Import qualified inspection resources and provide the per-part cycle time. The flow board and timeline show the stage when the site uses it. The ERP import, schedule precedence, resource assignment, and stage help checks passed. Inspection completion and release status still come from the plant system.
+
 - Factory import history records the authenticated administrator for ERP CSV, ERP feed, resource, and calendar imports. Data Details shows the account ID, with older and shared-token batches marked unknown. Migration `0019_import_actor`, 26 backend tests, Ruff, frontend lint, and the production build passed.
 
 - ERP orders can specify future transfers between plants. FIFO, CP-SAT, and large-workload dispatch reserve the transit time and use qualified resources at the destination. Work order details show the plan. Migration `0018_stage_transfers` preserves existing orders and adds transfer data to new replay snapshots. Targeted routing, qualification, and import tests passed with frontend lint, build, and 83 frontend tests.
@@ -10,7 +12,7 @@
 
 - ERP imports can split a new queued order into capacity-bound lots when the CSV row opts in. Preview reports the number of lots, and work-order search exposes the shared source order. Repeat imports preserve the lot state. Schedule metrics count each lot as a work order. Migration `0017_erp_split_lots` adds the source reference. Twenty-six backend checks and the frontend lint and production build passed.
 
-- Factory imports accept site-defined alloy and furnace recipe IDs. An ERP row for a new sintered SKU checks the recipe against the plant's furnace qualifications. Existing code spellings and default recipes carry forward. Sixteen factory import tests and Ruff passed. The standard stage types and furnace batch model still apply.
+- Factory imports accept site-defined alloy and furnace recipe IDs. An ERP row for a new sintered SKU checks the recipe against the plant's furnace qualifications. Existing code spellings and default recipes carry forward. Sixteen factory import tests and Ruff passed. Sintering uses the furnace batch model.
 
 - A separate planner gateway entry point routes each approved factory hostname to its own private API and database. Each workspace has its own accounts, roles and API token. Twelve gateway tests passed. In a separate local smoke test, one real API returned its 150 work orders, the other returned zero, and each rejected the other site's account. See the [workspace configuration](../../docs/PLANNER_WEB_ACCESS.md#multiple-customer-workspaces).
 

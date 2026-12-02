@@ -16,7 +16,7 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
-from domain import STAGES
+from domain import default_route
 from models import FactorySnapshot, Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 
 router = APIRouter()
@@ -110,7 +110,7 @@ async def work_order_list(
     )).all()
     items = []
     for order, part in rows:
-        route = part.process_route if part.process_route is not None else [stage for stage in STAGES if part.requires_machining or stage != 'CNC Machining']
+        route = part.process_route if part.process_route is not None else list(default_route(part.requires_machining))
         items.append({
             'id': order.id, 'wo_number': order.wo_number, 'part_id': order.part_id,
             'source_order_number': order.source_order_number,

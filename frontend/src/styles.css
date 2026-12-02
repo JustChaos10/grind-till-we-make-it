@@ -31,6 +31,8 @@
   --stage-4-ink: #3c617a;
   --stage-5-surface: #f0dede;
   --stage-5-ink: #845456;
+  --stage-6-surface: #e9e5f8;
+  --stage-6-ink: #523d80;
   --gantt-label: #546258;
   --control-border: #77847a;
   --disabled-ink: #485b4d;
@@ -584,6 +586,9 @@ a {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 10px;
   margin-top: 23px;
+}
+.flow-track.has-inspection {
+  grid-template-columns: repeat(6, minmax(0, 1fr));
 }
 .stage-column {
   position: relative;
@@ -1203,6 +1208,11 @@ a {
 .legend-stage.stage-5 {
   background: var(--stage-5-surface);
   color: var(--stage-5-ink);
+}
+.gantt-bar.stage-6,
+.legend-stage.stage-6 {
+  background: var(--stage-6-surface);
+  color: var(--stage-6-ink);
 }
 .gantt-legend {
   display: flex;
@@ -1959,7 +1969,8 @@ a {
   .panel {
     padding: 14px;
   }
-  .flow-track {
+  .flow-track,
+  .flow-track.has-inspection {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 15px var(--space-3);
   }

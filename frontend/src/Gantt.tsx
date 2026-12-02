@@ -5,7 +5,7 @@ import { fmt } from './api'
 import { LocalOperationTime } from './PlanningClock'
 import { layoutScheduleRow } from './scheduleRange'
 import type { InputProvenance, ScheduledOperation } from './types'
-import { stages } from './stages'
+import { inspectionStage, stages } from './stages'
 import './Gantt.css'
 
 type Operation = Omit<ScheduledOperation, 'is_late'> & { is_late: boolean | null }
@@ -181,6 +181,7 @@ export function Gantt({
     [operations, filters],
   )
   const chartPageSize = 100
+  const hasInspection = operations.some((operation) => operation.stage === inspectionStage)
   const currentChartPage =
     chartState.sequence !== requestSequence
       ? 0
@@ -641,12 +642,14 @@ export function Gantt({
                 )
               })}
               <div className="gantt-legend">
-                {stages.map((stage, index) => (
-                  <span key={stage.name}>
-                    <i className={`legend-stage stage-${index + 1}`} />
-                    {stage.name}
-                  </span>
-                ))}
+                {stages
+                  .filter((stage) => hasInspection || stage.name !== inspectionStage)
+                  .map((stage, index) => (
+                    <span key={stage.name}>
+                      <i className={`legend-stage stage-${index + 1}`} />
+                      {stage.name}
+                    </span>
+                  ))}
                 <span>
                   <i className="legend-late" />
                   Late at scheduled completion

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from sqlalchemy import delete
 
 from database import SessionLocal, init_db
-from domain import ALLOYS, SEGMENTS, STAGES
+from domain import ALLOYS, DEFAULT_STAGES, SEGMENTS
 from models import (
     FactorySnapshot, Part, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion,
     ScheduledOperation, SolveRequest,
@@ -113,7 +113,7 @@ def make_work_orders(parts: list[Part], rng: random.Random, resources: list[Reso
     orders: list[WorkOrder] = []
     for i in range(150):
         part = parts[rng.randrange(len(parts))]
-        current_stage = rng.choices(STAGES, weights=stage_weights, k=1)[0]
+        current_stage = rng.choices(DEFAULT_STAGES, weights=stage_weights, k=1)[0]
         priority = rng.choices([1, 2, 3, 4, 5], weights=[0.08, 0.14, 0.38, 0.27, 0.13], k=1)[0]
         due = rng.randint(40, 210)
         if part.segment in ("Aerospace", "Medical") and priority >= 4:

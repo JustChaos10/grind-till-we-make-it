@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { ArrowRight, Info } from 'lucide-react'
 import { fmt } from './api'
 import type { Queue } from './types'
-import { stages } from './stages'
+import { inspectionStage, stages } from './stages'
 import './StageFlow.css'
 
 export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule: () => void }) {
@@ -13,7 +13,11 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
   const active =
     (focused !== dismissed ? focused : null) ?? (hovered !== dismissed ? hovered : null)
   const max = Math.max(1, ...queues.map((queue) => queue.queue_depth))
-  const detail = stages.find((stage) => stage.name === active)
+  const hasInspection = queues.some((queue) => queue.stage === inspectionStage)
+  const visibleStages = hasInspection
+    ? stages
+    : stages.filter((stage) => stage.name !== inspectionStage)
+  const detail = visibleStages.find((stage) => stage.name === active)
   return (
     <section className="panel flow-panel">
       <div className="panel-heading">
@@ -25,14 +29,14 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
           <span className="pulse" /> API SNAPSHOT
         </span>
       </div>
-      <div className="flow-track">
-        {stages.map((stage, index) => {
+      <div className={`flow-track${hasInspection ? ' has-inspection' : ''}`}>
+        {visibleStages.map((stage, index) => {
           const queue = queues.find((item) => item.stage === stage.name)
           return (
             <div className="stage-column" key={stage.name}>
               <div className="stage-top">
                 <span className="stage-index">{String(index + 1).padStart(2, '0')}</span>
-                {index < stages.length - 1 && (
+                {index < visibleStages.length - 1 && (
                   <span className="stage-connector" aria-hidden="true">
                     <ArrowRight size={13} />
                   </span>

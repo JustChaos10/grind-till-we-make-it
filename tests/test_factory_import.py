@@ -369,6 +369,47 @@ def test_custom_factory_alloy_and_recipe_are_qualified_by_imported_resources(cli
     assert codes == ("COCRMO", "VACUUM.COBALT-1")
 
 
+def test_optional_inspection_is_imported_and_scheduled_after_finishing(client):
+    assert client.post("/api/seed").status_code == 200
+    before = client.get("/api/flow-board").json()
+    assert all(queue["stage"] != "Quality Inspection" for queue in before["queues"])
+
+    station = {
+        "resource_id": "inspection-1", "name": "Quality station", "plant": "Hoskote",
+        "stage": "Quality Inspection", "capacity_units": 100, "setup_changeover_mins": 30,
+        "alloy_compatibility": ["MIM-17-4PH"], "recipe_compatibility": [],
+    }
+    resource = client.post("/api/import/resources", json={"rows": [station]})
+    assert resource.json()["created"] == 1, resource.text
+    header = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,"
+        "process_route,finishing_cycle_mins,quality_inspection_cycle_mins\n"
+    )
+    row = (
+        "QA-01,QA-SKU,Hoskote,Aerospace,MIM-17-4PH,10,200,Finishing,"
+        "Finishing>Quality Inspection,2,"
+    )
+    preview = client.post("/api/import/erp-csv/preview", content=header + row + "\n")
+    assert preview.json()["rejected"] == 1, preview.text
+    imported = client.post("/api/import/erp-csv", content=header + row + "3\n")
+    assert imported.json()["created"] == 1, imported.text
+
+    queues = client.get("/api/flow-board").json()["queues"]
+    inspection = next(queue for queue in queues if queue["stage"] == "Quality Inspection")
+    assert inspection["queue_depth"] == 0
+    optimized = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
+    assert optimized.status_code == 200, optimized.text
+    for operations in optimized.json()["gantt"].values():
+        finishing = next(op for op in operations if op["wo_number"] == "QA-01" and op["stage"] == "Finishing")
+        inspections = [op for op in operations if op["stage"] == "Quality Inspection"]
+        assert len(inspections) == 1
+        inspection = inspections[0]
+        assert inspection["wo_number"] == "QA-01"
+        assert inspection["resource_id"] == "inspection-1"
+        assert inspection["start_hour"] >= finishing["end_hour"]
+        assert inspection["end_hour"] - inspection["start_hour"] == 0.5
+
+
 def test_erp_previews_persists_and_advances_cross_plant_routes(client):
     assert client.post("/api/seed").status_code == 200
     transfer_plan = {

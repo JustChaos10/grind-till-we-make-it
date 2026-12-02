@@ -13,7 +13,7 @@ import math
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for, stage_plants, ticks_to_hours, transfer_ticks
+from domain import DISCRETE_STAGES, STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for, stage_plants, ticks_to_hours, transfer_ticks
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
 
 
@@ -121,7 +121,7 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(f"Part {part.id} has invalid {op.stage} cycle time") from exc
             if not math.isfinite(cycle_mins) or cycle_mins <= 0:
                 raise ScheduleValidationError(f"Part {part.id} has invalid {op.stage} cycle time")
-            if op.stage in {"Molding", "CNC Machining", "Finishing"}:
+            if op.stage in DISCRETE_STAGES:
                 cycle_mins *= order.quantity
             expected_hours = max(1, math.ceil(float(cycle_mins) / 15.0 - 1e-9)) / 4.0
             if abs((op.end_hour - op.start_hour) - expected_hours) > 1e-6:
@@ -184,11 +184,10 @@ def validate_schedule_rows(
     for tool_id, assigned in tool_ops.items():
         _validate_non_overlap(assigned, f"physical mold {tool_id}")
 
-    discrete_stages = {"Molding", "CNC Machining", "Finishing"}
     for resource_id, assigned in ops_by_resource.items():
         resource = resource_by_id[resource_id]
         assigned.sort(key=lambda op: (op.start_hour, op.end_hour, _operation_id(op)))
-        if resource.stage in discrete_stages:
+        if resource.stage in DISCRETE_STAGES:
             for previous, following in zip(assigned, assigned[1:]):
                 if previous.end_hour > following.start_hour + 1e-9:
                     raise ScheduleValidationError(
