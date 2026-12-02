@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule. The dispatch threshold, pin restrictions and 15-minute resolution still apply.
+
 - ERP imports can split a new queued order into capacity-bound lots when the CSV row opts in. Preview reports the number of lots, and work-order search exposes the shared source order. Repeat imports preserve the lot state. Schedule metrics count each lot as a work order. Migration `0017_erp_split_lots` adds the source reference. Twenty-six backend checks and the frontend lint and production build passed.
 
 - Factory imports accept site-defined alloy and furnace recipe IDs. An ERP row for a new sintered SKU checks the recipe against the plant's furnace qualifications. Existing code spellings and default recipes carry forward. Sixteen factory import tests and Ruff passed. The standard stage types and furnace batch model still apply.

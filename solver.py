@@ -175,45 +175,22 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     return times, order_nodes
 
 
-def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds: float) -> ScheduleResult:
-    """Construct a deterministic feasible schedule without quadratic CP-SAT arcs.
-
-    For large instances, sequence circuits grow quadratically in the number of
-    operations per machine. A due-date/priority/remaining-work dispatch path
-    keeps runtime bounded while respecting routes, tools, calendars, locks,
-    resource capacities, and setup transitions.
-    """
-    started = time.perf_counter()
+def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
     free_at = {resource.id: 0 for resource in available}
-    resource_names = {resource.id: resource.name for resource in available}
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
-    for order in orders:
+    for order in ordered_orders:
         if order.locked_resource_id:
             free_at[order.locked_resource_id] = max(
                 free_at.get(order.locked_resource_id, 0), hours_to_ticks(order.locked_until_hour)
             )
 
-    def route_and_work(order):
-        part = parts_by_id[order.part_id]
-        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
-        work = sum(duration_ticks(order, part, stage) for stage in route)
-        return route, work
-
-    routes = {order.id: route_and_work(order)[0] for order in orders}
-    # Earliest due date and priority drive tardiness; remaining processing
-    # burden breaks ties to keep short orders flowing and reduce average WIP.
-    ordered_orders = sorted(orders, key=lambda order: (
-        order.due_date_hours,
-        -order.priority,
-        route_and_work(order)[1],
-        order.wo_number,
-    ))
     operations: list[OperationResult] = []
+    completion_ticks: dict[str, int] = {}
     for order in ordered_orders:
         part = parts_by_id[order.part_id]
         ready = 0
-        for stage in routes[order.id]:
+        for stage, duration in durations[order.id]:
             candidates = eligible_resources(
                 available, part, stage, plant=order.plant, quantity=order.quantity
             )
@@ -229,7 +206,6 @@ def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds:
                         f"No compatible debinding vessel can hold {order.quantity} units for {order.wo_number}"
                     )
                 raise SchedulingError(f"No active compatible resource for {order.wo_number} at {stage}")
-            duration = duration_ticks(order, part, stage)
             choices = []
             for resource in candidates:
                 setup = 0
@@ -262,12 +238,61 @@ def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds:
                 batch_id=f"SCALE-{order.id}" if stage == "Sintering" else None,
             ))
             ready = end
+        if durations[order.id]:
+            completion_ticks[order.id] = ready
+    return operations, completion_ticks
+
+
+def _solve_scale_fallback(
+    orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
+) -> ScheduleResult:
+    """Score bounded dispatch candidates with the same objective as CP-SAT."""
+    started = time.perf_counter()
+    durations = {}
+    for order in orders:
+        part = parts_by_id[order.part_id]
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
+        durations[order.id] = [(stage, duration_ticks(order, part, stage)) for stage in route]
+    work = {order.id: sum(duration for _, duration in durations[order.id]) for order in orders}
+    weights = OBJECTIVE_WEIGHTS[objective_profile]
+    due_ticks = {order.id: math.ceil(order.due_date_hours * 4 - 1e-9) for order in orders}
+    rankings = {
+        "earliest_due": lambda order: (order.due_date_hours, -order.priority, work[order.id]),
+        "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
+        "shortest_work": lambda order: (work[order.id], due_ticks[order.id], -order.priority),
+    }
+    attempted = set()
+    best = None
+    for policy, key in rankings.items():
+        ranked = sorted(orders, key=lambda order: (*key(order), order.wo_number, order.id))
+        fingerprint = tuple(order.id for order in ranked)
+        if fingerprint in attempted:
+            continue
+        attempted.add(fingerprint)
+        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations)
+        weighted_tardiness = sum(
+            max(0, completed[order.id] - due_ticks[order.id]) * order.priority
+            for order in ranked if order.id in completed
+        )
+        score = (
+            weighted_tardiness * weights["weighted_tardiness"]
+            + sum(completed.values()) * weights["total_completion"]
+            + max(completed.values(), default=0) * weights["makespan"]
+        )
+        if best is None or score < best[0]:
+            best = (score, operations, policy)
+    assert best is not None
+    score, operations, policy = best
 
     metrics, late_ids, completions = calculate_metrics(orders, available, operations)
     late_set = set(late_ids)
+    resource_names = {resource.id: resource.name for resource in available}
+    operations_by_order: dict[str, list[OperationResult]] = {}
+    for operation in operations:
+        operations_by_order.setdefault(operation.work_order_id, []).append(operation)
     explanations = {}
     for order in orders:
-        order_ops = [op for op in operations if op.work_order_id == order.id]
+        order_ops = operations_by_order.get(order.id, ())
         previous_end = 0.0
         for op in order_ops:
             if op.start_hour - previous_end > 0.24:
@@ -283,7 +308,10 @@ def _solve_scale_fallback(orders, available, parts_by_id, *, time_limit_seconds:
     metrics["cp_sat_status"] = "NOT_RUN_SCALE_FALLBACK"
     metrics["solver_time_limit_seconds"] = max(0.0, time_limit_seconds)
     metrics["solver_wall_time_seconds"] = round(time.perf_counter() - started, 3)
-    metrics["objective_value"] = None
+    metrics["objective_value"] = score
+    metrics["objective_profile"] = objective_profile
+    metrics["dispatch_policy"] = policy
+    metrics["dispatch_candidates"] = len(attempted)
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
 
 
@@ -310,11 +338,9 @@ def solve(
     if len(orders) >= 300:
         if pinned_operations:
             raise SchedulingError("Operation pins are available for plans with fewer than 300 active orders")
-        result = _solve_scale_fallback(
-            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds
+        return _solve_scale_fallback(
+            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
         )
-        result.metrics["objective_profile"] = objective_profile
-        return result
     pins = {(pin.work_order_id, pin.stage): pin for pin in pinned_operations}
     if len(pins) != len(pinned_operations):
         raise SchedulingError("Pins must refer to distinct operations")

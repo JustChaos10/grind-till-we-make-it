@@ -373,3 +373,26 @@ def test_thousand_order_45_machine_scale_is_feasible_and_improves_both_kpis():
     _assert_independently_feasible(baseline, orders, parts, resources)
     assert optimized.metrics["weighted_tardiness_hours"] < baseline.metrics["weighted_tardiness_hours"]
     assert optimized.metrics["avg_wip_age_hours"] < baseline.metrics["avg_wip_age_hours"]
+
+
+def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule():
+    part = SimpleNamespace(id="part", tool_id=None, requires_machining=False,
+                           process_route=["Finishing"], alloy_family=ALLOYS[0],
+                           cycle_times_mins={"Finishing": 15})
+    resource = next(r for r in make_resources() if r.stage == "Finishing")
+    resource.alloy_compatibility = [ALLOYS[0]]
+    resource.blackout_windows = []
+    parts = {part.id: part}
+    orders = [_order(part, 4, stage="Finishing", due=10, quantity=120)]
+    orders.extend(_order(part, index, stage="Finishing", due=500, quantity=1) for index in range(5, 304))
+
+    due = solve(orders, [resource], parts, objective_profile="due_dates")
+    early = solve(orders, [resource], parts, objective_profile="earlier_completion")
+
+    for result in (due, early):
+        _assert_independently_feasible(result, orders, parts, [resource])
+        assert result.metrics["dispatch_candidates"] >= 2
+    assert due.operations[0].work_order_id == orders[0].id
+    assert early.operations[-1].work_order_id == orders[0].id
+    assert due.metrics["weighted_tardiness_hours"] < early.metrics["weighted_tardiness_hours"]
+    assert early.metrics["avg_wip_age_hours"] < due.metrics["avg_wip_age_hours"]
