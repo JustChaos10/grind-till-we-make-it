@@ -9,6 +9,9 @@ STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
 SEGMENTS = ("Aerospace", "Medical", "Automotive", "ECM")
 ALLOYS = ("MIM-17-4PH", "MIM-316L", "MIM-4605", "Ti-6Al-4V")
 TICKS_PER_HOUR = 4  # 15-minute solver resolution
+TERMINAL_ORDER_STATUSES = frozenset({"COMPLETED", "CANCELLED"})
+UNSCHEDULABLE_ORDER_STATUSES = TERMINAL_ORDER_STATUSES | {"QUALITY_HOLD"}
+ORDER_STATUSES = UNSCHEDULABLE_ORDER_STATUSES | {"QUEUED", "IN_PROGRESS", "LATE_RISK"}
 
 
 @dataclass(frozen=True)

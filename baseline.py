@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import math
 
-from domain import OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks, route_for, ticks_to_hours
+from domain import (
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks,
+    route_for, ticks_to_hours,
+)
 from schedule_utils import ScheduleResult, calculate_metrics
 
 
 def schedule(orders: list[OrderSpec], resources, parts_by_id: dict, *, down_resource_ids: set[str] | None = None) -> ScheduleResult:
     down = down_resource_ids or set()
-    orders = [order for order in orders if order.status.upper() not in {"COMPLETED", "QUALITY_HOLD"}]
+    orders = [order for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     usable_resources = [
         resource for resource in resources
         if resource.status == "ACTIVE" and resource.id not in down

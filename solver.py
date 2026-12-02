@@ -9,7 +9,10 @@ from typing import Literal
 
 from ortools.sat.python import cp_model
 
-from domain import OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks, route_for, ticks_to_hours
+from domain import (
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks,
+    route_for, ticks_to_hours,
+)
 from schedule_utils import ScheduleResult, calculate_metrics
 
 MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
@@ -298,7 +301,7 @@ def solve(
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
     capacity. All other stage operations are optional machine intervals.
     """
-    orders = [order for order in orders if order.status.upper() not in {"COMPLETED", "QUALITY_HOLD"}]
+    orders = [order for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     down = down_resource_ids or set()
     available = [
         resource for resource in resources

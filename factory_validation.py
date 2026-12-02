@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from domain import STAGES, eligible_resources, route_for
+from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, eligible_resources, route_for
 
 
 class FactoryDataError(ValueError):
@@ -75,7 +75,7 @@ def validate_factory_data(resources, parts, work_orders) -> None:
                 raise FactoryDataError(
                     f"Work order {order.wo_number} lock resource {locked.id} does not match stage {order.current_stage}"
                 )
-        if order.status.upper() in {"COMPLETED", "QUALITY_HOLD"}:
+        if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
             continue
         if not order.plant or order.plant not in {resource.plant for resource in resources}:
             raise FactoryDataError(f"Work order {order.wo_number} needs a valid plant assignment")

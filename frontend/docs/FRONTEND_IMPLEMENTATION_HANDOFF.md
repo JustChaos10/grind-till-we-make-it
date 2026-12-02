@@ -2,6 +2,8 @@
 
 ## Current state
 
+- ERP cancellation updates retain the work-order record and remove it from active WIP, queue, FIFO, optimization and scenario inputs. Omitted status retains the current order state. All 73 backend tests and Ruff passed.
+
 - Timeline operation details and saved schedule operations show local start and end dates when the run records the resource's calendar time zone. The UTC planning clock remains available. All 72 backend and 78 frontend tests, lint, production build, and the populated Edge check passed.
 
 - Administrators can review archived schedules through a read-only retention report. The report takes an inclusive cutoff with a timezone offset and returns paged archive records. All 72 backend tests passed, including authorization, pagination, cutoff boundaries and preservation of saved runs.

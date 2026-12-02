@@ -13,7 +13,7 @@ import math
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain import STAGES, route_for
+from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
 
 
@@ -139,7 +139,7 @@ def validate_schedule_rows(
 
     for order in work_orders:
         scheduled = ops_by_order.get(order.id, [])
-        if order.status.upper() in {"COMPLETED", "QUALITY_HOLD"}:
+        if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
             if scheduled:
                 raise ScheduleValidationError(f"Excluded work order {order.id} has scheduled operations")
             continue

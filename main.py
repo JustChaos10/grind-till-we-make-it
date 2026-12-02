@@ -24,7 +24,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
 from database import get_session, init_db
-from domain import ALLOYS, SEGMENTS, TICKS_PER_HOUR, OperationResult, OrderSpec, STAGES
+from domain import (
+    ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
+)
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
@@ -525,8 +528,10 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         if stage and stage not in (process_route or (existing_part.process_route if existing_part else None) or full_route):
             errors.append("current_stage must be present in the registered route")
         status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
-        if status not in {"QUEUED", "IN_PROGRESS", "LATE_RISK", "COMPLETED", "QUALITY_HOLD"}:
-            errors.append("status must be QUEUED, IN_PROGRESS, LATE_RISK, COMPLETED, or QUALITY_HOLD")
+        if status == "CANCELED":
+            status = "CANCELLED"
+        if status not in ORDER_STATUSES:
+            errors.append(f"status must be one of: {', '.join(sorted(ORDER_STATUSES))}")
         if errors:
             logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
@@ -644,12 +649,12 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
     await factory_import.lock_factory(session)
     orders = list((await session.scalars(select(WorkOrder))).all())
     resources = list((await session.scalars(select(Resource))).all())
-    open_orders = [order for order in orders if order.status != "COMPLETED"]
+    open_orders = [order for order in orders if order.status.upper() not in TERMINAL_ORDER_STATUSES]
     total = len(open_orders)
     avg_age = round(sum(order.wip_age_hours for order in open_orders) / max(1, total), 2)
     queues = []
     for stage in STAGES:
-        stage_orders = [order for order in orders if order.current_stage == stage and order.status != "COMPLETED"]
+        stage_orders = [order for order in open_orders if order.current_stage == stage]
         queues.append(StageQueue(
             stage=stage,
             queue_depth=len(stage_orders),
@@ -706,7 +711,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
             "status": order.status,
             "due_date_hours": order.due_date_hours,
             "priority": order.priority,
-        } for order in orders if order.status not in ("COMPLETED", "QUALITY_HOLD")],
+        } for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES],
     }
 
 
@@ -1059,7 +1064,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
         raise HTTPException(status_code=422, detail=f"Unknown rush_order_ids: {unknown_orders}")
     unavailable_orders = sorted(order.id for order in work_orders
                                 if order.id in request.rush_order_ids
-                                and order.status.upper() in {"COMPLETED", "QUALITY_HOLD"})
+                                and order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES)
     if unavailable_orders:
         raise HTTPException(status_code=422, detail=f"Unschedulable rush_order_ids: {unavailable_orders}")
 
@@ -1085,7 +1090,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
     original_specs = _order_specs(work_orders)
     rush_ids = set(request.rush_order_ids)
     schedulable_order_ids = {
-        order.id for order in original_specs if order.status.upper() not in {"COMPLETED", "QUALITY_HOLD"}
+        order.id for order in original_specs if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES
     }
     order_overrides: dict[str, OrderOverride] = {}
     for index, override in enumerate(request.order_overrides):

@@ -69,6 +69,59 @@ def test_erp_queue_entry_timestamp_follows_the_current_stage(client):
     assert order()["queue_entered_at"] is None
 
 
+def test_erp_cancellation_removes_order_from_scheduling_without_deleting_it(client):
+    assert client.post("/api/seed").status_code == 200
+    columns = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"
+    cancel_number = "000-CANCEL-ERP"
+    keep_number = "001-KEEP-ERP"
+    row = f"{cancel_number},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding"
+
+    def import_orders(day, content):
+        return client.post("/api/import/erp-csv", content=content, headers={
+            "X-Source-Timestamp": f"2026-01-{day:02d}T00:00:00Z",
+        })
+
+    def catalog():
+        return {order["wo_number"]: order["id"] for order in client.get("/api/catalog").json()["work_orders"]}
+
+    def molding_depth(board):
+        return next(queue["queue_depth"] for queue in board["queues"] if queue["stage"] == "Molding")
+
+    initial = import_orders(2, f"{columns}\n{row}\n{row.replace(cancel_number, keep_number)}\n")
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["created"] == 2
+    before = client.get("/api/flow-board").json()
+    cancelled_id, kept_id = (catalog()[number] for number in (cancel_number, keep_number))
+
+    cancelled = import_orders(4, f"{columns},status\n{row},CANCELED\n")
+    assert cancelled.status_code == 200, cancelled.text
+    assert cancelled.json()["updated"] == 1
+    assert import_orders(3, f"{columns},status\n{row},QUEUED\n").status_code == 409
+    assert import_orders(5, f"{columns}\n{row}\n").json()["unchanged"] == 1
+
+    visible_orders = {order["wo_number"]: order for order in client.get("/api/work-orders?limit=50").json()["items"]}
+    assert visible_orders[cancel_number]["status"] == "CANCELLED"
+    assert visible_orders[keep_number]["status"] == "QUEUED"
+    assert cancel_number not in catalog()
+    assert catalog()[keep_number] == kept_id
+    after = client.get("/api/flow-board").json()
+    assert after["total_wip_orders"] == before["total_wip_orders"] - 1
+    assert molding_depth(after) == molding_depth(before) - 1
+
+    for modification in (
+        {"rush_order_ids": [cancelled_id]},
+        {"order_overrides": [{"work_order_id": cancelled_id, "quantity": 12}]},
+    ):
+        assert client.post("/api/schedule/simulate", json=modification).status_code == 422
+
+    optimized = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
+    assert optimized.status_code == 200, optimized.text
+    for operations in optimized.json()["gantt"].values():
+        order_ids = {operation["work_order_id"] for operation in operations}
+        assert kept_id in order_ids
+        assert cancelled_id not in order_ids
+
+
 def test_calendar_reconciliation_and_history(client):
     assert client.post("/api/seed").status_code == 200
     rows = [{"resource_id": "M-1", "blackout_windows": [[4, 8]]},
