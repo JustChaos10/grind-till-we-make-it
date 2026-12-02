@@ -2,6 +2,8 @@
 
 ## Current state
 
+- PostgreSQL 16.16 upgraded a populated legacy database through `0021_continuous_furnace`. A backup restored all 13 application tables and the migration revision. A lifecycle event took the next ID after restore. The check covers replay snapshots, quality releases, administrator IDs, ERP lots, plant transfers, and continuous furnace settings. [Recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)
+
 - Timed outages and order due-date changes follow the plant planning grid. The five-minute form uses elapsed minutes, while 15-minute sites continue to use elapsed hours. The API validates and stores the exact grid values. Saved scenario replays use the original grid after the plant setting changes. Verified with 136 backend tests, 84 frontend tests, Ruff, frontend lint, the production build, synthetic Edge runs on both grids, and the five-minute [100-order public Edge run](PUBLIC_DATA_VALIDATION.md).
 
 - The saved schedule sets the freeze cutoff increment. Five-minute schedules accept elapsed minutes and legacy schedules accept elapsed hours in 15-minute steps. An operation that starts at the cutoff stays outside the freeze window. Verified with three targeted API tests, 84 frontend tests, Ruff, frontend lint, a production build, and the populated synthetic Edge flow at five-minute resolution.
