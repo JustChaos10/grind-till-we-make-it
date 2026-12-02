@@ -138,6 +138,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     )
     page.keyboard.press('Escape')
     expect(bar).to_be_focused()
+    check_selection_across_schedules(page, comparison['gantt'])
     page.get_by_role('button', name='Baseline', exact=True).click()
     expect(timeline.locator('button.gantt-bar').first).to_be_visible()
     page.get_by_role('button', name='Optimized', exact=True).click()
@@ -379,6 +380,43 @@ def check_saved_comparison(page, allowed, comparison):
         assert 'modeled_wait_hours' in operations.readline()
         assert selected in operations.readline()
     print('PASS: saved schedule selection, comparison and operations CSV download')
+
+
+def check_selection_across_schedules(page, schedules):
+    baseline = {(row['work_order_id'], row['stage']): row for row in schedules['baseline']}
+    optimized = {(row['work_order_id'], row['stage']): row for row in schedules['optimized']}
+    shared = optimized.keys() & baseline.keys()
+    assert shared, 'The comparison must have a work order stage in both schedules.'
+    changed = [
+        key for key in optimized if key in shared and (
+            optimized[key]['resource_name'] != baseline[key]['resource_name']
+            or any(abs(optimized[key][field] - baseline[key][field]) >= 0.1
+                   for field in ('start_hour', 'end_hour'))
+        )
+    ]
+    key = changed[0] if changed else next(key for key in optimized if key in shared)
+    order = optimized[key]['wo_number']
+    order_filter = page.get_by_role('group', name='Timeline filters').get_by_label('Work order')
+    order_filter.select_option(order)
+    timeline = page.get_by_role('region', name=TIMELINE_LABEL)
+    operation_name = re.compile(rf'^{re.escape(order)}, .*?, {re.escape(key[1])}, ')
+    bar = timeline.get_by_role('button', name=operation_name)
+    bar.press('Enter')
+    details = page.get_by_role('region', name='Selected operation details')
+    expect(details).to_be_focused()
+    before = details.inner_text()
+
+    switch = page.get_by_role('button', name='Baseline', exact=True)
+    switch.click()
+    expect(switch).to_be_focused()
+    expect(bar).to_have_attribute('aria-expanded', 'true')
+    expect(details).to_contain_text(baseline[key]['resource_name'])
+    if changed:
+        assert details.inner_text() != before, 'The selected operation must show the baseline placement.'
+    details.get_by_role('button', name='Clear selection').click()
+    expect(bar).to_be_focused()
+    order_filter.select_option('')
+    print(f'PASS: selection persists across the live comparison (changed placement: {bool(changed)})')
 
 
 def check_operation_list(page, order_number):

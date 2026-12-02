@@ -2,6 +2,7 @@
 
 ## Current state
 
+- The optimizer keeps the selected operation open when it moves to a different machine or time in the comparison schedule. It clears details if the operation disappears or the match is ambiguous. Closing details restores focus to the operation in the current schedule. Lint, the production build, all 81 frontend tests, and the synthetic and public textile Edge checks passed.
 - Scenario Lab supports multiple machine outages and work order changes in one run or saved scenario. Planners can mix full and timed outages, rush orders, and manual quantity, due date, or priority changes. The input limit is 50 rows per section. The lab flags duplicates and shows which row needs attention. Lint, the production build, 79 frontend tests and the synthetic and public textile Edge flows passed. The public phone scan verified equivalent timeline targets and had zero unresolved axe violations. Axe flagged contrast for manual review in the combined view.
 
 - The PostgreSQL recovery check upgraded a populated legacy database to `0011_order_queue_entry` and verified an exact restore of all eight application tables and the schema revision. It includes published plans, archived schedules, recurring calendar coverage and work-order queue timestamps. See the [recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md).

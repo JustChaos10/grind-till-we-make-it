@@ -180,19 +180,58 @@ describe('Gantt controls', () => {
     expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
   })
 
-  it('does not move focus when an operation changes after the user leaves its details', async () => {
+  it('updates a rescheduled operation without moving focus from the status filter', () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
     fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
     const status = screen.getByLabelText('Status')
     status.focus()
     rerender(<Gantt operations={[{ ...first, end_hour: 12 }]} maxHour={24} />)
 
-    await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent(
-        'selected operation is no longer available',
-      ),
+    expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
+      'Duration: 12 hours',
     )
     expect(status).toHaveFocus()
+  })
+
+  it('returns focus to the selected operation on its new machine when the details close', async () => {
+    const { rerender } = render(<Gantt operations={[first, second]} maxHour={24} />)
+    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    const moved = {
+      ...first,
+      resource_id: 'r2',
+      resource_name: 'Backup furnace',
+      start_hour: 4,
+      end_hour: 15,
+    }
+    rerender(<Gantt operations={[second, moved]} maxHour={24} />)
+
+    const details = screen.getByRole('region', { name: 'Selected operation details' })
+    expect(details).toHaveFocus()
+    expect(details).toHaveTextContent('Backup furnace')
+    expect(details).toHaveTextContent('Duration: 11 hours')
+    fireEvent.keyDown(details, { key: 'Escape' })
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: /^WO-1, A.*Backup furnace/ })).toHaveFocus(),
+    )
+  })
+
+  it('does not switch the selection to an ambiguous work order stage', () => {
+    const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
+    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    rerender(
+      <Gantt
+        operations={[
+          { ...first, end_hour: 11 },
+          { ...first, end_hour: 12 },
+        ]}
+        maxHour={24}
+      />,
+    )
+
+    expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'selected operation is no longer available',
+    )
   })
 
   it('keeps overlapping operations discoverable and supports zoom and table selection', () => {

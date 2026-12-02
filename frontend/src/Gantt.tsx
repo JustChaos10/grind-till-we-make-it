@@ -8,6 +8,7 @@ import { stages } from './stages'
 import './Gantt.css'
 
 type Operation = Omit<ScheduledOperation, 'is_late'> & { is_late: boolean | null }
+type Selection = { item: Operation; source: 'chart' | 'list'; uniqueStage: boolean }
 
 function statusLabel(isLate: Operation['is_late']) {
   if (isLate === null) return 'Status unavailable'
@@ -19,6 +20,10 @@ function sameOperation(left: Operation, right: Operation) {
     (Object.keys(left) as (keyof Operation)[]).every((key) => left[key] === right[key]) &&
     (Object.keys(right) as (keyof Operation)[]).every((key) => left[key] === right[key])
   )
+}
+
+function sameOrderStage(left: Operation, right: Operation) {
+  return left.work_order_id === right.work_order_id && left.stage === right.stage
 }
 
 function revealFocusedBar(bar: HTMLButtonElement) {
@@ -115,16 +120,33 @@ export function Gantt({
     setFilterState({ filters: { ...filters, [name]: value }, sequence: requestSequence })
   }
   const activeFilters = Object.values(filters).filter(Boolean).length
-  const [selected, setSelected] = useState<Operation | null>(null)
+  const [selected, setSelected] = useState<Selection | null>(null)
   const [selectionUnavailable, setSelectionUnavailable] = useState(false)
   const [hovered, setHovered] = useState<{ item: Operation; rect: DOMRect } | null>(null)
   const detailId = useId()
-  const focusedSelection = useRef<Operation | null>(null)
+  const focusedSelection = useRef<Selection | null>(null)
   const selectedBar = useRef<HTMLButtonElement | null>(null)
   const hoveredBar = useRef<HTMLButtonElement | null>(null)
   const detailRef = useRef<HTMLDivElement | null>(null)
   const detailHasFocus = useRef(false)
   const timelineEndRef = useRef<HTMLDivElement | null>(null)
+  const selectOperation = (
+    item: Operation,
+    button: HTMLButtonElement,
+    source: Selection['source'],
+  ) => {
+    selectedBar.current = button
+    setHovered(null)
+    setSelectionUnavailable(false)
+    setSelected({
+      item,
+      source,
+      uniqueStage: operations.filter((other) => sameOrderStage(other, item)).length === 1,
+    })
+  }
+  const rememberSelectedBar = (button: HTMLButtonElement | null) => {
+    if (button) selectedBar.current = button
+  }
   const restoreSelectionFocus = useCallback(() => {
     requestAnimationFrame(() => {
       const button = selectedBar.current
@@ -171,15 +193,21 @@ export function Gantt({
   useEffect(() => {
     if (previousChartPage.current === currentChartPage) return
     previousChartPage.current = currentChartPage
-    if (detailHasFocus.current) stageFilter.current?.focus()
-    setSelected(null)
     setHovered(null)
   }, [currentChartPage])
-  const selectedOperation = selected
-    ? (filtered.find((item) => item === selected) ??
-      filtered.find((item) => sameOperation(item, selected)) ??
-      null)
-    : null
+  const selectedOperation = useMemo(() => {
+    if (!selected) return null
+    if (filtered.includes(selected.item)) return selected.item
+    const sameStage = operations.filter((item) => sameOrderStage(item, selected.item))
+    const identical = sameStage.filter((item) => sameOperation(item, selected.item))
+    const match =
+      identical.length === 1
+        ? identical[0]
+        : selected.uniqueStage && sameStage.length === 1
+          ? sameStage[0]
+          : null
+    return match && filtered.includes(match) ? match : null
+  }, [filtered, operations, selected])
   if (selected && !selectedOperation) {
     setSelected(null)
     setSelectionUnavailable(true)
@@ -358,13 +386,12 @@ export function Gantt({
                       className="operation-list-item"
                       aria-expanded={selectedOperation === item}
                       aria-controls={selectedOperation === item ? detailId : undefined}
-                      onClick={(event) => {
-                        selectedBar.current = event.currentTarget
-                        setHovered(null)
-                        setSelectionUnavailable(false)
-                        setSelected(item)
-                        if (selectedOperation === item) detailRef.current?.focus()
-                      }}
+                      ref={
+                        selectedOperation === item && selected?.source === 'list'
+                          ? rememberSelectedBar
+                          : undefined
+                      }
+                      onClick={(event) => selectOperation(item, event.currentTarget, 'list')}
                     >
                       {item.wo_number} · {item.stage} · {item.resource_name} ·{' '}
                       {fmt(item.start_hour)}–{fmt(item.end_hour)}h · {statusLabel(item.is_late)}
@@ -511,12 +538,12 @@ export function Gantt({
                               )
                                 setHovered(null)
                             }}
-                            onClick={(event) => {
-                              selectedBar.current = event.currentTarget
-                              setHovered(null)
-                              setSelectionUnavailable(false)
-                              setSelected(item)
-                            }}
+                            ref={
+                              selectedOperation === item && selected?.source === 'chart'
+                                ? rememberSelectedBar
+                                : undefined
+                            }
+                            onClick={(event) => selectOperation(item, event.currentTarget, 'chart')}
                           >
                             <span aria-hidden="true">
                               {item.stage} · {item.wo_number}

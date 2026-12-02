@@ -67,6 +67,8 @@ Axe marked short or partly obscured text for contrast review. A follow-up in Edg
 
 The 390 px browser run submitted a full outage, a timed outage, a rush order and a manual due date change together. It verified duplicate rejection, the exact API request, outage and due date effects, keyboard focus, and reset. Axe reported zero unresolved violations after the browser verified equivalent timeline controls. Axe flagged 803 nodes for manual contrast review in this view.
 
+Edge also verified that the selected operation stayed open after switching to the comparison plan, where the operation had a different placement. Closing the details restored keyboard focus to the operation in the new plan.
+
 Use the [public-order rehearsal](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) to open the same workspace in a visible Edge window.
 
 ## Published MIM process evidence
