@@ -31,7 +31,7 @@ from domain import (
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
-from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import Part, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
@@ -252,18 +252,62 @@ async def set_schedule_archive_status(
     schedule_id: str, request: ScheduleArchiveRequest, session: AsyncSession = Depends(get_session),
 ) -> dict[str, str | None]:
     await factory_import.lock_factory(session, write=True)
-    archived_at = func.coalesce(ScheduleVersion.archived_at, datetime.now(timezone.utc)) if request.archived else None
+    occurred_at = datetime.now(timezone.utc)
+    archived_at = occurred_at if request.archived else None
+    previous_state = (ScheduleVersion.archived_at.is_(None) if request.archived
+                      else ScheduleVersion.archived_at.is_not(None))
     statement = (
         update(ScheduleVersion)
-        .where(ScheduleVersion.id == schedule_id)
+        .where(ScheduleVersion.id == schedule_id, previous_state)
         .values(archived_at=archived_at)
-        .returning(ScheduleVersion.archived_at)
+        .returning(ScheduleVersion.id)
     )
-    row = (await session.execute(statement)).one_or_none()
-    if row is None:
-        raise HTTPException(status_code=404, detail="Schedule not found")
+    if (await session.execute(statement)).scalar_one_or_none() is not None:
+        session.add(ScheduleLifecycleEvent(
+            schedule_version_id=schedule_id,
+            occurred_at=occurred_at,
+            action="archive" if request.archived else "restore",
+            source="manual",
+        ))
+    else:
+        row = (await session.execute(select(ScheduleVersion.archived_at).where(
+            ScheduleVersion.id == schedule_id,
+        ))).one_or_none()
+        if row is None:
+            raise HTTPException(status_code=404, detail="Schedule not found")
+        archived_at = row.archived_at
     await session.commit()
-    return {"id": schedule_id, "archived_at": utc_timestamp(row.archived_at) if row.archived_at else None}
+    return {"id": schedule_id, "archived_at": utc_timestamp(archived_at) if archived_at else None}
+
+
+@app.get("/api/admin/schedule-lifecycle", dependencies=[Depends(require_admin)])
+async def schedule_lifecycle_history(
+    schedule_id: Annotated[str | None, Query(min_length=1, max_length=80)] = None,
+    after_id: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Read recorded schedule changes in event order."""
+    statement = select(ScheduleLifecycleEvent).where(ScheduleLifecycleEvent.id > after_id)
+    if schedule_id is not None:
+        statement = statement.where(ScheduleLifecycleEvent.schedule_version_id == schedule_id)
+    rows = (await session.scalars(statement.order_by(ScheduleLifecycleEvent.id).limit(limit + 1))).all()
+    page = rows[:limit]
+    return {
+        "items": [
+            {
+                "id": row.id,
+                "schedule_version_id": row.schedule_version_id,
+                "occurred_at": utc_timestamp(row.occurred_at),
+                "action": row.action,
+                "source": row.source,
+                "retention_cutoff": utc_timestamp(row.retention_cutoff) if row.retention_cutoff else None,
+            }
+            for row in page
+        ],
+        "next_after_id": page[-1].id if page else after_id,
+        "has_more": len(rows) > limit,
+    }
 
 
 @app.get("/api/admin/schedule-retention", dependencies=[Depends(require_admin)])
@@ -327,11 +371,23 @@ async def schedule_retention_batch(
     archived_at = None
     if request.apply and batch:
         archived_at = datetime.now(timezone.utc)
-        await session.execute(
+        changed_ids = set((await session.scalars(
             update(ScheduleVersion)
-            .where(ScheduleVersion.id.in_([row.id for row in batch]))
+            .where(ScheduleVersion.id.in_([row.id for row in batch]), ScheduleVersion.archived_at.is_(None))
             .values(archived_at=archived_at)
-        )
+            .returning(ScheduleVersion.id)
+        )).all())
+        batch = [row for row in batch if row.id in changed_ids]
+        session.add_all([
+            ScheduleLifecycleEvent(
+                schedule_version_id=row.id,
+                occurred_at=archived_at,
+                action="archive",
+                source="retention",
+                retention_cutoff=cutoff,
+            )
+            for row in batch
+        ])
         await session.commit()
 
     return {

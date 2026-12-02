@@ -79,6 +79,13 @@ def test_saved_schedule_archive_and_restore(client, monkeypatch):
     schedule_id = 'archive-test-selected'
     detail_url = f'/api/schedules/{schedule_id}'
     archive_url = f'{detail_url}/archive'
+    lifecycle_url = '/api/admin/schedule-lifecycle'
+    lifecycle_query = {'schedule_id': schedule_id, 'limit': 1}
+    assert client.get(lifecycle_url).status_code == 403
+    assert client.get(lifecycle_url, headers=planner).status_code == 403
+    assert client.get(lifecycle_url, params=lifecycle_query, headers=admin).json() == {
+        'items': [], 'next_after_id': 0, 'has_more': False,
+    }
     initial = client.get(detail_url, headers=planner).json()
     active_before = client.get('/api/schedules?status=active', headers=planner).json()
     count_before = client.get('/api/schedules', headers=planner).json()['total']
@@ -110,6 +117,21 @@ def test_saved_schedule_archive_and_restore(client, monkeypatch):
         assert restored.json() == {'id': schedule_id, 'archived_at': None}
     assert client.get('/api/schedules?status=archived', headers=planner).json()['total'] == 0
     assert client.get(detail_url, headers=planner).json() == initial
+    first_page = client.get(lifecycle_url, params=lifecycle_query, headers=admin).json()
+    archive_event, = first_page['items']
+    assert first_page == {'items': [archive_event], 'next_after_id': archive_event['id'], 'has_more': True}
+    assert archive_event == {
+        'id': archive_event['id'], 'schedule_version_id': schedule_id, 'occurred_at': archived_result['archived_at'],
+        'action': 'archive', 'source': 'manual', 'retention_cutoff': None,
+    }
+    next_page = client.get(lifecycle_url, params={**lifecycle_query, 'after_id': archive_event['id']}, headers=admin).json()
+    restore_event, = next_page['items']
+    assert next_page == {'items': [restore_event], 'next_after_id': restore_event['id'], 'has_more': False}
+    assert restore_event['id'] > archive_event['id']
+    assert restore_event['occurred_at'] >= archive_event['occurred_at']
+    assert {key: restore_event[key] for key in ('schedule_version_id', 'action', 'source', 'retention_cutoff')} == {
+        'schedule_version_id': schedule_id, 'action': 'restore', 'source': 'manual', 'retention_cutoff': None,
+    }
 
 
 def test_schedule_retention_reports_archived_versions_through_cutoff(client, monkeypatch):
@@ -183,6 +205,10 @@ def test_schedule_retention_previews_and_archives_old_versions_in_batches(client
     admin = {'Authorization': 'Bearer admin'}
     url = '/api/admin/schedule-retention'
     payload = {'created_through': '2000-01-01T19:00:00-05:00', 'limit': 1}
+    lifecycle_url = '/api/admin/schedule-lifecycle'
+
+    def events_for(suffix):
+        return client.get(lifecycle_url, params={'schedule_id': f'policy-{suffix}'}, headers=admin).json()['items']
 
     assert client.post(url, json=payload).status_code == 403
     assert client.post(url, json={**payload, 'apply': True}, headers=planner).status_code == 403
@@ -199,7 +225,9 @@ def test_schedule_retention_previews_and_archives_old_versions_in_batches(client
     }
     history = {item['id'] for item in client.get('/api/schedules?status=active', headers=planner).json()['items']}
     assert 'policy-old' in history
+    assert events_for('old') == []
 
+    archive_times = {}
     for suffix, has_more in [('old', True), ('at-cutoff', False)]:
         applied = client.post(url, json={**payload, 'apply': True}, headers=admin).json()
         assert applied['applied'] is True
@@ -207,6 +235,7 @@ def test_schedule_retention_previews_and_archives_old_versions_in_batches(client
         item, = applied['items']
         assert item['id'] == f'policy-{suffix}'
         assert item['archived_at'] is not None
+        archive_times[suffix] = item['archived_at']
 
     assert client.post(url, json={**payload, 'apply': True}, headers=admin).json()['items'] == []
     assert client.post(url, json={**payload, 'created_through': '2000-01-04T00:00:00Z'},
@@ -218,6 +247,15 @@ def test_schedule_retention_previews_and_archives_old_versions_in_batches(client
     restored = client.put('/api/schedules/policy-old/archive', json={'archived': False}, headers=admin)
     assert restored.json()['archived_at'] is None
     assert client.post(url, json=payload, headers=admin).json()['items'][0]['id'] == 'policy-old'
+    for suffix in ('old', 'at-cutoff'):
+        archive_event, *later_events = events_for(suffix)
+        assert archive_event['action'] == 'archive'
+        assert archive_event['source'] == 'retention'
+        assert archive_event['occurred_at'] == archive_times[suffix]
+        assert archive_event['retention_cutoff'] == '2000-01-02T00:00:00+00:00'
+        assert [event['action'] for event in later_events] == (['restore'] if suffix == 'old' else [])
+    for suffix in ('latest', 'other-mode', 'already-archived'):
+        assert events_for(suffix) == []
 
 
 def test_saved_schedule_comparison_and_csv(client, monkeypatch):

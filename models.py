@@ -121,6 +121,25 @@ class ScheduleVersion(Base):
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
+class ScheduleLifecycleEvent(Base):
+    __tablename__ = "schedule_lifecycle_events"
+    __table_args__ = (
+        Index("ix_schedule_lifecycle_events_version_id", "schedule_version_id", "id"),
+        CheckConstraint(
+            "(source = 'manual' AND action IN ('archive', 'restore') AND retention_cutoff IS NULL)"
+            " OR (source = 'retention' AND action = 'archive' AND retention_cutoff IS NOT NULL)",
+            name="ck_schedule_lifecycle_events_action_source",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    schedule_version_id: Mapped[str] = mapped_column(ForeignKey("schedule_versions.id", ondelete="RESTRICT"))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    action: Mapped[str] = mapped_column(String(16))
+    source: Mapped[str] = mapped_column(String(16))
+    retention_cutoff: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class ScheduledOperation(Base):
     __tablename__ = "scheduled_operations"
     __table_args__ = (

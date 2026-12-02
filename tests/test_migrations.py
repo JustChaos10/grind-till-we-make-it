@@ -30,6 +30,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert {"resources", "parts", "work_orders", "schedule_versions", "scheduled_operations"} <= tables
     assert "stage_queue_visits" in tables
     assert "resource_utilization_windows" in tables
+    assert "schedule_lifecycle_events" in tables
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
@@ -63,6 +64,11 @@ def test_archive_migration_preserves_existing_history(tmp_path):
     with closing(sqlite3.connect(database_path)) as connection, connection:
         assert connection.execute("SELECT id, archived_at FROM schedule_versions").fetchall() == [("saved-run", None)]
         connection.execute("UPDATE schedule_versions SET archived_at = '2026-12-01 00:00:00'")
+
+    migrate("upgrade", "head")
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("SELECT archived_at FROM schedule_versions").fetchall() == [("2026-12-01 00:00:00",)]
+        assert connection.execute("SELECT * FROM schedule_lifecycle_events").fetchall() == []
 
     migrate("downgrade", "0008_published_schedules")
     with closing(sqlite3.connect(database_path)) as connection:

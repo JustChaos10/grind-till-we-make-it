@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can read archive and restore history through `/api/admin/schedule-lifecycle`. Each change records its source and UTC time. Retention changes also record the applied cutoff. History starts with migration `0014_schedule_lifecycle`. The shared administrator credential does not identify individual operators. All 93 backend tests and Ruff passed. A PostgreSQL 16.16 recovery drill restored the audit row and all 11 application tables exactly.
+
 - The factory gateway supports read-only reviewer accounts alongside planners. Reviewers can inspect and download saved schedules. The gateway denies reviewer writes and the app disables editing controls. Verified with 93 backend tests, 83 frontend tests, Ruff, frontend lint, the production build, and a local HTTPS Edge check with separate accounts and synthetic records. Verify the approved accounts through the factory's ingress before release.
 
 - Administrators can preview and archive schedule history in batches using an explicit UTC cutoff. The newest active schedule in each mode is protected. Archived runs keep their operations and can be restored individually. All 91 backend tests and Ruff passed. An isolated PostgreSQL production-mode check verified that concurrent applies archive each candidate only once. The site owner still needs to approve the cutoff and review cadence.

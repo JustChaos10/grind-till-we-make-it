@@ -13,7 +13,8 @@ from sqlalchemy import delete
 from database import SessionLocal, init_db
 from domain import ALLOYS, SEGMENTS, STAGES
 from models import (
-    Part, Resource, ResourceUtilizationWindow, ScheduleVersion, ScheduledOperation, SolveRequest, StageQueueVisit, WorkOrder,
+    Part, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, SolveRequest,
+    StageQueueVisit, WorkOrder,
 )
 
 SEED = 20261118
@@ -154,8 +155,10 @@ async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
         await lock_factory(session, write=True)
         if only_safe and not (await dataset_metadata(session))["seed_safe"]:
             return None
-        for model in (SolveRequest, ScheduledOperation, ScheduleVersion, StageQueueVisit, ResourceUtilizationWindow,
-                      WorkOrder, Part, Resource, ImportBatch):
+        for model in (
+            SolveRequest, ScheduledOperation, ScheduleLifecycleEvent, ScheduleVersion,
+            StageQueueVisit, ResourceUtilizationWindow, WorkOrder, Part, Resource, ImportBatch,
+        ):
             await session.execute(delete(model))
         rng = random.Random(SEED)
         resources = make_resources()

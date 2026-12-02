@@ -20,7 +20,10 @@ from alembic.script import ScriptDirectory
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = ("resources", "parts", "work_orders", "schedule_versions", "scheduled_operations")
 LEGACY_TABLES = (*TABLES, "import_batches", "solve_requests")
-ALL_TABLES = (*LEGACY_TABLES, "published_schedules", "stage_queue_visits", "resource_utilization_windows")
+ALL_TABLES = (
+    *LEGACY_TABLES, "published_schedules", "stage_queue_visits", "resource_utilization_windows",
+    "schedule_lifecycle_events",
+)
 
 
 def run(args, **kwargs):
@@ -69,6 +72,8 @@ async def populate_current(port):
           bottleneck_resource_id,summary_metrics,provenance,archived_at)
           VALUES ('s2','INDOFLOW_OPTIMIZED',1,4,'r1','{"count":2}',
           '{"source":"fixture","import_batch":"i1","partial":true}', '2026-11-08 15:00:00+00');
+        INSERT INTO schedule_lifecycle_events (schedule_version_id, occurred_at, action, source, retention_cutoff)
+          VALUES ('s2', '2026-11-08 15:00:00+00', 'archive', 'retention', '2026-11-08 00:00:00+00');
         INSERT INTO published_schedules (id,input_snapshot_id,source_system,source_revision,
           planning_origin,imported_at,operations)
           VALUES ('p1','fixture-snapshot','fixture','rev-1','2026-11-01T00:00:00+00:00',
@@ -167,6 +172,11 @@ def main():
             assert len(upgraded["published_schedules"]) == 1
             assert len(upgraded["stage_queue_visits"]) == 1
             assert len(upgraded["resource_utilization_windows"]) == 1
+            event, = upgraded["schedule_lifecycle_events"]
+            assert event["schedule_version_id"] == "s2"
+            assert event["occurred_at"] == upgraded["schedule_versions"][1]["archived_at"]
+            assert event["action"] == "archive" and event["source"] == "retention"
+            assert event["retention_cutoff"] is not None
             backup = tmp / "legacy.dump"
             run([exe("pg_dump"), *common, "-Fc", "-f", backup, "legacy"])
             run([exe("createdb"), *common, "restored"])
