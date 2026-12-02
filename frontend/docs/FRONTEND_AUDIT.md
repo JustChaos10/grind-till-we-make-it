@@ -61,19 +61,19 @@ The [public-data review](PUBLIC_DATA_VALIDATION.md) checked chart layout separat
 
 ## Production review
 
-On 2026-12-01, Edge used the planner gateway over local HTTPS with isolated PostgreSQL 16.16 and synthetic factory records. The browser verified the login challenge, authenticated data and work-order reads, a schedule comparison, saved schedule history, metric definitions and denied seed access. The public ingress, named factory accounts and plant workload require release checks. See the [planner gateway verification](../../docs/PLANNER_WEB_ACCESS.md#verification).
+On 2026-12-02, Edge used the planner gateway over local HTTPS with isolated PostgreSQL 16.16 at migration `0021_continuous_furnace` and synthetic factory records. The browser verified the login challenge, authenticated data and work-order reads, a schedule comparison, saved schedule history, metric definitions and denied seed access. The public ingress, approved factory accounts and plant workload require release checks. See the [planner gateway verification](../../docs/PLANNER_WEB_ACCESS.md#verification).
 
 ### Loaded scheduling check
 
-One production-mode worker served a temporary named account over local HTTPS and isolated PostgreSQL 16.16. The demo fixture contained 150 synthetic orders, 50 parts and 18 resources. Three copies of each order, with distinct IDs and order numbers, expanded the fixture to 600 orders.
+On 2026-12-02, one production-mode worker served a temporary named account over local HTTPS and isolated PostgreSQL 16.16 at migration `0021_continuous_furnace`. The demo fixture contained 150 synthetic orders, 50 parts and 18 resources. Three copies of each order, with distinct IDs and order numbers, expanded the fixture to 600 orders. The table shows one local run.
 
 | Request or check | Observed result |
 | --- | --- |
-| Flow board during two concurrent optimization requests | 0.34 s |
-| Optimization and same-key retry | 0.66 s and 0.64 s. Responses matched and saved history contained exactly two versions, one per plan. |
-| Comparison payload | 1.36 MB before HTTP compression. Each plan contained 2,096 scheduled operations. The optimizer reported `HEURISTIC_SCALE_FALLBACK`. |
-| Machine M-1 outage, rush order and 10% demand increase | 0.21 s. No operation used M-1. Saved history was unchanged. |
-| Scenario with the inputs cleared | 0.22 s. Its timeline matched the saved optimized plan and its planning metrics matched the scenario reference. Solver wall time was recorded independently for each run. |
+| Flow board during two concurrent optimization requests | 0.39 s |
+| Optimization and same-key retry | 0.72 s and 0.71 s. Responses matched and saved history contained exactly two versions, one per plan. |
+| Comparison payload | 1.34 MB before HTTP compression. Each plan contained 2,096 scheduled operations. The optimizer reported `HEURISTIC_SCALE_FALLBACK`. |
+| Machine M-1 outage, rush order and 10% demand increase | 0.35 s. No operation used M-1. Saved history was unchanged. |
+| Scenario with the inputs cleared | 0.30 s. Its timeline matched the saved optimized plan and its planning metrics matched the scenario reference. Solver wall time was recorded independently for each run. |
 
 To repeat the check, migrate a fresh isolated PostgreSQL database and run `seed.py` in development mode. Use the database below only for synthetic load testing. The insert runs once on the 150-order seed.
 

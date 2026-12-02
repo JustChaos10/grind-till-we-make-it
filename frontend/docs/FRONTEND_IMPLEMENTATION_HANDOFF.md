@@ -2,6 +2,8 @@
 
 ## Current state
 
+- On 2026-12-02, Edge passed login and planner checks against the production-mode gateway over local HTTPS and isolated PostgreSQL 16.16. A 600-order synthetic load also passed concurrent optimization, duplicate submission, history, outage, and reset checks. Each comparison plan held 2,096 operations and used the dispatch fallback. [Production review](FRONTEND_AUDIT.md#production-review)
+
 - PostgreSQL 16.16 upgraded a populated legacy database through `0021_continuous_furnace`. A backup restored all 13 application tables and the migration revision. A lifecycle event took the next ID after restore. The check covers replay snapshots, quality releases, administrator IDs, ERP lots, plant transfers, and continuous furnace settings. [Recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)
 
 - Timed outages and order due-date changes follow the plant planning grid. The five-minute form uses elapsed minutes, while 15-minute sites continue to use elapsed hours. The API validates and stores the exact grid values. Saved scenario replays use the original grid after the plant setting changes. Verified with 136 backend tests, 84 frontend tests, Ruff, frontend lint, the production build, synthetic Edge runs on both grids, and the five-minute [100-order public Edge run](PUBLIC_DATA_VALIDATION.md).
