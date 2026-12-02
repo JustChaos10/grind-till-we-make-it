@@ -2,6 +2,7 @@
 
 Run from frontend: python scripts/browser_real_api.py
 Use --historical-db with an approved SQLite snapshot to verify populated workflows.
+Use --public-textile-archive with the Zenodo archive to test a public-data adaptation.
 Use --synthetic to opt in to the legacy synthetic demo smoke test.
 Requires Python Playwright, Edge, npm dependencies, and the root .venv.
 Starts private API/Vite processes on ephemeral ports. A historical source is opened read-only.
@@ -19,10 +20,13 @@ import time
 import urllib.request
 from playwright.sync_api import sync_playwright, expect
 from measure_contrast import check as check_text_contrast
+from public_textile_fixture import OUTAGE_RESOURCE as TEXTILE_OUTAGE_RESOURCE
+from public_textile_fixture import create_fixture as create_textile_fixture
 
 ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / 'frontend'
 SCREENSHOTS = FRONTEND / 'docs' / 'screenshots'
+TIMELINE_LABEL = 'Schedule timeline. Use the scroll area to review all resources and hours.'
 
 
 def copy_snapshot(source_path, destination_path):
@@ -60,23 +64,41 @@ def run_scenario(page, down_resource_ids):
     expect(page.get_by_role('status', name='Scenario run status')).to_have_text(
         'Simulation complete. Results are available below.',
     )
+    return scenario
 
 
-def check_populated(page, screenshots, outage_resource_id, axe_script):
+def check_populated(page, screenshots, outage_resource_id, axe_script, *, public_orders=None):
+    check_public_timeline = public_orders is not None
     expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
     expect(page.get_by_role('heading', name='No open work orders')).to_have_count(0)
     check_accessibility(page, axe_script, 'populated flow board', private=True)
     capture_screen(page, screenshots, 'real-api-board')
 
-    page.get_by_role('button', name='Run comparison').click()
+    with page.expect_response(
+        lambda response: response.url.endswith('/api/schedule/optimize') and response.request.method == 'POST',
+        timeout=120000,
+    ) as result:
+        page.get_by_role('button', name='Run comparison').click()
+    assert result.value.ok, f'Comparison request failed with HTTP {result.value.status}.'
+    comparison = result.value.json()
+    if check_public_timeline:
+        for timeline in comparison['gantt'].values():
+            assert_public_order_coverage(timeline, public_orders)
+        assert any(row['resource_id'] == outage_resource_id for row in comparison['gantt']['baseline']), (
+            'The selected outage machine was unused in the FIFO baseline.'
+        )
     expect(page.get_by_text('Proposed model schedule ready')).to_be_visible(timeout=120000)
-    timeline = page.get_by_role('region', name='Schedule timeline. Use the scroll area to review all resources and hours.')
+    if check_public_timeline:
+        check_operation_list(page, comparison['gantt']['optimized'][0]['wo_number'])
+    timeline = page.get_by_role('region', name=TIMELINE_LABEL)
     bar = timeline.locator('button.gantt-bar').first
     expect(bar).to_be_visible()
     bar.focus()
     page.keyboard.press('Enter')
     expect(page.get_by_role('region', name='Selected operation details')).to_be_focused()
-    check_accessibility(page, axe_script, 'populated operation details', private=True)
+    check_accessibility(
+        page, axe_script, 'populated operation details', private=True, timeline_list_verified=check_public_timeline,
+    )
     page.keyboard.press('Escape')
     expect(bar).to_be_focused()
     page.get_by_role('button', name='Baseline', exact=True).click()
@@ -88,7 +110,9 @@ def check_populated(page, screenshots, outage_resource_id, axe_script):
     expect(page.get_by_role('button', name='Clear filters (1)')).to_be_enabled()
     page.get_by_role('button', name='Clear filters (1)').click()
     expect(timeline.locator('button.gantt-bar').first).to_be_visible()
-    check_accessibility(page, axe_script, 'populated optimizer timeline', private=True)
+    check_accessibility(
+        page, axe_script, 'populated optimizer timeline', private=True, timeline_list_verified=check_public_timeline,
+    )
     capture_screen(page, screenshots, 'real-api-optimizer')
 
     page.get_by_role('button', name='Scenario lab').click()
@@ -98,18 +122,69 @@ def check_populated(page, screenshots, outage_resource_id, axe_script):
         outage_resource_id = machine.input_value()
     else:
         machine.select_option(value=outage_resource_id)
-    run_scenario(page, [outage_resource_id])
+    outage = run_scenario(page, [outage_resource_id])
     expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
     expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
-    check_accessibility(page, axe_script, 'populated outage scenario', private=True)
+    if check_public_timeline:
+        check_operation_list(page, outage['gantt'][0]['wo_number'])
+    check_accessibility(
+        page, axe_script, 'populated outage scenario', private=True, timeline_list_verified=check_public_timeline,
+    )
     capture_screen(page, screenshots, 'real-api-scenario')
     page.get_by_role('button', name='Reset inputs').click()
     expect(page.get_by_role('status').filter(has_text='Inputs changed since this run')).to_be_visible()
-    check_accessibility(page, axe_script, 'populated scenario after input reset', private=True)
-    run_scenario(page, [])
+    check_accessibility(
+        page, axe_script, 'populated scenario after input reset', private=True, timeline_list_verified=check_public_timeline,
+    )
+    reset = run_scenario(page, [])
     expect(page.get_by_text('Resource outages: none · Priority orders: none · Demand increase: 0%', exact=True)).to_be_visible()
     expect(page.get_by_text('Submitted inputs: Resource outage: none · Priority order: none · Demand increase: 0%')).to_be_visible()
+    if check_public_timeline:
+        assert_public_order_coverage(outage['gantt'], public_orders)
+        assert_public_order_coverage(reset['gantt'], public_orders)
+        assert any(row['resource_id'] == outage_resource_id for row in reset['gantt']), (
+            'The active machine did not return to the schedule after the reset.'
+        )
+        session = page.context.new_cdp_session(page)
+        check_live_region(session, 'status', 'polite', 'Simulation complete. Results are available below.')
+        session.detach()
+        method = comparison['comparison']['optimized']['provenance']['method']
+        print(f'PASS: all {len(public_orders)} public orders appear once in all four plans; optimizer: {method}')
+
+
+def check_operation_list(page, order_number):
+    order_filter = page.locator('[aria-label="Timeline filters"]').get_by_label('Work order')
+    order_filter.select_option(order_number)
+    bar = page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first
+    details = page.get_by_role('region', name='Selected operation details')
+    bar.press('Enter')
+    expect(details).to_be_focused()
+    chart_details = details.inner_text()
+    page.keyboard.press('Escape')
+    expect(bar).to_be_focused()
+
+    summary = page.locator('.operation-list summary')
+    summary.press('Enter')
+    item = page.locator('.operation-list-item').first
+    expect(item).to_be_visible()
+    for target in (summary, item):
+        box = target.bounding_box()
+        assert box and box['width'] >= 24 and box['height'] >= 24, 'Timeline list target is smaller than 24 CSS pixels.'
+    item.press('Enter')
+    expect(details).to_be_focused()
+    assert details.inner_text() == chart_details, 'The timeline chart and list displayed different operation details.'
+    page.keyboard.press('Escape')
+    expect(item).to_be_focused()
+    summary.press('Enter')
+    order_filter.select_option('')
+    print('PASS: a timeline bar and its larger list control expose the same operation details and restore focus.')
+
+
+def assert_public_order_coverage(timeline, public_orders):
+    assert len(timeline) == len(public_orders) and {row['work_order_id'] for row in timeline} == public_orders, (
+        'The adapted single-stage schedule must contain one operation per public order.'
+    )
 
 
 def check_schedule_requests(seen, outage_resource_id):
@@ -125,14 +200,14 @@ def check_schedule_requests(seen, outage_resource_id):
     )
 
 
-def check_historical_catalog(api_url, outage_resource_id):
+def check_populated_catalog(api_url, outage_resource_id):
     with urllib.request.urlopen(api_url + '/api/catalog', timeout=10) as response:
         catalog = json.load(response)
     if not catalog['work_orders']:
-        raise SystemExit('Historical check requires a snapshot with schedulable work orders.')
+        raise SystemExit('Populated check requires a database with schedulable work orders.')
     if not any(resource['id'] == outage_resource_id and resource['status'] == 'ACTIVE'
                for resource in catalog['resources']):
-        raise SystemExit('The requested outage resource must be active in the copied snapshot.')
+        raise SystemExit('The requested outage resource must be active in the isolated database.')
 
 def free_port():
     with socket.socket() as sock:
@@ -151,27 +226,42 @@ def ready(url, process):
             time.sleep(.25)
     raise RuntimeError(f'Timed out waiting for {url}')
 
-def check_accessibility(page, axe_script, scope, *, private=False):
+def check_accessibility(page, axe_script, scope, *, private=False, timeline_list_verified=False):
     if axe_script is None:
         return
     if not page.evaluate("typeof window.axe !== 'undefined'"):
         page.add_script_tag(path=str(axe_script))
-    result = page.evaluate("""async (privateReport) => {
+    result = page.evaluate("""async ({ privateReport, timelineListVerified }) => {
         const { testEngine, violations, incomplete } = await axe.run({
             runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
         });
         const summarize = ({ id, nodes }) => privateReport
             ? { id, count: nodes.length }
             : { id, targets: nodes.map(node => node.target) };
+        let equivalentTimelineTargets = 0;
+        const unresolved = violations.map(({ id, nodes }) => ({
+            id,
+            nodes: nodes.filter(({ target }) => {
+                // A proportional timeline bar has the same action in the adjacent operation list.
+                if (id === 'target-size' && timelineListVerified && target.length === 1 &&
+                    typeof target[0] === 'string' && document.querySelector(target[0])?.matches('button.gantt-bar')) {
+                    equivalentTimelineTargets++;
+                    return false;
+                }
+                return true;
+            }),
+        })).filter(({ nodes }) => nodes.length);
         return {
             version: testEngine.version,
-            violations: violations.map(summarize),
+            violations: unresolved.map(summarize),
             manual: incomplete.map(summarize),
+            equivalentTimelineTargets,
         };
-    }""", private)
+    }""", {'privateReport': private, 'timelineListVerified': timeline_list_verified})
     assert not result['violations'], f"{scope}: {result['violations']}"
     manual = result['manual'] or 'none flagged'
-    print(f"PASS: axe-core {result['version']}, {scope}, no violations; manual review: {manual}")
+    print(f"PASS: axe-core {result['version']}, {scope}, no unresolved violations; "
+          f"equivalent timeline targets: {result['equivalentTimelineTargets']}; manual review: {manual}")
 
 
 def check_live_region(session, role, priority, message):
@@ -379,16 +469,18 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--empty-only', action='store_true', help='Verify an isolated API with no factory records (default).')
     mode.add_argument('--historical-db', type=Path, help='Approved historical SQLite snapshot to copy read-only.')
+    mode.add_argument('--public-textile-archive', type=Path,
+                      help='Published Dataset.rar for the public textile browser benchmark.')
     mode.add_argument('--synthetic', action='store_true', help='Opt in to seeding a temporary synthetic demo database.')
     parser.add_argument('--outage-resource-id', help='Active resource with a feasible outage, required for --historical-db.')
     parser.add_argument('--screenshots', type=Path, help='Directory for screenshots. Historical mode captures only when supplied.')
-    parser.add_argument('--axe-script', type=Path, help='Path to a local axe.min.js for empty or historical WCAG scans.')
+    parser.add_argument('--axe-script', type=Path, help='Local axe.min.js for empty, historical or public WCAG scans.')
     parser.add_argument('--system-reduced-motion', action='store_true',
                         help='Use the OS reduced-motion setting in headed Edge. Requires --empty-only and reduced motion enabled.')
     parser.add_argument('--backend-root', type=Path, default=ROOT,
                         help='Backend checkout to launch with the local virtual environment.')
     args = parser.parse_args()
-    empty_only = not (args.synthetic or args.historical_db)
+    empty_only = not (args.synthetic or args.historical_db or args.public_textile_archive)
     if args.historical_db:
         if not args.historical_db.is_file():
             parser.error('--historical-db must point to a readable SQLite snapshot')
@@ -400,9 +492,13 @@ def main():
                 parser.error('--historical-db requires a screenshot directory outside both checkouts')
     elif args.outage_resource_id:
         parser.error('--outage-resource-id requires --historical-db')
+    if args.public_textile_archive:
+        if not args.public_textile_archive.is_file():
+            parser.error('--public-textile-archive must point to the published Dataset.rar file')
+        args.outage_resource_id = TEXTILE_OUTAGE_RESOURCE
     if args.axe_script is not None:
         if args.synthetic:
-            parser.error('--axe-script requires empty or historical mode')
+            parser.error('--axe-script requires empty, historical or public mode')
         if not args.axe_script.is_file():
             parser.error('--axe-script must point to a readable axe.min.js file')
     if args.system_reduced_motion and not empty_only:
@@ -417,11 +513,17 @@ def main():
         api_url = f'http://127.0.0.1:{api_port}'
         web_url = f'http://127.0.0.1:{web_port}'
         database = Path(tmp) / 'isolated.db'
+        public_orders = None
         if args.historical_db:
             try:
                 copy_snapshot(args.historical_db, database)
             except sqlite3.Error as error:
                 raise SystemExit(f'Cannot copy historical SQLite snapshot: {error}') from None
+        elif args.public_textile_archive:
+            try:
+                public_orders = create_textile_fixture(args.public_textile_archive, database)
+            except (OSError, ValueError, subprocess.CalledProcessError) as error:
+                raise SystemExit(f'Cannot load public textile archive: {error}') from None
         env = os.environ.copy()
         env.update(DATABASE_URL='sqlite+aiosqlite:///' + database.as_posix(),
                    APP_ENV='development', INDOFLOW_API_TOKEN='', INDOFLOW_ADMIN_TOKEN='',
@@ -433,8 +535,8 @@ def main():
                 'uvicorn', 'main:app', '--host', '127.0.0.1', '--port', str(api_port)],
                 cwd=args.backend_root.resolve(), env=env, stdout=log, stderr=subprocess.STDOUT))
             ready(api_url + '/health', processes[-1])
-            if args.historical_db:
-                check_historical_catalog(api_url, args.outage_resource_id)
+            if args.outage_resource_id is not None:
+                check_populated_catalog(api_url, args.outage_resource_id)
             # Invoke Vite directly so terminating the process does not leave an npm child behind.
             processes.append(subprocess.Popen(['node', str(FRONTEND / 'node_modules' / 'vite' / 'bin' / 'vite.js'),
                 '--host', '127.0.0.1', '--port', str(web_port), '--strictPort'], cwd=FRONTEND,
@@ -489,13 +591,18 @@ def main():
                 screenshots = args.screenshots
                 if args.synthetic and screenshots is None:
                     screenshots = SCREENSHOTS
-                check_populated(page, screenshots, args.outage_resource_id, args.axe_script)
+                check_populated(page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1
                 browser.close()
-            mode_name = 'historical snapshot copy' if args.historical_db else 'temporary synthetic demo'
+            if args.public_textile_archive:
+                mode_name = 'public textile benchmark'
+            elif args.historical_db:
+                mode_name = 'historical snapshot copy'
+            else:
+                mode_name = 'temporary synthetic demo'
             print(f'PASS: {mode_name}, comparison, timeline keyboard controls, outage and reset scenarios')
         finally:
             for process in reversed(processes):

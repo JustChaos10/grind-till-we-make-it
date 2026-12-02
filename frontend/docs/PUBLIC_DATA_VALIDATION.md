@@ -1,6 +1,6 @@
 # Public manufacturing data validation
 
-Use the checks below to verify Gantt layout and browser interactions with published manufacturing records. They use local files and run without an application database.
+Use the checks below to verify Gantt layout and browser interactions with published manufacturing records. The layout check uses local files. The populated browser check starts the real application API with a new temporary database.
 
 ## Sources and coverage
 
@@ -47,6 +47,21 @@ The table shows the median and maximum in milliseconds from five runs per viewpo
 | Laptop 1280 × 800 | 95.0 / 118.9 | 14.2 / 16.6 | 9.0 / 11.1 | 12.6 / 18.7 | 13.8 / 14.7 |
 | Tablet 768 × 1024 | 98.5 / 122.8 | 15.0 / 17.4 | 9.0 / 10.0 | 12.7 / 19.1 | 13.9 / 15.0 |
 | Phone 390 × 844 | 96.0 / 117.2 | 14.8 / 17.0 | 8.3 / 9.2 | 12.9 / 18.7 | 13.8 / 14.8 |
+
+## Populated browser check with public orders
+
+The public textile instance contains 100 orders, five product families and ten machines from a textile dyeing case study. The browser fixture uses the published order IDs, family IDs, processing times, due dates and machine IDs. It uses one modeled minute per source time unit because the source unit was unconfirmed. It maps each order to one operation at Finishing, sets its quantity to one and treats all ten machines as interchangeable and continuously available. The fixture omits the source machine capacities, job weights, and 25 family changeover values. This is a browser and API check on adapted manufacturing data. The original textile scheduling problem and factory-specific MIM acceptance require separate evidence. [Published dataset](https://zenodo.org/records/15487235)
+
+Download `textile-dataset.rar` with the command above. With the local backend Python environment, Playwright, Edge and frontend dependencies installed, run from the repository root. Set `$axeScript` to the absolute path of a local `axe.min.js`.
+
+```powershell
+$textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
+python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --axe-script $axeScript
+```
+
+The runner checks the archive checksum and creates a new SQLite database in a temporary directory. Edge verified the Flow Board, proposed schedule and FIFO comparison, keyboard access to operation details, an outage of `PUBLIC-TEXTILE-M1`, and reset. All 100 orders appeared exactly once in each of the four plans. The baseline used the selected machine, the outage plan avoided it, and the reset plan matched the optimized timeline. The optimizer reported a heuristic result. The Chromium accessibility tree exposed the scenario completion message.
+
+The axe-core 4.14.1 run found an accessible name issue on the stage Help buttons that was corrected. In the repeat run, the timeline's proportional bars had an equivalent action in the adjacent operation list. The browser verified that the larger list targets fit the minimum size, open the same details and restore focus. The scan reports the chart targets covered by this exception and continues to check all other targets. Axe also flagged contrast and ARIA checks for manual review on the populated timelines. Narrator review with approved plant data remains open. [WCAG 2.2 target-size guidance](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html)
 
 ## Verify an approved historical snapshot
 

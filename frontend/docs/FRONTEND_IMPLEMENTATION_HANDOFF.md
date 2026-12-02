@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The populated Edge check passed against the real local API and a temporary SQLite database loaded with 100 orders from a public textile case. The FIFO reference, proposed schedule, outage, and reset each covered all orders. Keyboard access and focus return passed for both timeline controls. Axe flagged populated timeline contrast and ARIA checks for manual review. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
+
 - The populated Flow Board accessibility scan found that the stage Help buttons omitted their visible label from their accessible names. The buttons now expose names such as “Help for Molding.” The populated board scan, seven stage-flow tests and frontend lint passed.
 
 - A production-mode test on isolated PostgreSQL 16.16 processed 600 synthetic orders. Two concurrent requests with the same retry key returned identical results and saved one comparison. With 2,096 operations per plan, the optimizer reported heuristic fallback. The outage avoided the disabled machine and clearing the inputs restored the optimized timeline. The comparison response was 1.36 MB before HTTP compression. See [results and reproduction steps](FRONTEND_AUDIT.md#loaded-scheduling-check).
