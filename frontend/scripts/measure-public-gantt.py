@@ -63,18 +63,21 @@ def record_interaction(page, event, action):
     return page.evaluate('window.interactionMs')
 
 
-def check_viewport(browser, url, width, height, row, row_count, total, repeats):
+def check_viewport(browser, url, width, height, row, row_count, order_id, order_count, total, repeats):
     page = browser.new_page(viewport={'width': width, 'height': height})
     page.set_default_timeout(5000)
     errors = []
     page.on('pageerror', lambda error: errors.append(str(error)))
-    samples = {step: [] for step in ('initial', 'pagination', 'zoom', 'filter', 'reset')}
+    samples = {step: [] for step in ('initial', 'pagination', 'zoom', 'filter', 'reset', 'order search')}
     bars = page.locator('.gantt-bar')
     pages = page.get_by_role('navigation', name='Timeline operation pages')
     next_button = pages.get_by_role('button', name='Next timeline operations')
     previous_button = pages.get_by_role('button', name='Previous timeline operations')
     zoom = page.get_by_label('Zoom')
     resource_filter = page.get_by_role('combobox', name='Resource', exact=True)
+    resource_search = page.get_by_role('searchbox', name='Find resource', exact=True)
+    order_filter = page.get_by_role('combobox', name='Work order', exact=True)
+    order_search = page.get_by_role('searchbox', name='Find work order', exact=True)
     status_filter = page.get_by_role('combobox', name='Status', exact=True)
 
     for _ in range(repeats):
@@ -90,6 +93,9 @@ def check_viewport(browser, url, width, height, row, row_count, total, repeats):
         assert bars.first.get_attribute('aria-label') != first_label
         samples['zoom'].append(record_interaction(page, 'change', lambda: zoom.select_option('2')))
         expect(page.locator('.gantt-canvas')).to_have_attribute('style', 'width: 200%;')
+        if resource_search.count():
+            expect(resource_filter.locator('option')).to_have_count(51)
+            resource_search.fill(row)
         samples['filter'].append(record_interaction(
             page, 'change', lambda: resource_filter.select_option(row),
         ))
@@ -99,6 +105,21 @@ def check_viewport(browser, url, width, height, row, row_count, total, repeats):
         samples['reset'].append(record_interaction(page, 'click', reset.click))
         expect(pages).to_contain_text(f'Timeline showing 1 to 100 of {total} operations')
         expect(previous_button).to_be_disabled()
+        expect(bars).to_have_count(100)
+        expect(order_filter.locator('option')).to_have_count(51)
+        assert order_filter.locator('option').evaluate_all(
+            '(options, id) => options.every(option => option.value !== id)', order_id,
+        )
+        samples['order search'].append(record_interaction(
+            page, 'input', lambda: order_search.fill(order_id),
+        ))
+        expect(bars).to_have_count(100)
+        order_search.press('Tab')
+        expect(order_filter).to_be_focused()
+        order_filter.select_option(order_id)
+        expect(bars).to_have_count(order_count)
+        reset.click()
+        expect(order_search).to_have_value('')
         expect(bars).to_have_count(100)
 
     for status in ('late', 'on-time'):
@@ -120,6 +141,7 @@ def check_viewport(browser, url, width, height, row, row_count, total, repeats):
     print(f'{width}x{height} median / max ms ({repeats} samples per step)')
     for step, timings in samples.items():
         print(f'  {step:12} {median(timings):5.1f} / {max(timings):.1f}')
+    print('  PASS: bounded menus, filter search, keyboard focus, selection and clear')
 
 
 def main():
@@ -128,7 +150,9 @@ def main():
     parser.add_argument('--repeats', type=int, default=5, choices=range(1, 21), metavar='1-20')
     args = parser.parse_args()
     rows = json.loads(args.observed.read_text(encoding='utf-8'))
-    total = sum(len(records) for records in rows.values())
+    order_ids = [record['id'] for records in rows.values() for record in records]
+    total = len(order_ids)
+    order_id = sorted(set(order_ids), key=str.casefold)[-1]
     row = next(name for name, records in rows.items() if 1 < len(records) < 100)
     dependencies = FRONTEND / 'node_modules'
     with TemporaryDirectory(dir=dependencies, prefix='public-gantt-') as directory:
@@ -156,7 +180,10 @@ def main():
                     print(f'Edge {browser.version}, {total:,} published intervals, {len(rows)} rows', flush=True)
                     url = f'http://127.0.0.1:{server.server_port}/'
                     for width, height in ((1440, 900), (1280, 800), (768, 1024), (390, 844)):
-                        check_viewport(browser, url, width, height, row, len(rows[row]), total, args.repeats)
+                        check_viewport(
+                            browser, url, width, height, row, len(rows[row]),
+                            order_id, order_ids.count(order_id), total, args.repeats,
+                        )
                     browser.close()
             finally:
                 server.shutdown()

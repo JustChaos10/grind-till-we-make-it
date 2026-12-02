@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import type { Ref } from 'react'
 import { Wrench } from 'lucide-react'
 import { fmt } from './api'
 import { LocalOperationTime } from './PlanningClock'
@@ -9,6 +10,83 @@ import './Gantt.css'
 
 type Operation = Omit<ScheduledOperation, 'is_late'> & { is_late: boolean | null }
 type Selection = { item: Operation; source: 'chart' | 'list'; uniqueStage: boolean }
+type FilterOption = [value: string, label: string]
+const filterOptionLimit = 50
+
+function TimelineFilterSelect({
+  label,
+  plural,
+  options,
+  value,
+  onChange,
+  query,
+  onQueryChange,
+  selectRef,
+}: {
+  label: string
+  plural: string
+  options: FilterOption[]
+  value: string
+  onChange: (value: string) => void
+  query: string
+  onQueryChange: (query: string) => void
+  selectRef?: Ref<HTMLSelectElement>
+}) {
+  const statusId = useId()
+  const searchable = options.length > filterOptionLimit
+  const matches = useMemo(() => {
+    const term = searchable ? query.trim().toLowerCase() : ''
+    if (!term) return options
+    return options.filter(
+      ([id, name]) => name.toLowerCase().includes(term) || id.toLowerCase().includes(term),
+    )
+  }, [options, query, searchable])
+  const visible = matches.slice(0, filterOptionLimit)
+  const selectedOutsideMatches = value && !visible.some(([id]) => id === value)
+  const selectedLabel = selectedOutsideMatches
+    ? (options.find(([id]) => id === value)?.[1] ?? value)
+    : ''
+
+  return (
+    <div className="gantt-searchable-filter">
+      {searchable && (
+        <label>
+          Find {label.toLowerCase()}
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => onQueryChange(event.target.value)}
+            aria-describedby={statusId}
+          />
+        </label>
+      )}
+      <label>
+        {label}
+        <select ref={selectRef} value={value} onChange={(event) => onChange(event.target.value)}>
+          <option value="">All {plural}</option>
+          {selectedOutsideMatches && <option value={value}>{selectedLabel}</option>}
+          {visible.map(([id, name]) => (
+            <option key={id} value={id}>
+              {name}
+            </option>
+          ))}
+        </select>
+      </label>
+      {searchable && (
+        <small id={statusId} role="status">
+          {matches.length === 0
+            ? `No matching ${plural}`
+            : `${visible.length} of ${matches.length} ${plural} shown`}
+          {selectedOutsideMatches && '. Current selection is also shown.'}
+        </small>
+      )}
+    </div>
+  )
+}
+
+function sortedUnique(values: string[]) {
+  return [...new Set(values)].sort((a, b) => a.localeCompare(b))
+}
 
 function statusLabel(isLate: Operation['is_late']) {
   if (isLate === null) return 'Status unavailable'
@@ -53,6 +131,7 @@ export function Gantt({
 }) {
   const emptyFilters = { stage: '', plant: '', resource: '', order: '', status: '' }
   const [filterState, setFilterState] = useState({ filters: emptyFilters, sequence: 0 })
+  const [optionSearch, setOptionSearch] = useState({ resource: '', order: '' })
   const requestSequence = focusWorkOrderRequest?.sequence ?? 0
   const filters = useMemo(
     () =>
@@ -111,7 +190,20 @@ export function Gantt({
   }
   const setChartPage = (page: number) =>
     setChartState({ page, length: filtered.length, sequence: requestSequence })
-  const options = (values: string[]) => [...new Set(values)].sort((a, b) => a.localeCompare(b))
+  const options = useMemo(
+    () => ({
+      stage: sortedUnique(operations.map((item) => item.stage)),
+      plant: sortedUnique(operations.map((item) => item.plant)),
+      resource: [...new Map(operations.map((item) => [item.resource_id, item.resource_name]))].sort(
+        (a, b) => a[1].localeCompare(b[1]),
+      ),
+      order: sortedUnique(operations.map((item) => item.wo_number)).map((value): FilterOption => [
+        value,
+        value,
+      ]),
+    }),
+    [operations],
+  )
   const setFilter = (name: keyof typeof filters, value: string) => {
     setListPage(0)
     setChartPage(0)
@@ -120,6 +212,9 @@ export function Gantt({
     setFilterState({ filters: { ...filters, [name]: value }, sequence: requestSequence })
   }
   const activeFilters = Object.values(filters).filter(Boolean).length
+  const hasOptionSearch =
+    (options.resource.length > filterOptionLimit && optionSearch.resource !== '') ||
+    (options.order.length > filterOptionLimit && optionSearch.order !== '')
   const [selected, setSelected] = useState<Selection | null>(null)
   const [selectionUnavailable, setSelectionUnavailable] = useState(false)
   const [hovered, setHovered] = useState<{ item: Operation; rect: DOMRect } | null>(null)
@@ -285,7 +380,7 @@ export function Gantt({
             onChange={(e) => setFilter('stage', e.target.value)}
           >
             <option value="">All stages</option>
-            {options(operations.map((item) => item.stage)).map((value) => (
+            {options.stage.map((value) => (
               <option key={value}>{value}</option>
             ))}
           </select>
@@ -294,41 +389,30 @@ export function Gantt({
           Plant
           <select value={filters.plant} onChange={(e) => setFilter('plant', e.target.value)}>
             <option value="">All plants</option>
-            {options(operations.map((item) => item.plant)).map((value) => (
+            {options.plant.map((value) => (
               <option key={value}>{value}</option>
             ))}
           </select>
         </label>
-        <label>
-          Resource
-          <select value={filters.resource} onChange={(e) => setFilter('resource', e.target.value)}>
-            <option value="">All resources</option>
-            {[
-              ...new Map(
-                operations.map((item) => [item.resource_id, item.resource_name]),
-              ).entries(),
-            ]
-              .sort((a, b) => a[1].localeCompare(b[1]))
-              .map(([id, name]) => (
-                <option key={id} value={id}>
-                  {name}
-                </option>
-              ))}
-          </select>
-        </label>
-        <label>
-          Work order
-          <select
-            ref={orderFilter}
-            value={filters.order}
-            onChange={(e) => setFilter('order', e.target.value)}
-          >
-            <option value="">All work orders</option>
-            {options(operations.map((item) => item.wo_number)).map((value) => (
-              <option key={value}>{value}</option>
-            ))}
-          </select>
-        </label>
+        <TimelineFilterSelect
+          label="Resource"
+          plural="resources"
+          options={options.resource}
+          value={filters.resource}
+          onChange={(value) => setFilter('resource', value)}
+          query={optionSearch.resource}
+          onQueryChange={(resource) => setOptionSearch((previous) => ({ ...previous, resource }))}
+        />
+        <TimelineFilterSelect
+          label="Work order"
+          plural="work orders"
+          options={options.order}
+          value={filters.order}
+          onChange={(value) => setFilter('order', value)}
+          query={optionSearch.order}
+          onQueryChange={(order) => setOptionSearch((previous) => ({ ...previous, order }))}
+          selectRef={orderFilter}
+        />
         <label>
           Status
           <select value={filters.status} onChange={(e) => setFilter('status', e.target.value)}>
@@ -344,12 +428,13 @@ export function Gantt({
             setChartPage(0)
             setSelected(null)
             setHovered(null)
+            setOptionSearch({ resource: '', order: '' })
             setFilterState({ filters: emptyFilters, sequence: requestSequence })
             stageFilter.current?.focus()
           }}
-          disabled={!activeFilters}
+          disabled={!activeFilters && !hasOptionSearch}
         >
-          Clear filters ({activeFilters})
+          {activeFilters || !hasOptionSearch ? `Clear filters (${activeFilters})` : 'Clear filters'}
         </button>
         <label>
           Zoom

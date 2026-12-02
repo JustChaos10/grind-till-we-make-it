@@ -12,7 +12,18 @@
   font-size: var(--font-size-compact);
   font-weight: 600;
 }
+.gantt-searchable-filter {
+  display: grid;
+  gap: var(--space-1);
+  max-width: 180px;
+}
+.gantt-searchable-filter small {
+  color: var(--gantt-label);
+  font-size: var(--font-size-compact);
+  font-weight: 400;
+}
 .gantt-controls select,
+.gantt-controls input,
 .gantt-controls button {
   min-height: 34px;
   max-width: 180px;

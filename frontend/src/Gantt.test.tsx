@@ -146,6 +146,60 @@ describe('Gantt controls', () => {
     expect(screen.getByLabelText('Stage')).toHaveFocus()
   })
 
+  it('finds resource and work-order options beyond the first 50 without changing active filters', () => {
+    const operations = Array.from({ length: 120 }, (_, index) => {
+      const suffix = String(index + 1).padStart(3, '0')
+      return {
+        ...first,
+        work_order_id: suffix,
+        wo_number: `WO-${suffix}`,
+        resource_id: `resource-${suffix}`,
+        resource_name: `Furnace ${suffix}`,
+      }
+    })
+    const { rerender } = render(<Gantt operations={operations} maxHour={24} />)
+    const filters = within(screen.getByRole('group', { name: 'Timeline filters' }))
+    const resource = filters.getByRole('combobox', { name: 'Resource' })
+    const workOrder = filters.getByRole('combobox', { name: 'Work order' })
+    const resourceQuery = filters.getByRole('searchbox', { name: 'Find resource' })
+    const orderQuery = filters.getByRole('searchbox', { name: 'Find work order' })
+    expect(within(resource).getAllByRole('option')).toHaveLength(51)
+    expect(within(workOrder).getAllByRole('option')).toHaveLength(51)
+    expect(orderQuery).toHaveAccessibleDescription('50 of 120 work orders shown')
+
+    fireEvent.change(resourceQuery, { target: { value: ' RESOURCE-120 ' } })
+    expect(resourceQuery).toHaveAccessibleDescription('1 of 1 resources shown')
+    expect(within(resource).getByRole('option', { name: 'Furnace 120' })).toBeInTheDocument()
+    expect(screen.getByText(/120 operations across 120 resources/)).toBeInTheDocument()
+    fireEvent.change(resource, { target: { value: 'resource-120' } })
+    fireEvent.change(resourceQuery, { target: { value: 'unavailable' } })
+    expect(resourceQuery).toHaveAccessibleDescription(
+      'No matching resources. Current selection is also shown.',
+    )
+    expect(resource).toHaveValue('resource-120')
+    expect(screen.getByText(/1 operation across 1 resource/)).toBeInTheDocument()
+
+    fireEvent.click(filters.getByRole('button', { name: 'Clear filters (1)' }))
+    expect(resourceQuery).toHaveValue('')
+    expect(screen.getByLabelText('Stage')).toHaveFocus()
+    fireEvent.change(orderQuery, { target: { value: 'wo-120' } })
+    expect(within(workOrder).getByRole('option', { name: 'WO-120' })).toBeInTheDocument()
+    fireEvent.click(filters.getByRole('button', { name: 'Clear filters', exact: true }))
+    expect(orderQuery).toHaveValue('')
+
+    rerender(
+      <Gantt
+        operations={operations}
+        maxHour={24}
+        focusWorkOrderRequest={{ order: 'WO-120', sequence: 1 }}
+      />,
+    )
+    expect(workOrder).toHaveFocus()
+    expect(workOrder).toHaveValue('WO-120')
+    expect(within(workOrder).getAllByRole('option')).toHaveLength(52)
+    expect(screen.getByText(/1 operation across 1 resource/)).toBeInTheDocument()
+  })
+
   it('retains selected details and focus when refreshed with equivalent operation objects', async () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
     fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
@@ -273,6 +327,9 @@ describe('Gantt controls', () => {
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
       'WO-1199',
     )
+    fireEvent.change(screen.getByRole('searchbox', { name: 'Find work order' }), {
+      target: { value: 'WO-1199' },
+    })
     fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-1199' } })
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(1)
     expect(screen.queryByRole('navigation', { name: 'Timeline operation pages' })).toBeNull()

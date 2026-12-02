@@ -647,7 +647,7 @@ See the [acceptance checklist](UI_ACCEPTANCE_CHECKLIST.md) for workflow coverage
 - [x] Enabled strict TypeScript and audited shared design tokens.
 - [ ] Kept shared API credentials and plant records out of the frontend. The production user access policy and its server-side enforcement still need approval and verification.
 - [x] Inspected desktop, tablet and phone layouts.
-- [ ] Checked keyboard use, reduced motion and unseeded Narrator behavior. The populated screen-reader review remains open.
+- [x] Checked keyboard use, reduced motion and unseeded Narrator behavior. The populated screen-reader review remains open in the [UI acceptance checklist](UI_ACCEPTANCE_CHECKLIST.md).
 - [x] Recorded frontend build, lint and regression results.
 - [x] Documented backend requests for the backend owner.
 - [x] Updated the founder script and checked its unseeded walkthrough against the app. The populated rehearsal remains open.

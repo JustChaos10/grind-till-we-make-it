@@ -37,16 +37,16 @@ With frontend dependencies, Python Playwright and Microsoft Edge installed, run 
 python scripts/measure-public-gantt.py (Join-Path $dataPath 'observed-timeline.json')
 ```
 
-The runner builds the app's Gantt component and styles in a local test page. Source groups supply the row labels, and record IDs identify the intervals. The source records do not carry order due dates. The browser checks that the bars announce “Status unavailable” and that both status filters exclude them. It reaches the last page, confirms that each page renders at most 100 bars, and checks zoom, resource filtering and filter reset at each viewport.
+The runner builds the app's Gantt component and styles in a local test page. Source groups supply the row labels, and record IDs stand in for work-order IDs in this benchmark. The browser checks that the bars announce “Status unavailable” and that both status filters exclude them. It reaches the last page, confirms that each page renders at most 100 bars, and checks zoom and filter reset. At each viewport it also checks that the resource and work-order menus show a bounded set of choices, that typing finds a record beyond the first 50, and that Tab moves from search to the matching menu.
 
 The table shows the median and maximum in milliseconds from five runs per viewport with 6,046 intervals in headless Edge 158 on this Windows PC. Initial render starts immediately before React mount and ends two animation frames after the bars enter the page. Interactions are measured from the browser event through two animation frames. Each resulting state is verified separately. These measurements cover the component with local records and exclude download, API and solver time.
 
-| Viewport | Initial render | Next page | Zoom | Resource filter | Clear filters |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| Desktop 1440 × 900 | 85.7 / 233.9 | 14.8 / 17.6 | 9.1 / 12.3 | 12.7 / 19.2 | 14.3 / 15.3 |
-| Laptop 1280 × 800 | 95.0 / 118.9 | 14.2 / 16.6 | 9.0 / 11.1 | 12.6 / 18.7 | 13.8 / 14.7 |
-| Tablet 768 × 1024 | 98.5 / 122.8 | 15.0 / 17.4 | 9.0 / 10.0 | 12.7 / 19.1 | 13.9 / 15.0 |
-| Phone 390 × 844 | 96.0 / 117.2 | 14.8 / 17.0 | 8.3 / 9.2 | 12.9 / 18.7 | 13.8 / 14.8 |
+| Viewport | Initial render | Next page | Zoom | Resource filter | Clear filters | Work-order search |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Desktop 1440 × 900 | 32.8 / 65.6 | 12.1 / 15.1 | 7.8 / 7.9 | 14.8 / 16.2 | 13.0 / 13.1 | 7.9 / 9.0 |
+| Laptop 1280 × 800 | 28.2 / 53.4 | 9.1 / 11.7 | 6.9 / 7.1 | 8.9 / 9.9 | 10.2 / 11.2 | 6.7 / 8.1 |
+| Tablet 768 × 1024 | 23.0 / 47.9 | 8.8 / 10.9 | 5.9 / 6.6 | 8.4 / 8.9 | 9.5 / 10.1 | 7.1 / 7.9 |
+| Phone 390 × 844 | 22.8 / 48.0 | 9.0 / 10.8 | 5.5 / 7.1 | 8.5 / 8.9 | 9.7 / 9.9 | 6.1 / 6.4 |
 
 ## Populated browser check with public orders
 

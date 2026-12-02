@@ -382,6 +382,15 @@ def check_saved_comparison(page, allowed, comparison):
     print('PASS: saved schedule selection, comparison and operations CSV download')
 
 
+def filter_timeline_work_order(page, order_number):
+    filters = page.get_by_role('group', name='Timeline filters')
+    search = filters.get_by_role('searchbox', name='Find work order')
+    if search.is_visible():
+        search.fill(order_number)
+    filters.get_by_role('combobox', name='Work order', exact=True).select_option(order_number)
+    return filters.get_by_role('button', name=re.compile(r'^Clear filters'))
+
+
 def check_selection_across_schedules(page, schedules):
     baseline = {(row['work_order_id'], row['stage']): row for row in schedules['baseline']}
     optimized = {(row['work_order_id'], row['stage']): row for row in schedules['optimized']}
@@ -396,8 +405,7 @@ def check_selection_across_schedules(page, schedules):
     ]
     key = changed[0] if changed else next(key for key in optimized if key in shared)
     order = optimized[key]['wo_number']
-    order_filter = page.get_by_role('group', name='Timeline filters').get_by_label('Work order')
-    order_filter.select_option(order)
+    clear_filters = filter_timeline_work_order(page, order)
     timeline = page.get_by_role('region', name=TIMELINE_LABEL)
     operation_name = re.compile(rf'^{re.escape(order)}, .*?, {re.escape(key[1])}, ')
     bar = timeline.get_by_role('button', name=operation_name)
@@ -415,13 +423,12 @@ def check_selection_across_schedules(page, schedules):
         assert details.inner_text() != before, 'The selected operation must show the baseline placement.'
     details.get_by_role('button', name='Clear selection').click()
     expect(bar).to_be_focused()
-    order_filter.select_option('')
+    clear_filters.click()
     print(f'PASS: selection persists across the live comparison (changed placement: {bool(changed)})')
 
 
 def check_operation_list(page, order_number):
-    order_filter = page.get_by_role('group', name='Timeline filters').get_by_label('Work order')
-    order_filter.select_option(order_number)
+    clear_filters = filter_timeline_work_order(page, order_number)
     bar = page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first
     details = page.get_by_role('region', name='Selected operation details')
     bar.press('Enter')
@@ -443,7 +450,7 @@ def check_operation_list(page, order_number):
     page.keyboard.press('Escape')
     expect(item).to_be_focused()
     summary.press('Enter')
-    order_filter.select_option('')
+    clear_filters.click()
     print('PASS: a timeline bar and its larger list control expose the same operation details and restore focus.')
 
 
