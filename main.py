@@ -35,9 +35,10 @@ import factory_import  # noqa: F401 - register metadata before database initiali
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
-from models import Part, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import Part, QualityRelease, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
 from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
+from quality_release import configured_release_codes, pending_hold, release_evidence
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
@@ -72,6 +73,7 @@ async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
     admin_accounts = configured_accounts()
     configured_erp_feed()
+    configured_release_codes()
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
         if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
@@ -605,6 +607,8 @@ async def _reconcile_erp_csv(
 
     from factory_import import begin_batch, finish_batch, parse_timestamp, require_fresh_import_timestamp
 
+    approved_releases = configured_release_codes()
+    quality_releases = []
     batch = None
     if preview:
         source_timestamp = await require_fresh_import_timestamp(session, "erp", timestamp)
@@ -833,8 +837,19 @@ async def _reconcile_erp_csv(
         status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
         if status == "CANCELED":
             status = "CANCELLED"
+        release = None
         if status not in ORDER_STATUSES:
             errors.append(f"status must be one of: {', '.join(sorted(ORDER_STATUSES))}")
+        else:
+            try:
+                release = release_evidence(row, existing_order, status, source_timestamp, approved_releases)
+            except ValueError as exc:
+                errors.append(str(exc))
+        hold_since = None
+        if status == "QUALITY_HOLD" or (status == "CANCELLED" and pending_hold(existing_order)):
+            hold_since = existing_order.quality_hold_since if pending_hold(existing_order) else None
+            if hold_since is None:
+                hold_since = source_timestamp or (batch.received_at if batch else None)
         split_requested = row.get("split_oversize", "").casefold()
         if split_requested not in {"", "true", "false"}:
             errors.append("split_oversize must be true or false")
@@ -900,7 +915,7 @@ async def _reconcile_erp_csv(
         values = dict(part_id=part.id, plant=plant, quantity=quantity,
                       due_date_hours=due, priority=priority, current_stage=stage,
                       status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at,
-                      stage_transfers=transfers)
+                      stage_transfers=transfers, quality_hold_since=hold_since)
         if lot_values:
             for number, lot_quantity in lot_values:
                 generated_lot_ids.add(number.casefold())
@@ -915,6 +930,12 @@ async def _reconcile_erp_csv(
                 if batch is not None:
                     for key, value in values.items():
                         setattr(existing_order, key, value)
+                    if release is not None:
+                        code, released_at = release
+                        quality_releases.append(QualityRelease(
+                            order_id=existing_order.id, import_batch_id=batch.id, code=code,
+                            released_at=released_at, resulting_status=status,
+                        ))
                 updated += 1
             else:
                 unchanged += 1
@@ -929,6 +950,9 @@ async def _reconcile_erp_csv(
     if batch is None:
         return {**result, "preview": True, "accepted": imported}
     finish_batch(session, batch, created, updated, unchanged, rejected)
+    if quality_releases:
+        await session.flush()
+        session.add_all(quality_releases)
     await session.commit()
     return {**result, "imported": imported, "batch_id": batch.id}
 

@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Sites can require an approved release code and source timestamp before an ERP CSV or feed import moves an order out of quality hold. Data Details shows the latest release receipt. Migration `0020_quality_release` adds the hold timestamp and release history. The site must configure its approved codes and map its ERP evidence fields before turning on enforcement. Verified with 123 backend tests, 84 frontend tests, a fresh SQLite migration and downgrade/upgrade, and the real-API Edge flow on isolated synthetic data.
+
 - Planners can pin saved operations on large workloads and freeze up to 1,000 operations. Bounded dispatch validates the source, reserves placements and their dependencies, and scores alternative plans. Explicit selections can still include up to 20 operations, including furnace cycle members.
 - The API regression preserved pinned predecessors and a freeze on a 300-order workload. All 122 backend and 84 frontend tests passed, along with Ruff, frontend lint, and the production build. The existing Edge flow passed with 100 adapted public textile orders.
 

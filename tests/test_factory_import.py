@@ -194,6 +194,66 @@ def test_erp_queue_entry_timestamp_follows_the_current_stage(client):
     assert order()["queue_entered_at"] is None
 
 
+def test_site_quality_release_requires_fresh_evidence_and_records_accepted_events(client, monkeypatch):
+    monkeypatch.setenv("INDOFLOW_QUALITY_RELEASE_CODES", "qa-approved,QA-REWORK")
+    assert client.post("/api/seed").status_code == 200
+    number = "000-QUALITY-ERP"
+    columns = ("wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,"
+               "status,quality_release_code,quality_released_at")
+    order_row = f"{number},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding"
+
+    def submit(status, day=None, code="", evidence="", *, preview=False):
+        path = "/api/import/erp-csv/preview" if preview else "/api/import/erp-csv"
+        headers = {"X-Source-Timestamp": f"2026-01-{day:02d}T00:00:00Z"} if day else {}
+        response = client.post(path, content=f"{columns}\n{order_row},{status},{code},{evidence}\n", headers=headers)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def work_order():
+        return next(item for item in client.get(f"/api/work-orders?query={number}").json()["items"]
+                    if item["wo_number"] == number)
+
+    def is_active():
+        return any(item["wo_number"] == number for item in client.get("/api/catalog").json()["work_orders"])
+
+    assert submit("QUALITY_HOLD", 2)["created"] == 1
+    assert not is_active()
+    for day, code, evidence, expected in (
+        (4, "", "", "approved quality_release_code"),
+        (4, "unapproved", "2026-01-03T00:00:00Z", "approved quality_release_code"),
+        (4, "qa-approved", "2026-01-05T00:00:00Z", "at or before X-Source-Timestamp"),
+        (4, "qa-approved", "2026-01-02T00:00:00Z", "after the recorded quality hold"),
+        (4, "qa-approved", "2026-01-03T00:00:00", "timestamp with timezone"),
+        (4, "qa-approved", "", "requires quality_released_at and X-Source-Timestamp"),
+    ):
+        rejected = submit("QUEUED", day, code, evidence)
+        assert rejected["updated"] == 0
+        assert expected in rejected["rejected_rows"][0]["errors"][0]
+
+    evidence = "2026-01-02T18:00:00-06:00"
+    assert submit("QUEUED", 4, "qa-approved", evidence, preview=True)["accepted"] == 1
+    assert work_order()["latest_quality_release"] is None
+    assert not is_active()
+    accepted = submit("QUEUED", 4, "qa-approved", evidence)
+    assert accepted["updated"] == 1
+    assert is_active()
+    assert work_order()["latest_quality_release"] == {
+        "code": "QA-APPROVED", "released_at": "2026-01-03T00:00:00+00:00", "resulting_status": "QUEUED",
+        "import_batch_id": accepted["batch_id"],
+    }
+    assert submit("QUEUED", 5, "qa-approved", evidence)["unchanged"] == 1
+    assert work_order()["latest_quality_release"]["import_batch_id"] == accepted["batch_id"]
+
+    assert submit("QUALITY_HOLD", 6)["updated"] == 1
+    assert submit("CANCELLED", 7)["updated"] == 1
+    assert not is_active()
+    assert submit("QUEUED", 8, "qa-approved", evidence)["rejected"] == 1
+    assert work_order()["status"] == "CANCELLED"
+    second = submit("QUEUED", 8, "qa-rework", "2026-01-07T20:00:00Z")
+    assert second["updated"] == 1
+    assert work_order()["latest_quality_release"]["import_batch_id"] == second["batch_id"]
+
+
 def test_erp_cancellation_removes_order_from_scheduling_without_deleting_it(client):
     assert client.post("/api/seed").status_code == 200
     columns = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"

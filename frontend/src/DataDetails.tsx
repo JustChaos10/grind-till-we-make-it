@@ -21,6 +21,7 @@ type Order = {
   due_date_hours: number
   wip_age_hours: number
   queue_entered_at?: string | null
+  latest_quality_release?: { code: string; released_at: string; resulting_status: string } | null
 }
 type Version = {
   id: string
@@ -332,6 +333,19 @@ export function DataDetails({
                 </p>
               ))}
               {o.source_order_number && <p>ERP source order: {o.source_order_number}</p>}
+              {o.latest_quality_release && (
+                <p>
+                  Last quality release: {o.latest_quality_release.code} ·{' '}
+                  {o.latest_quality_release.resulting_status} ·{' '}
+                  <time dateTime={o.latest_quality_release.released_at}>
+                    {new Date(o.latest_quality_release.released_at).toLocaleString('en-GB', {
+                      dateStyle: 'medium',
+                      timeStyle: 'long',
+                      timeZone: 'UTC',
+                    })}
+                  </time>
+                </p>
+              )}
               <p>
                 Observed queue entry:{' '}
                 {o.queue_entered_at ? (

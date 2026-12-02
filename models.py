@@ -88,8 +88,20 @@ class WorkOrder(Base):
     status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True)
     wip_age_hours: Mapped[float] = mapped_column(Float, default=0)
     queue_entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    quality_hold_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_resource_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     locked_until_hour: Mapped[float] = mapped_column(Float, default=0)
+
+
+class QualityRelease(Base):
+    __tablename__ = "quality_releases"
+    __table_args__ = (Index("ix_quality_releases_order_time", "order_id", "released_at"),)
+
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="RESTRICT"), primary_key=True)
+    import_batch_id: Mapped[str] = mapped_column(ForeignKey("import_batches.id", ondelete="RESTRICT"), primary_key=True)
+    code: Mapped[str] = mapped_column(String(64))
+    released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    resulting_status: Mapped[str] = mapped_column(String(24))
 
 
 class StageQueueVisit(Base):

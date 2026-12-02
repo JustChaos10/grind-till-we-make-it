@@ -13,7 +13,7 @@ from sqlalchemy import delete
 from database import SessionLocal, init_db
 from domain import ALLOYS, DEFAULT_STAGES, SEGMENTS
 from models import (
-    FactorySnapshot, Part, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion,
+    FactorySnapshot, Part, QualityRelease, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion,
     ScheduledOperation, SolveRequest,
     StageQueueVisit, WorkOrder,
 )
@@ -157,7 +157,7 @@ async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
             return None
         for model in (
             SolveRequest, ScheduledOperation, ScheduleLifecycleEvent, ScheduleVersion, FactorySnapshot,
-            StageQueueVisit, ResourceUtilizationWindow, WorkOrder, Part, Resource, ImportBatch,
+            StageQueueVisit, ResourceUtilizationWindow, QualityRelease, WorkOrder, Part, Resource, ImportBatch,
         ):
             await session.execute(delete(model))
         rng = random.Random(SEED)

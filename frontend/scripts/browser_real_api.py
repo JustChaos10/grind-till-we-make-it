@@ -49,6 +49,10 @@ def prepare_snapshot(database, backend_root, env):
             columns = {row[1] for row in connection.execute('PRAGMA table_info(schedule_versions)')}
             if 'archived_at' not in columns:
                 connection.execute('ALTER TABLE schedule_versions ADD COLUMN archived_at DATETIME')
+        if 'alembic_version' not in tables and 'work_orders' in tables:
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(work_orders)')}
+            if 'quality_hold_since' not in columns:
+                connection.execute('ALTER TABLE work_orders ADD COLUMN quality_hold_since DATETIME')
     if 'alembic_version' in tables:
         subprocess.run([str(ROOT / '.venv' / 'Scripts' / 'python.exe'), '-m', 'alembic', 'upgrade', 'head'],
                        cwd=backend_root, env=env, check=True)
@@ -310,6 +314,35 @@ def check_observed_queue_entry(page, api_url, allowed):
     expect(page.get_by_text(batch['batch_id'], exact=True)).to_be_visible()
     expect(page.get_by_text('PRIVATE-INVALID-ORDER')).to_have_count(0)
     print('PASS: import freshness shows the support batch ID and keeps row details out of the planner response')
+
+
+def check_quality_release(page, api_url, allowed):
+    columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
+               'status,quality_release_code,quality_released_at')
+    order = '000-QUALITY-ERP,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding'
+    for day, status_values, expected in (
+        ('03', 'QUALITY_HOLD,,', 'created'),
+        ('05', 'QUEUED,,', 'rejected'),
+        ('06', 'QUEUED,QA-APPROVED,2026-01-04T00:00:00Z', 'updated'),
+    ):
+        request = urllib.request.Request(
+            f'{api_url}/api/import/erp-csv', data=f'{columns}\n{order},{status_values}\n'.encode(),
+            headers={'Content-Type': 'text/csv', 'X-Source-Timestamp': f'2026-01-{day}T00:00:00Z'},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            assert json.load(response)[expected] == 1
+
+    allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=000-QUALITY-ERP'))
+    search = page.get_by_role('searchbox', name='Order number or SKU')
+    search.fill('000-QUALITY-ERP')
+    search.press('Enter')
+    record = page.locator('details', has_text='000-QUALITY-ERP')
+    record.locator('summary').press('Enter')
+    expect(record.get_by_text('Last quality release: QA-APPROVED · QUEUED', exact=False)).to_be_visible()
+    expect(record.locator('time[datetime="2026-01-04T00:00:00+00:00"]')).to_be_visible()
+    page.get_by_role('button', name='Clear work order search').press('Enter')
+    expect(search).to_have_value('')
+    print('PASS: ERP rejects a missing quality release and work order details show accepted evidence')
 
 
 def check_resource_utilization(page, api_url, allowed):
@@ -706,12 +739,14 @@ def check_named_scenario(page, allowed):
     expect(region.get_by_role('status')).to_contain_text('Matching stages')
     with page.expect_response(lambda result: result.url.endswith('/api/schedule/replay'),
                               timeout=120000) as submitted:
-        page.get_by_role('button', name='Replay on current snapshot').click()
+        page.get_by_role('button', name='Replay original inputs').click()
     response = submitted.value
     assert response.ok, response.text()
-    assert response.json()['replayed_scenario'] == {'id': selected, 'name': name, 'same_snapshot': True}
+    assert response.json()['replayed_scenario'] == {
+        'id': selected, 'name': name, 'source': 'saved', 'same_snapshot': True,
+    }
     expect(page.get_by_role('heading', name='Simulation results')).to_be_visible()
-    expect(page.get_by_text('on the same factory snapshot.', exact=False)).to_be_visible()
+    expect(page.get_by_text('on its original factory inputs.', exact=False)).to_be_visible()
     print('PASS: named scenario save, direct reopening after reload, paired comparison and replay')
 
 
@@ -1180,6 +1215,7 @@ def main():
         env = os.environ.copy()
         env.update(DATABASE_URL='sqlite+aiosqlite:///' + database.as_posix(),
                    APP_ENV='development', INDOFLOW_API_TOKEN='', INDOFLOW_ADMIN_TOKEN='',
+                   INDOFLOW_QUALITY_RELEASE_CODES='QA-APPROVED' if args.synthetic else '',
                    VITE_ENABLE_DEMO_SEED='true' if args.synthetic else 'false')
         if args.historical_db:
             try:
@@ -1278,6 +1314,7 @@ def main():
                     check_archived_schedule(page, api_url, allowed, comparison)
                     check_operation_pins(page, database, web_url, allowed)
                     check_observed_queue_entry(page, api_url, allowed)
+                    check_quality_release(page, api_url, allowed)
                     check_resource_utilization(page, api_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)

@@ -14,10 +14,11 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgres_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from database import get_session
 from domain import default_route
-from models import FactorySnapshot, Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import FactorySnapshot, Part, QualityRelease, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 
 router = APIRouter()
 
@@ -29,7 +30,7 @@ def factory_snapshot_payload(resources, parts, orders):
     def records(items):
         return [
             {column.key: getattr(item, column.key) for column in item.__table__.columns
-             if column.key != 'queue_entered_at'
+             if column.key not in {'queue_entered_at', 'quality_hold_since'}
              and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers'}
                   or getattr(item, column.key) is not None)}
             for item in items
@@ -105,11 +106,21 @@ async def work_order_list(
             Part.sku_code.icontains(term, autoescape=True),
         ))
     total = await session.scalar(select(func.count()).select_from(selection.subquery()))
+    events = aliased(QualityRelease)
+    latest_batch = (
+        select(events.import_batch_id).where(events.order_id == WorkOrder.id)
+        .order_by(events.released_at.desc(), events.import_batch_id.desc()).limit(1)
+        .correlate(WorkOrder).scalar_subquery()
+    )
+    selection = selection.add_columns(QualityRelease).outerjoin(
+        QualityRelease,
+        (QualityRelease.order_id == WorkOrder.id) & (QualityRelease.import_batch_id == latest_batch),
+    )
     rows = (await session.execute(
         selection.order_by(WorkOrder.wo_number, WorkOrder.id).offset(offset).limit(limit),
     )).all()
     items = []
-    for order, part in rows:
+    for order, part, release in rows:
         route = part.process_route if part.process_route is not None else list(default_route(part.requires_machining))
         items.append({
             'id': order.id, 'wo_number': order.wo_number, 'part_id': order.part_id,
@@ -119,6 +130,10 @@ async def work_order_list(
             'stage_transfers': order.stage_transfers,
             'due_date_hours': order.due_date_hours, 'wip_age_hours': order.wip_age_hours,
             'queue_entered_at': utc_timestamp(order.queue_entered_at) if order.queue_entered_at else None,
+            'latest_quality_release': {
+                'code': release.code, 'released_at': utc_timestamp(release.released_at),
+                'resulting_status': release.resulting_status, 'import_batch_id': release.import_batch_id,
+            } if release else None,
         })
     return {'items': items, 'total': total, 'offset': offset, 'limit': limit,
             'included_statuses': 'all', 'time_origin': 'Due hours are relative to the model planning origin. Observed queue-entry timestamps use UTC.'}
