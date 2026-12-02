@@ -9,9 +9,9 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
-from domain import STAGES
+from domain import is_site_stage, stage_name
 from factory_import import lock_factory
-from models import StageQueueVisit, WorkOrder
+from models import Part, StageQueueVisit, WorkOrder
 from observed_time import ObservedTime, in_utc
 
 router = APIRouter()
@@ -32,9 +32,10 @@ class QueueVisitInput(BaseModel):
     @field_validator("stage")
     @classmethod
     def known_stage(cls, stage: str) -> str:
-        if stage not in STAGES:
-            raise ValueError("Stage must be one of: " + ", ".join(STAGES))
-        return stage
+        name = stage_name(stage)
+        if name is None:
+            raise ValueError("Stage must be a standard stage or Site: CODE")
+        return name
 
     @model_validator(mode="after")
     def ordered_timestamps(self) -> Self:
@@ -75,9 +76,14 @@ class QueueHistoryPage(BaseModel):
 
 async def import_queue_visits(payload: QueueVisitImport, session: AsyncSession) -> dict[str, int]:
     await lock_factory(session, write=True)
-    orders = dict((await session.execute(select(WorkOrder.wo_number, WorkOrder.id).where(
-        WorkOrder.wo_number.in_({row.wo_number for row in payload.rows})
-    ))).all())
+    orders = {
+        number: (order_id, route)
+        for number, order_id, route in await session.execute(
+            select(WorkOrder.wo_number, WorkOrder.id, Part.process_route)
+            .join(Part, WorkOrder.part_id == Part.id)
+            .where(WorkOrder.wo_number.in_({row.wo_number for row in payload.rows}))
+        )
+    }
     unknown_orders = {row.wo_number for row in payload.rows} - orders.keys()
     if unknown_orders:
         raise HTTPException(422, f"Unknown work order numbers: {', '.join(sorted(unknown_orders))}")
@@ -90,7 +96,9 @@ async def import_queue_visits(payload: QueueVisitImport, session: AsyncSession) 
     }
     new_visits = []
     for row in payload.rows:
-        order_id = orders[row.wo_number]
+        order_id, route = orders[row.wo_number]
+        if is_site_stage(row.stage) and row.stage not in (route or ()):
+            raise HTTPException(422, f"{row.stage} is outside the route of {row.wo_number}")
         saved = existing.get(row.visit_id)
         if saved is None:
             new_visits.append(StageQueueVisit(

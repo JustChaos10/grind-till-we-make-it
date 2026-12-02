@@ -10,6 +10,7 @@ DEFAULT_STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishi
 INSPECTION_STAGE = "Quality Inspection"
 STAGES = (*DEFAULT_STAGES, INSPECTION_STAGE)
 DISCRETE_STAGES = frozenset({"Molding", "CNC Machining", "Finishing", INSPECTION_STAGE})
+SITE_STAGE_PREFIX = "Site: "
 SEGMENTS = ("Aerospace", "Medical", "Automotive", "ECM")
 ALLOYS = ("MIM-17-4PH", "MIM-316L", "MIM-4605", "Ti-6Al-4V")
 TICKS_PER_HOUR = 4  # 15-minute solver resolution
@@ -24,6 +25,33 @@ def factory_code(value, maximum: int, known=()) -> str | None:
         return None
     aliases = {code.casefold(): code for code in known}
     return aliases.get(value.casefold(), value.upper())
+
+
+def stage_name(value) -> str | None:
+    if not isinstance(value, str):
+        return None
+    value = value.strip()
+    if value.casefold().startswith("site:"):
+        code = factory_code(value[5:].strip(), 32 - len(SITE_STAGE_PREFIX))
+        return f"{SITE_STAGE_PREFIX}{code}" if code else None
+    normalized = value.casefold().replace("_", " ")
+    return next((stage for stage in STAGES if stage.casefold() == normalized), None)
+
+
+def is_site_stage(stage: str) -> bool:
+    return stage.startswith(SITE_STAGE_PREFIX) and stage_name(stage) == stage
+
+
+def is_discrete_stage(stage: str) -> bool:
+    return stage in DISCRETE_STAGES or is_site_stage(stage)
+
+
+def validate_route(route: tuple[str, ...]) -> None:
+    if not route or any(not stage or stage_name(stage) != stage for stage in route):
+        raise ValueError("process_route must contain known manufacturing stages or Site: CODE stages")
+    standard = tuple(stage for stage in route if stage in STAGES)
+    if len(set(route)) != len(route) or tuple(sorted(standard, key=STAGES.index)) != standard:
+        raise ValueError("process_route stages must be unique and standard stages must follow manufacturing order")
 
 
 @dataclass(frozen=True)
@@ -76,10 +104,7 @@ def route_for(order: OrderSpec, requires_machining: bool, process_route=None) ->
         route = default_route(requires_machining)
     else:
         route = tuple(process_route)
-        if not route or any(stage not in STAGES for stage in route):
-            raise ValueError("process_route must contain known manufacturing stages")
-        if tuple(sorted(route, key=STAGES.index)) != route or len(set(route)) != len(route):
-            raise ValueError("process_route stages must be unique and in manufacturing order")
+        validate_route(route)
     if order.current_stage not in route:
         raise ValueError(
             f"Current stage {order.current_stage} is not present in the part's process route"
@@ -117,7 +142,7 @@ def duration_ticks(order: OrderSpec, part, stage: str) -> int:
     batch or lot cycles.
     """
     cycle_mins = float(part.cycle_times_mins[stage])
-    if stage in DISCRETE_STAGES:
+    if is_discrete_stage(stage):
         cycle_mins *= order.quantity
     return max(1, math.ceil(cycle_mins / 15.0 - 1e-9))
 

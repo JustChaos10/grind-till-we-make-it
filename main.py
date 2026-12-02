@@ -29,7 +29,8 @@ from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, INSPECTION_STAGE, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, default_route, factory_code, stage_plants,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, default_route, factory_code, is_site_stage,
+    stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
@@ -635,7 +636,10 @@ async def _reconcile_erp_csv(
     known_plants = sorted({resource.plant for resource in resources})
     known_alloys = {alloy for resource in resources for alloy in resource.alloy_compatibility} | set(ALLOYS)
     furnace_recipes: dict[tuple[str, str], set[str]] = {}
+    site_stage_qualifications = set()
     for resource in resources:
+        if is_site_stage(resource.stage):
+            site_stage_qualifications.update((resource.stage, resource.plant, alloy) for alloy in resource.alloy_compatibility)
         if resource.stage == "Sintering":
             for alloy in resource.alloy_compatibility:
                 furnace_recipes.setdefault((resource.plant, alloy), set()).update(resource.recipe_compatibility)
@@ -687,32 +691,20 @@ async def _reconcile_erp_csv(
         recipe = factory_code(recipe_input, 64, RECIPES.values())
         if recipe_input and recipe is None:
             errors.append(f"invalid sintering_recipe_id '{recipe_input}'")
-        stage_input = row.get("current_stage", "").strip().casefold().replace("_", " ")
-        stage = next((item for item in STAGES if item.casefold() == stage_input), None)
+        stage = stage_name(row.get("current_stage"))
         if not stage:
-            errors.append(f"current_stage must be one of: {', '.join(STAGES)}")
+            errors.append(f"current_stage must be one of: {', '.join(STAGES)}, or Site: CODE")
         route_input = row.get("process_route", "")
         process_route = None
         if route_input:
-            process_route = []
-            for value in route_input.split(">"):
-                normalized_stage = value.strip().casefold().replace("_", " ")
-                matched_stage = next(
-                    (item for item in STAGES if item.casefold() == normalized_stage), None
-                )
-                process_route.append(matched_stage or value.strip())
-            invalid_route = (
-                any(item not in STAGES for item in process_route)
-                or len(set(process_route)) != len(process_route)
-                or process_route != sorted(
-                    process_route,
-                    key=lambda item: STAGES.index(item) if item in STAGES else len(STAGES),
-                )
-            )
-            if invalid_route:
-                errors.append("process_route must list unique known stages in order, separated by '>'")
-            elif stage and stage not in process_route:
-                errors.append(f"current_stage '{stage}' must be present in process_route")
+            process_route = [stage_name(value) or "" for value in route_input.split(">")]
+            try:
+                validate_route(tuple(process_route))
+            except ValueError as exc:
+                errors.append(str(exc))
+            else:
+                if stage and stage not in process_route:
+                    errors.append(f"current_stage '{stage}' must be present in process_route")
         segment = canonical(row.get("segment"), SEGMENTS)
         if not segment:
             errors.append(f"unknown or missing segment '{row.get('segment', '')}'; choose one of: {', '.join(SEGMENTS)}")
@@ -770,6 +762,21 @@ async def _reconcile_erp_csv(
                 cycle_times[cycle_stage] = cycle_value
             except (TypeError, ValueError):
                 errors.append(f"{column} must be a positive finite number of minutes")
+        if row.get("site_cycle_times_mins"):
+            try:
+                site_times = json.loads(row["site_cycle_times_mins"], object_pairs_hook=list)
+                if not row["site_cycle_times_mins"].startswith("{"):
+                    raise ValueError("Expected a JSON object")
+                for key, minutes in site_times:
+                    site_stage = stage_name(key)
+                    if (
+                        not site_stage or not is_site_stage(site_stage) or site_stage in cycle_times
+                        or type(minutes) not in (int, float) or not math.isfinite(minutes) or minutes <= 0
+                    ):
+                        raise ValueError("Expected a unique site stage and positive minutes")
+                    cycle_times[site_stage] = minutes
+            except (ValueError, OverflowError):
+                errors.append("site_cycle_times_mins must map unique Site: CODE stages to positive finite minutes per part")
         if existing_part:
             if segment and existing_part.segment != segment:
                 errors.append(f"SKU {sku_code} is registered in segment {existing_part.segment}, not {segment}")
@@ -808,6 +815,11 @@ async def _reconcile_erp_csv(
         if existing_order and existing_part and existing_order.part_id != existing_part.id:
             errors.append("existing work order belongs to a different SKU")
         selected_route = registered_route if existing_part else full_route
+        for site_stage in {name for name in cycle_times if is_site_stage(name)} - set(selected_route):
+            errors.append(f"{site_stage} in site_cycle_times_mins is outside the SKU route")
+        if existing_part is None:
+            for site_stage in (name for name in selected_route if is_site_stage(name) and name not in cycle_times):
+                errors.append(f"site_cycle_times_mins is required for {site_stage} on new SKU {sku_code}")
         if stage and stage not in selected_route:
             errors.append("current_stage must be present in the registered route")
         transfers = None
@@ -826,6 +838,9 @@ async def _reconcile_erp_csv(
                 locations = stage_plants(plant, remaining_route, transfers)
             except ValueError as exc:
                 errors.append(str(exc))
+        for operation, operation_plant in locations.items():
+            if is_site_stage(operation) and (operation, operation_plant, alloy) not in site_stage_qualifications:
+                errors.append(f"{operation} must have a resource qualified for the alloy at {operation_plant}")
         if existing_part is None and "Sintering" in full_route:
             sintering_plant = locations.get("Sintering")
             qualified_recipes = furnace_recipes.get((sintering_plant, alloy), ()) if sintering_plant else {
@@ -1044,7 +1059,7 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
     avg_age = round(sum(order.wip_age_hours for order in open_orders) / max(1, total), 2)
     configured_stages = {resource.stage for resource in resources} | {order.current_stage for order in open_orders}
     queues = []
-    for stage in STAGES:
+    for stage in (*STAGES, *sorted(stage for stage in configured_stages if is_site_stage(stage))):
         if stage == INSPECTION_STAGE and stage not in configured_stages:
             continue
         stage_orders = [order for order in open_orders if order.current_stage == stage]

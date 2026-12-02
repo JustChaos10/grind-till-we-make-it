@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, eligible_resources, route_for, stage_plants
+from domain import UNSCHEDULABLE_ORDER_STATUSES, eligible_resources, route_for, stage_name, stage_plants
 from plant_transfers import normalize_transfers
 
 
@@ -22,7 +22,7 @@ def validate_factory_data(resources, parts, work_orders) -> None:
         raise FactoryDataError("Part IDs must be unique")
 
     for resource in resources:
-        if resource.stage not in STAGES:
+        if stage_name(resource.stage) != resource.stage:
             raise FactoryDataError(f"Resource {resource.id} has unsupported stage {resource.stage!r}")
         if resource.status not in {"ACTIVE", "DOWN", "INACTIVE"}:
             raise FactoryDataError(f"Resource {resource.id} has unsupported status {resource.status!r}")

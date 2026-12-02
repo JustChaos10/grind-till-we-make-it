@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Factory planners can add site-defined discrete steps to SKU routes. Imports validate per-part cycle times and plant and alloy qualifications. Scheduling applies route order, availability and current work locks to these steps. The flow board and Gantt show the configured stages. Verified with 124 backend tests, 84 frontend tests, Ruff, frontend lint, the production build and an isolated real-API Edge run that imported a new work center and checked its queue and keyboard help.
+
 - Sites can require an approved release code and source timestamp before an ERP CSV or feed import moves an order out of quality hold. Data Details shows the latest release receipt. Migration `0020_quality_release` adds the hold timestamp and release history. The site must configure its approved codes and map its ERP evidence fields before turning on enforcement. Verified with 123 backend tests, 84 frontend tests, a fresh SQLite migration and downgrade/upgrade, and the real-API Edge flow on isolated synthetic data.
 
 - Planners can pin saved operations on large workloads and freeze up to 1,000 operations. Bounded dispatch validates the source, reserves placements and their dependencies, and scores alternative plans. Explicit selections can still include up to 20 operations, including furnace cycle members.

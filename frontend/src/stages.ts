@@ -1,5 +1,9 @@
 export const inspectionStage = 'Quality Inspection'
 
+export function isSiteStage(stage: string) {
+  return stage.startsWith('Site: ')
+}
+
 // Keep the display order aligned with the backend route.
 export const stages = [
   {
@@ -39,3 +43,8 @@ export const stages = [
     optional: true,
   },
 ]
+
+export function stageStyle(stage: string) {
+  const index = stages.findIndex((item) => item.name === stage)
+  return index === -1 ? 'stage-site' : `stage-${index + 1}`
+}

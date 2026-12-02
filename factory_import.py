@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from models import Base, Part, Resource, WorkOrder
-from domain import ALLOYS, STAGES, factory_code
+from domain import ALLOYS, factory_code, stage_name
 from seed import RECIPES
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 
@@ -262,14 +262,14 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
             errors.append("duplicate resource_id in import")
         if rid:
             seen.add(rid)
-        name, plant, stage = row.get("name"), row.get("plant"), row.get("stage")
+        name, plant, stage = row.get("name"), row.get("plant"), stage_name(row.get("stage"))
         for value, field, maximum in ((name, "name", 120), (plant, "plant", 32)):
             if not isinstance(value, str) or not value.strip() or len(value) > maximum:
                 errors.append(f"{field} must be a non-empty string of at most {maximum} characters")
         if isinstance(name, str) and name.casefold() in names and names[name.casefold()] != rid:
             errors.append("resource name is already in use")
-        if stage not in STAGES:
-            errors.append("stage must be a supported stage")
+        if stage is None:
+            errors.append("stage must be a supported stage or Site: CODE")
         capacity, setup = row.get("capacity_units"), row.get("setup_changeover_mins", 0)
         if type(capacity) is not int or capacity < 1:
             errors.append("capacity_units must be a positive integer")

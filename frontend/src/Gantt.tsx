@@ -5,7 +5,7 @@ import { fmt } from './api'
 import { LocalOperationTime } from './PlanningClock'
 import { layoutScheduleRow } from './scheduleRange'
 import type { InputProvenance, ScheduledOperation } from './types'
-import { inspectionStage, stages } from './stages'
+import { inspectionStage, isSiteStage, stages, stageStyle } from './stages'
 import './Gantt.css'
 
 type Operation = Omit<ScheduledOperation, 'is_late'> & { is_late: boolean | null }
@@ -182,6 +182,7 @@ export function Gantt({
   )
   const chartPageSize = 100
   const hasInspection = operations.some((operation) => operation.stage === inspectionStage)
+  const hasSiteStages = operations.some((operation) => isSiteStage(operation.stage))
   const currentChartPage =
     chartState.sequence !== requestSequence
       ? 0
@@ -596,7 +597,7 @@ export function Gantt({
                         return (
                           <button
                             type="button"
-                            className={`gantt-bar stage-${stages.findIndex((stage) => stage.name === item.stage) + 1}${item.is_late ? ' is-late' : ''}`}
+                            className={`gantt-bar ${stageStyle(item.stage)}${item.is_late ? ' is-late' : ''}`}
                             key={`${item.work_order_id}-${item.stage}-${index}`}
                             style={{
                               left: `${left}%`,
@@ -644,12 +645,18 @@ export function Gantt({
               <div className="gantt-legend">
                 {stages
                   .filter((stage) => hasInspection || stage.name !== inspectionStage)
-                  .map((stage, index) => (
+                  .map((stage) => (
                     <span key={stage.name}>
-                      <i className={`legend-stage stage-${index + 1}`} />
+                      <i className={`legend-stage ${stageStyle(stage.name)}`} />
                       {stage.name}
                     </span>
                   ))}
+                {hasSiteStages && (
+                  <span>
+                    <i className="legend-stage stage-site" />
+                    Site operations
+                  </span>
+                )}
                 <span>
                   <i className="legend-late" />
                   Late at scheduled completion

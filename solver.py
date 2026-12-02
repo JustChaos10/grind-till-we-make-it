@@ -11,7 +11,7 @@ from typing import Literal
 from ortools.sat.python import cp_model
 
 from domain import (
-    DISCRETE_STAGES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, is_discrete_stage,
     hours_to_ticks, route_for, stage_plants, ticks_to_hours, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
@@ -142,7 +142,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                 if candidate_node[0] == "order":
                     part = parts_by_id[order_map[candidate_node[1]].part_id]
                     if (
-                        candidate_node[2] in DISCRETE_STAGES
+                        is_discrete_stage(candidate_node[2])
                         and resource_id in last_part
                         and last_part[resource_id] != part.id
                     ):
@@ -168,7 +168,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
         end = start + duration
         times[node] = (start, end, resource_id)
         free_at[resource_id] = end
-        if node[0] == "order" and node[2] in DISCRETE_STAGES:
+        if node[0] == "order" and is_discrete_stage(node[2]):
             part = parts_by_id[order_map[node[1]].part_id]
             last_part[resource_id] = part.id
         if node[0] == "order" and node[2] == "Molding":
@@ -195,7 +195,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
         end = hours_to_ticks(op.end_hour)
         free_at[op.resource_id] = max(free_at[op.resource_id], end)
         part = parts_by_id[orders_by_id[op.work_order_id].part_id]
-        if op.stage in DISCRETE_STAGES:
+        if is_discrete_stage(op.stage):
             last_part[op.resource_id] = part.id
         if op.stage == "Molding" and part.tool_id:
             tool_free_at[part.tool_id] = end
@@ -231,7 +231,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
             for resource in candidates:
                 setup = 0
                 if (
-                    stage in DISCRETE_STAGES
+                    is_discrete_stage(stage)
                     and resource.id in last_part
                     and last_part[resource.id] != part.id
                 ):
@@ -246,7 +246,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
             start, resource_id = min(choices)
             end = start + duration
             free_at[resource_id] = end
-            if stage in DISCRETE_STAGES:
+            if is_discrete_stage(stage):
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
                 tool_free_at[part.tool_id] = end
@@ -690,7 +690,7 @@ def solve(
         resource = resource_map[resource_id]
         if intervals:
             model.AddNoOverlap(intervals)
-        if resource.stage not in DISCRETE_STAGES:
+        if not is_discrete_stage(resource.stage):
             continue
         stage = resource.stage
         sequence_orders = [

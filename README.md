@@ -92,6 +92,8 @@ Use the optional `queue_entered_at` column for the observed time the order enter
 
 To schedule inspection, import a resource at the `Quality Inspection` stage with the relevant alloy qualifications. Add `Quality Inspection` at the end of the SKU's `process_route`, and supply its per-part `quality_inspection_cycle_mins`. The stage appears on the flow board when the factory uses it. Existing routes keep their original steps.
 
+Use `Site: CODE` to add a discrete work center such as `Site: LASER-MARK`. Import at least one qualified resource at the plant that will perform the operation. Place the stage where it belongs in the SKU's `process_route` and provide a JSON object in the `site_cycle_times_mins` CSV column for a new SKU, for example `{"Site: LASER-MARK": 2}`. The value is minutes per part. Apply regular CSV quoting when the JSON contains quotes. A route can use each stage once and must keep the built-in stages in their standard order. The flow board displays queues without route arrows when site stages are in use.
+
 After importing work orders, administrators can send completed queue visits to `POST /api/import/stage-queue-visits` using the administrator bearer token. Planners can read them in Work order details. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
 
 ```json
@@ -162,7 +164,7 @@ The factory write lock serializes individual batches.
 ## Scheduling model notes
 
 - Solver time uses 15-minute ticks; Gantt values are decimal hours from simulation hour zero.
-- Molding, CNC, finishing, and quality inspection cycle times are per-part. Debinding and sintering times are per-lot.
+- Molding, CNC, finishing, quality inspection, and site-defined operation cycle times are per-part. Debinding and sintering times are per-lot.
 - Furnace loads are packed by compatible recipe and capacity. The model enforces part-specific stage precedence, resource non-overlap, and sequence-dependent setup times on discrete machines. Explicit routes can omit unsupported/unneeded stages from the current supported stage set.
 - Debinding vessel capacity and sintering furnace capacity are treated as lot limits. For a new queued ERP order, use `split_oversize=true` to create separate lot records during import. The import uses the smallest of the maximum active qualified resource capacities across the remaining batch stages. The preview reports the number of lots, with a limit of 100 per source order. Work-order search finds each lot by its source order number. Send the generated lot numbers for status and due-date changes. Repeating the original split row confirms the source quantity and leaves the lots as recorded. Existing oversized orders need individual lot records from the ERP.
 - `Part.tool_id` represents a shared physical mold. `Resource.blackout_windows` contains offline intervals in hours from the planning origin. Administrators can [preview a recurring shift calendar](#shift-calendar-preview). Locked WIP uses `WorkOrder.locked_resource_id` and `locked_until_hour`. `COMPLETED` and `QUALITY_HOLD` orders are excluded from scheduling.

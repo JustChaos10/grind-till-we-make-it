@@ -13,7 +13,7 @@ import math
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain import DISCRETE_STAGES, STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for, stage_plants, ticks_to_hours, transfer_ticks
+from domain import UNSCHEDULABLE_ORDER_STATUSES, is_discrete_stage, route_for, stage_name, stage_plants, ticks_to_hours, transfer_ticks
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
 
 
@@ -74,7 +74,7 @@ def validate_schedule_rows(
             raise ScheduleValidationError(f"Operation {_operation_id(op)} references unknown work order {op.work_order_id}")
         if op.resource_id not in resource_by_id:
             raise ScheduleValidationError(f"Operation {_operation_id(op)} references unknown resource {op.resource_id}")
-        if op.stage not in STAGES:
+        if stage_name(op.stage) != op.stage:
             raise ScheduleValidationError(f"Operation {_operation_id(op)} has unknown stage {op.stage}")
         if op.start_hour < current_time - 1e-9:
             raise ScheduleValidationError(
@@ -121,7 +121,7 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(f"Part {part.id} has invalid {op.stage} cycle time") from exc
             if not math.isfinite(cycle_mins) or cycle_mins <= 0:
                 raise ScheduleValidationError(f"Part {part.id} has invalid {op.stage} cycle time")
-            if op.stage in DISCRETE_STAGES:
+            if is_discrete_stage(op.stage):
                 cycle_mins *= order.quantity
             expected_hours = max(1, math.ceil(float(cycle_mins) / 15.0 - 1e-9)) / 4.0
             if abs((op.end_hour - op.start_hour) - expected_hours) > 1e-6:
@@ -152,7 +152,7 @@ def validate_schedule_rows(
             continue
         part = part_by_id[order.part_id]
         expected_route = list(routes[order.id] if order.id in routes else _route_for(order, part))
-        ordered = sorted(scheduled, key=lambda op: STAGES.index(op.stage))
+        ordered = sorted(scheduled, key=lambda op: expected_route.index(op.stage))
         actual_route = [op.stage for op in ordered]
         if actual_route != expected_route:
             raise ScheduleValidationError(
@@ -187,7 +187,7 @@ def validate_schedule_rows(
     for resource_id, assigned in ops_by_resource.items():
         resource = resource_by_id[resource_id]
         assigned.sort(key=lambda op: (op.start_hour, op.end_hour, _operation_id(op)))
-        if resource.stage in DISCRETE_STAGES:
+        if is_discrete_stage(resource.stage):
             for previous, following in zip(assigned, assigned[1:]):
                 if previous.end_hour > following.start_hour + 1e-9:
                     raise ScheduleValidationError(

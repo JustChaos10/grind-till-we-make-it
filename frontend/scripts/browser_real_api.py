@@ -345,6 +345,37 @@ def check_quality_release(page, api_url, allowed):
     print('PASS: ERP rejects a missing quality release and work order details show accepted evidence')
 
 
+def check_site_stage(page, api_url):
+    station = {
+        'resource_id': 'site-laser-1', 'name': 'Laser marking station', 'plant': 'Hoskote',
+        'stage': 'Site: LASER-MARK', 'capacity_units': 100, 'setup_changeover_mins': 0,
+        'alloy_compatibility': ['MIM-17-4PH'], 'recipe_compatibility': [],
+    }
+    request = urllib.request.Request(
+        f'{api_url}/api/import/resources', data=json.dumps({'rows': [station]}).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['created'] == 1
+    columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
+               'process_route,site_cycle_times_mins')
+    row = ('000-SITE-STEP,SITE-DEMO-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Site: LASER-MARK,'
+           'Site: LASER-MARK,"{""Site: LASER-MARK"":2}"')
+    request = urllib.request.Request(
+        f'{api_url}/api/import/erp-csv', data=f'{columns}\n{row}\n'.encode(),
+        headers={'Content-Type': 'text/csv', 'X-Source-Timestamp': '2026-01-07T00:00:00Z'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['created'] == 1
+    page.reload()
+    page.get_by_role('button', name='Flow board', exact=True).click()
+    page.get_by_role('button', name='Help for Site: LASER-MARK').focus()
+    expect(page.get_by_text('This work center is assigned by the part route.')).to_be_visible()
+    expect(page.locator('.stage-column', has_text='LASER-MARK').locator('.stage-count')).to_have_text('1')
+    expect(page.locator('.stage-connector')).to_have_count(0)
+    print('PASS: a site-defined work center appears with its live queue and keyboard help')
+
+
 def check_resource_utilization(page, api_url, allowed):
     with urllib.request.urlopen(f'{api_url}/api/catalog', timeout=30) as response:
         resource, other, *_ = json.load(response)['resources']
@@ -1316,6 +1347,7 @@ def main():
                     check_observed_queue_entry(page, api_url, allowed)
                     check_quality_release(page, api_url, allowed)
                     check_resource_utilization(page, api_url, allowed)
+                    check_site_stage(page, api_url)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                     check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)

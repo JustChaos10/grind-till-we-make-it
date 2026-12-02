@@ -278,6 +278,8 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 
 `POST /api/import/erp-csv` requires administrator access and a CSV request body. It returns `imported`, `rejected`, `rejected_rows`; validation can reject individual records. **Never implement a public browser upload that exposes an administrator bearer token.** Treat UI import as blocked pending approved secure server-side integration.
 
+Site-defined stages use the canonical form `Site: CODE` in resources, the ERP order's current stage and part route, schedule rows, and observed queue history. A new SKU supplies a JSON map of minutes per part in `site_cycle_times_mins`. Each remaining site step requires a qualified resource at its assigned plant. The flow board lists the stages as separate queues because the route can vary by SKU.
+
 ### Factory-published plan comparison
 
 - `POST /api/import/published-schedules` requires the administrator token. Send `schedule_id` from a saved optimized run, `source_system`, `source_revision`, `planning_origin` and `operations`. Each operation has `wo_number`, `stage`, `starts_at` and `ends_at`. Send timestamps with a UTC offset. A source revision can be imported once per input fingerprint.
@@ -360,8 +362,8 @@ response reports the number of scored candidates and reserved operations in
 
 ## H. Modeled production assumptions to teach users
 
-- Five current stages are fixed in backend code. Certain parts can skip CNC machining.
-- `Molding`, `CNC Machining`, `Finishing` duration model multiplies per-part cycle time by work-order quantity.
+- Part routes can omit unused built-in stages and place site-defined work centers between built-in steps.
+- `Molding`, `CNC Machining`, `Finishing`, `Quality Inspection` and site-defined work centers multiply per-part cycle time by work-order quantity.
 - `Debinding`, `Sintering` modeled durations are per-lot/batch.
 - Furnace compatibility uses alloy and recipe permissions. Same alloy doesn't universally mean same approved production recipe.
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.

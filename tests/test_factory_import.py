@@ -470,6 +470,75 @@ def test_optional_inspection_is_imported_and_scheduled_after_finishing(client):
         assert inspection["end_hour"] - inspection["start_hour"] == 0.5
 
 
+def test_site_stages_follow_part_route_in_both_schedules(client):
+    def station(resource_id, stage, alloy="MIM-17-4PH"):
+        return {
+            "resource_id": resource_id, "name": resource_id, "plant": "Route plant",
+            "stage": stage, "capacity_units": 100, "setup_changeover_mins": 0,
+            "alloy_compatibility": [alloy], "recipe_compatibility": [],
+        }
+
+    resources = client.post("/api/import/resources", json={"rows": [
+        station("mark-1", "site: z-mark"),
+        station("finish-1", "Finishing"),
+        station("pack-1", "Site: A-PACK"),
+        station("unqualified-1", "Site: WRONG", "CoCrMo"),
+    ]})
+    assert resources.json()["created"] == 4, resources.text
+
+    def csv_body(route, times):
+        body = io.StringIO()
+        writer = csv.writer(body)
+        writer.writerow([
+            "wo_number", "sku_code", "plant", "segment", "alloy_family", "quantity",
+            "due_date_hours", "current_stage", "process_route", "finishing_cycle_mins",
+            "site_cycle_times_mins",
+        ])
+        writer.writerow(["SITE-1", "SITE-SKU", "Route plant", "Aerospace", "MIM-17-4PH", 10,
+                         100, "site: z-mark", route, 2, times])
+        return body.getvalue()
+
+    route = "Site: Z-MARK>Finishing>site: a-pack"
+    preview_url = "/api/import/erp-csv/preview"
+    for invalid in ('{"Site: Z-MARK":4}', '{"Site: Z-MARK":4,"site: z-mark":5,"Site: A-PACK":1}',
+                    '{"Site: Z-MARK":true,"Site: A-PACK":1}',
+                    '{"Site: Z-MARK":4,"Site: A-PACK":1,"Site: EXTRA":3}'):
+        preview = client.post(preview_url, content=csv_body(route, invalid))
+        assert preview.json()["rejected"] == 1, preview.text
+    unqualified = client.post(preview_url, content=csv_body(
+        "Site: Z-MARK>Finishing>Site: WRONG", '{"Site: Z-MARK":4,"Site: WRONG":1}',
+    ))
+    assert unqualified.json()["rejected"] == 1, unqualified.text
+
+    imported = client.post("/api/import/erp-csv", content=csv_body(
+        route, '{"site: z-mark":4,"Site: A-PACK":1}',
+    ))
+    assert imported.json()["created"] == 1, imported.text
+    queues = {queue["stage"]: queue["queue_depth"] for queue in client.get("/api/flow-board").json()["queues"]}
+    assert queues["Site: Z-MARK"] == 1
+    assert queues["Site: A-PACK"] == 0
+    visit = {
+        "visit_id": "site-visit-1", "wo_number": "SITE-1", "stage": "site: z-mark",
+        "entered_at": "2026-01-04T09:00:00Z", "exited_at": "2026-01-04T09:15:00Z",
+    }
+    history_url = "/api/import/stage-queue-visits"
+    assert client.post(history_url, json={"source": "MES", "rows": [
+        {**visit, "stage": "Site: WRONG"},
+    ]}).status_code == 422
+    history = client.post(history_url, json={"source": "MES", "rows": [visit]})
+    assert history.json()["created"] == 1, history.text
+
+    optimized = client.post("/api/schedule/optimize", json={"time_limit_seconds": 1})
+    assert optimized.status_code == 200, optimized.text
+    for operations in optimized.json()["gantt"].values():
+        by_start = sorted((op for op in operations if op["wo_number"] == "SITE-1"),
+                          key=lambda op: op["start_hour"])
+        assert [op["stage"] for op in by_start] == ["Site: Z-MARK", "Finishing", "Site: A-PACK"]
+        assert [op["resource_id"] for op in by_start] == ["mark-1", "finish-1", "pack-1"]
+        assert [op["end_hour"] - op["start_hour"] for op in by_start] == [0.75, 0.5, 0.25]
+        assert all(left["end_hour"] <= right["start_hour"] for left, right in zip(by_start, by_start[1:]))
+
+
 def test_erp_previews_persists_and_advances_cross_plant_routes(client):
     assert client.post("/api/seed").status_code == 200
     transfer_plan = {

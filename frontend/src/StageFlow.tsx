@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { ArrowRight, Info } from 'lucide-react'
 import { fmt } from './api'
 import type { Queue } from './types'
-import { inspectionStage, stages } from './stages'
+import { inspectionStage, isSiteStage, stages } from './stages'
 import './StageFlow.css'
 
 export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule: () => void }) {
@@ -14,9 +14,19 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
     (focused !== dismissed ? focused : null) ?? (hovered !== dismissed ? hovered : null)
   const max = Math.max(1, ...queues.map((queue) => queue.queue_depth))
   const hasInspection = queues.some((queue) => queue.stage === inspectionStage)
-  const visibleStages = hasInspection
-    ? stages
-    : stages.filter((stage) => stage.name !== inspectionStage)
+  const siteStages = queues
+    .filter((queue) => isSiteStage(queue.stage))
+    .map(({ stage }) => ({
+      name: stage,
+      short: stage.slice('Site: '.length),
+      help: 'This work center is assigned by the part route.',
+      optional: false,
+    }))
+  const hasSiteStages = siteStages.length > 0
+  const visibleStages = [
+    ...stages.filter((stage) => hasInspection || stage.name !== inspectionStage),
+    ...siteStages,
+  ]
   const detail = visibleStages.find((stage) => stage.name === active)
   return (
     <section className="panel flow-panel">
@@ -29,19 +39,23 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
           <span className="pulse" /> API SNAPSHOT
         </span>
       </div>
-      <div className={`flow-track${hasInspection ? ' has-inspection' : ''}`}>
+      <div
+        className={`flow-track${hasInspection ? ' has-inspection' : ''}${hasSiteStages ? ' has-site-stages' : ''}`}
+      >
         {visibleStages.map((stage, index) => {
           const queue = queues.find((item) => item.stage === stage.name)
           return (
             <div className="stage-column" key={stage.name}>
-              <div className="stage-top">
-                <span className="stage-index">{String(index + 1).padStart(2, '0')}</span>
-                {index < visibleStages.length - 1 && (
-                  <span className="stage-connector" aria-hidden="true">
-                    <ArrowRight size={13} />
-                  </span>
-                )}
-              </div>
+              {!hasSiteStages && (
+                <div className="stage-top">
+                  <span className="stage-index">{String(index + 1).padStart(2, '0')}</span>
+                  {index < visibleStages.length - 1 && (
+                    <span className="stage-connector" aria-hidden="true">
+                      <ArrowRight size={13} />
+                    </span>
+                  )}
+                </div>
+              )}
               <div className="stage-count">{queue ? queue.queue_depth.toLocaleString() : '—'}</div>
               <div className="stage-name">
                 {stage.short}
@@ -95,7 +109,9 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
           )
         })}
       </div>
-      <p className="stage-route-note">Some parts skip CNC machining.</p>
+      <p className="stage-route-note">
+        {hasSiteStages ? 'Operation order varies by part route.' : 'Some parts skip CNC machining.'}
+      </p>
       <div id="stage-help-detail" className="stage-help-detail" aria-live="polite" hidden={!detail}>
         {detail && (
           <>

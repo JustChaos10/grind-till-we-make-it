@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 
 from domain import (
-    DISCRETE_STAGES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, is_discrete_stage,
     hours_to_ticks, route_for, stage_plants, ticks_to_hours, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
@@ -62,7 +62,7 @@ def schedule(orders: list[OrderSpec], resources, parts_by_id: dict, *, down_reso
             for resource in candidates:
                 setup = 0
                 if (
-                    stage in DISCRETE_STAGES
+                    is_discrete_stage(stage)
                     and resource.id in last_part
                     and last_part[resource.id] != part.id
                 ):
@@ -77,7 +77,7 @@ def schedule(orders: list[OrderSpec], resources, parts_by_id: dict, *, down_reso
             start, resource_id, setup = min(choices)
             end = start + duration
             free_at[resource_id] = end
-            if stage in DISCRETE_STAGES:
+            if is_discrete_stage(stage):
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
                 tool_free_at[part.tool_id] = end
