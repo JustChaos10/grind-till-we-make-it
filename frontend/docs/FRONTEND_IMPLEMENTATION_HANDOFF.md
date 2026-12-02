@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The saved schedule sets the freeze cutoff increment. Five-minute schedules accept elapsed minutes and legacy schedules accept elapsed hours in 15-minute steps. An operation that starts at the cutoff stays outside the freeze window. Verified with three targeted API tests, 84 frontend tests, Ruff, frontend lint, a production build, and the populated synthetic Edge flow at five-minute resolution.
+
 - Plants can import a continuous Sintering lane with one approved recipe, a minimum feed interval, and a maximum in-furnace quantity. The dispatcher can overlap compatible lots and waits for the lane to empty before changing residence time. It respects outages, validates returned schedules, and retains the furnace configuration in replay snapshots. Data Details identifies continuous feeds. Verified with 136 backend tests, including API save, pin, outage, and replay checks, plus 84 frontend tests, Ruff, frontend lint, a production build, a SQLite migration round trip, and the 100-order public Edge regression. The public run used discrete resources. The plant must confirm its recipe, capacity, feed interval, and residence times before use.
 
 - Plants can opt in to five-minute scheduling with `INDOFLOW_PLANNING_STEP_MINUTES=5`. The app records the grid for saved runs and scenarios, uses it for replay, and checks pins against the current grid. The default remains 15 minutes. Verified with 133 backend and 84 frontend tests, Ruff, frontend lint, a production build, and the populated Edge comparison, outage, and reset at five-minute resolution. The public run scheduled all 100 orders and passed axe and the measured contrast follow-up.

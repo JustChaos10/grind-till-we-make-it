@@ -145,7 +145,7 @@ class FlowBoardResponse(StrictModel):
 
 class FreezeWindow(StrictModel):
     source_schedule_id: str = Field(min_length=1, max_length=80)
-    before_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
+    before_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS)
 
 
 class OptimizeRequest(StrictModel):
@@ -1304,10 +1304,15 @@ async def _load_operation_pins(
         raise HTTPException(status_code=409, detail="Pinned operations belong to a different factory snapshot")
     if (version.provenance or {}).get("planning_step_minutes", DEFAULT_PLANNING_GRID.step_minutes) != grid.step_minutes:
         raise HTTPException(status_code=409, detail="Pinned operations use a different planning resolution")
+    cutoff = None
     if freeze is not None:
+        ticks = round(freeze.before_hour * grid.ticks_per_hour)
+        if ticks < 1 or not grid.includes_hour(freeze.before_hour):
+            raise HTTPException(status_code=422, detail=f"Use {grid.step_minutes}-minute steps for the freeze cutoff")
+        cutoff = grid.ticks_to_hours(ticks)
         rows = (await session.scalars(
             select(ScheduledOperation)
-            .where(ScheduledOperation.schedule_version_id == version_id, ScheduledOperation.start_hour < freeze.before_hour)
+            .where(ScheduledOperation.schedule_version_id == version_id, ScheduledOperation.start_hour < cutoff)
             .order_by(ScheduledOperation.start_hour, ScheduledOperation.id)
             .limit(MAX_FREEZE_OPERATIONS + 1)
         )).all()
@@ -1345,8 +1350,8 @@ async def _load_operation_pins(
             rows = [*rows, *additional]
             operation_ids = [*operation_ids, *(row.id for row in additional)]
     provenance = {"source_schedule_id": version_id, "source_operation_ids": operation_ids}
-    if freeze is not None:
-        provenance["freeze_before_hour"] = freeze.before_hour
+    if cutoff is not None:
+        provenance["freeze_before_hour"] = cutoff
     return provenance, tuple(_saved_operation(row) for row in rows)
 
 

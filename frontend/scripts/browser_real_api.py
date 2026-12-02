@@ -817,7 +817,8 @@ def check_operation_pins(page, database, web_url, allowed):
     allowed.add(('GET', f'/api/schedules/{selected}'))
     with page.expect_response(lambda result: result.url.endswith(f'/api/schedules/{selected}')) as loaded:
         page.goto(f'{web_url}?schedule={selected}#board')
-    saved_operations = loaded.value.json()['operations']
+    saved_schedule = loaded.value.json()
+    saved_operations = saved_schedule['operations']
     operations = page.get_by_role('region', name='Saved schedule operations')
     pin = operations.get_by_role('button', name=re.compile('^Pin Finishing')).first
     cycle_pins = operations.get_by_role('button', name=re.compile('^Pin batch '))
@@ -869,10 +870,15 @@ def check_operation_pins(page, database, web_url, allowed):
 
     page.get_by_role('button', name='Clear pins').click()
     page.goto(f'{web_url}?schedule={selected}#board')
-    cutoff = max(operation['start_hour'] for operation in saved_operations) + 0.25
+    step = saved_schedule['provenance']['planning_step_minutes']
+    cutoff_minutes = round(max(operation['start_hour'] for operation in saved_operations) * 60) + step
+    cutoff = round(cutoff_minutes / 60, 9)
     control = page.get_by_role('button', name='Set freeze window')
     expect(control).to_be_disabled()
-    page.get_by_role('spinbutton', name='Freeze before model hour').fill(str(cutoff))
+    if step == 5:
+        page.get_by_role('spinbutton', name='Freeze before model minute').fill(str(cutoff_minutes))
+    else:
+        page.get_by_role('spinbutton', name='Freeze before model hour').fill(str(cutoff))
     expect(page.get_by_text(f'{len(saved_operations)} operations start before the cutoff.')).to_be_visible()
     control.click()
     expect(pin).to_be_disabled()

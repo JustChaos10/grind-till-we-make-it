@@ -314,8 +314,8 @@ source run and the requested operation IDs, including expanded furnace cycles,
 under `operation_pins`.
 
 The same endpoint accepts `freeze_window` with `source_schedule_id` and
-`before_hour`. The cutoff uses the source schedule's model clock, in positive
-15-minute increments of up to 1,000 hours. The optimizer pins every operation
+`before_hour`. Send elapsed hours using the source schedule's five- or 15-minute
+increments. The cutoff must be positive and at most 1,000 hours. The optimizer pins every operation
 whose start hour is strictly below the cutoff. A batch whose start falls before
 the cutoff is preserved in full. The window must contain 1 to 1,000 operations.
 The same input fingerprint requirement applies. Send either `freeze_window` or a

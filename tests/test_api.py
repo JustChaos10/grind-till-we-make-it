@@ -344,6 +344,24 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
     pinned, = client.get(f'/api/schedules/{pin_id}').json()['operations']
     assert (pinned['start_hour'], pinned['end_hour']) == (operation['start_hour'], operation['end_hour'])
 
+    freeze = {'source_schedule_id': selected['schedule_version_id'], 'before_hour': 1 / 60}
+    rejected = client.post(optimize, json={'freeze_window': freeze})
+    assert rejected.status_code == 422 and '5-minute' in rejected.json()['detail']
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute('UPDATE scheduled_operations SET start_hour = ? WHERE id = ?', (0.083333333, operation['id']))
+    freeze['before_hour'] = 1 / 12
+    boundary = client.post(optimize, json={'freeze_window': freeze})
+    assert boundary.status_code == 422 and 'No operations start before' in boundary.json()['detail']
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute('UPDATE scheduled_operations SET start_hour = ? WHERE id = ?', (operation['start_hour'], operation['id']))
+    freeze['before_hour'] = (round(operation['start_hour'] * 12) + 1) / 12
+    response = client.post(optimize, json={'freeze_window': freeze, 'time_limit_seconds': 1})
+    assert response.status_code == 200, response.text
+    assert response.json()['comparison']['optimized']['provenance']['operation_pins'] == {
+        'source_schedule_id': selected['schedule_version_id'], 'source_operation_ids': [operation['id']],
+        'freeze_before_hour': round(freeze['before_hour'], 9),
+    }
+
     response = client.post('/api/schedule/simulate', json={
         'save_name': 'Fine-grid replay', 'rush_order_ids': [order_id], 'time_limit_seconds': 1,
     }, headers={'Idempotency-Key': 'fine-grid-replay'})
@@ -401,6 +419,8 @@ def test_optimize_preserves_a_pinned_operation_and_rejects_a_changed_snapshot(cl
         operation['stage'], operation['resource_id'], operation['start_hour'] + delay, operation['end_hour'] + delay,
     )
     assert client.post(endpoint, json=payload, headers=headers).json() == response.json()
+    rejected = client.post(endpoint, json={'freeze_window': {'source_schedule_id': source_id, 'before_hour': 1 / 12}})
+    assert rejected.status_code == 422 and '15-minute' in rejected.json()['detail']
     assert client.post(endpoint, json={'pin_operation_ids': [operation['id']] * 2}).status_code == 422
     with sqlite3.connect(database) as connection:
         connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1 WHERE id = ?',

@@ -149,8 +149,12 @@ export function DataDetails({
   const canPinSchedule = Boolean(
     detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
   )
-  const beforeHour = Number(freezeCutoff)
-  const validCutoff = beforeHour > 0 && beforeHour <= 1000 && Number.isInteger(beforeHour * 4)
+  const minuteCutoff = detail?.provenance?.planning_step_minutes === 5
+  const cutoffMinutes = Number(freezeCutoff) * (minuteCutoff ? 1 : 60)
+  const beforeHour = Math.round((cutoffMinutes / 60) * 1e9) / 1e9
+  const cutoffStep = minuteCutoff ? 5 : 15
+  const validCutoff =
+    cutoffMinutes > 0 && cutoffMinutes <= 60000 && Number.isInteger(cutoffMinutes / cutoffStep)
   const freezeOperations = validCutoff
     ? (detail?.operations.filter((operation) => operation.start_hour < beforeHour) ?? [])
     : []
@@ -182,6 +186,7 @@ export function DataDetails({
       .then((value) => {
         if (controller.signal.aborted) return
         setDetail(value)
+        setFreezeCutoff('')
         setReferenceId(value.provenance?.reference_schedule_version_id ?? '')
       })
       .catch((e: unknown) => {
@@ -413,6 +418,7 @@ export function DataDetails({
                     `/api/schedules/${encodeURIComponent(v.id)}`,
                     (value) => {
                       setDetail(value)
+                      setFreezeCutoff('')
                       if (value.provenance?.reference_schedule_version_id)
                         setReferenceId(value.provenance.reference_schedule_version_id)
                     },
@@ -560,12 +566,12 @@ export function DataDetails({
                 }}
               >
                 <label>
-                  Freeze before model hour{' '}
+                  {minuteCutoff ? 'Freeze before model minute' : 'Freeze before model hour'}{' '}
                   <input
                     type="number"
-                    min={0.25}
-                    max={1000}
-                    step={0.25}
+                    min={minuteCutoff ? 5 : 0.25}
+                    max={minuteCutoff ? 60000 : 1000}
+                    step={minuteCutoff ? 5 : 0.25}
                     value={freezeCutoff}
                     onChange={(event) => setFreezeCutoff(event.target.value)}
                     required
@@ -587,7 +593,7 @@ export function DataDetails({
                             ? ' Choose an earlier cutoff to exclude incomplete furnace batch records.'
                             : ''
                         }`
-                      : 'Enter a cutoff in 15-minute increments. Only operations starting before it are included.'}
+                      : `Enter a cutoff in ${cutoffStep}-minute increments. Only operations starting before it are included.`}
                 </p>
               </form>
             </>
