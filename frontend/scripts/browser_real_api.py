@@ -59,7 +59,8 @@ def capture_screen(page, screenshots, name):
         page.screenshot(path=str(screenshots / f'{name}.png'), full_page=True)
 
 
-def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None, order_overrides=None):
+def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None,
+                 rush_order_ids=None, order_overrides=None):
     with page.expect_response(
         lambda response: response.url.endswith('/api/schedule/simulate') and response.request.method == 'POST',
         timeout=120000,
@@ -71,13 +72,14 @@ def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outa
     scenario = response.json()
     expected = {
         'down_resource_ids': down_resource_ids,
-        'rush_order_ids': [],
+        'rush_order_ids': rush_order_ids or [],
         'demand_spike_pct': 0,
     }
     if resource_outages:
         expected['resource_outages'] = resource_outages
     if order_overrides:
         expected['order_overrides'] = order_overrides
+    assert {field: response.request.post_data_json[field] for field in expected} == expected
     assert scenario['scenario_inputs'] == expected, 'The API returned different inputs from those submitted.'
     assert scenario['gantt'], 'The API returned no scenario operations.'
     for run in ('reference', 'scenario'):
@@ -466,12 +468,70 @@ def check_order_override(page):
     ])
     assert any(entry['work_order_id'] == order_id and entry['due_date_scenario_hours'] == -0.25
                for entry in result['due_date_impact'])
-    expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4')).to_be_visible()
+    expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4').last).to_be_visible()
+
+
+def check_combined_scenario(page, axe_script):
+    initial_viewport = page.viewport_size
+    page.set_viewport_size({'width': 390, 'height': 844})
+    try:
+        reset = page.get_by_role('button', name='Reset inputs')
+        if reset.is_enabled():
+            reset.click()
+        machine = page.get_by_label('Machine unavailable', exact=True)
+        machine.select_option(index=1)
+        full_outage = machine.input_value()
+        add_outage = page.get_by_role('button', name='Add machine outage')
+        add_outage.click()
+        timed_machine = page.get_by_label('Machine unavailable 2', exact=True)
+        expect(timed_machine).to_be_focused()
+        timed_machine.select_option(full_outage)
+        expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
+        expect(timed_machine).to_have_attribute('aria-invalid', 'true')
+        timed_machine.select_option(index=2)
+        page.get_by_role('checkbox', name='Limit outage to a time window 2').check()
+        page.get_by_label('Outage start hour 2').fill('0')
+        page.get_by_label('Outage end hour 2').fill('4.5')
+        first_order = page.get_by_label('Priority rush order', exact=True)
+        first_order.select_option(index=1)
+        add_order = page.get_by_role('button', name='Add work order change')
+        add_order.click()
+        second_order = page.get_by_label('Priority rush order 2', exact=True)
+        expect(second_order).to_be_focused()
+        second_order.select_option(index=2)
+        page.get_by_role('checkbox', name='Set work order values manually 2').check()
+        page.get_by_label('Scenario due hour 2').fill('-0.25')
+        scenario = run_scenario(
+            page, [full_outage],
+            resource_outages=[{'resource_id': timed_machine.input_value(), 'start_hour': 0, 'end_hour': 4.5}],
+            rush_order_ids=[first_order.input_value()],
+            order_overrides=[{'work_order_id': second_order.input_value(), 'due_date_hours': -0.25}],
+        )
+        assert any(entry['work_order_id'] == second_order.input_value() and entry['due_date_scenario_hours'] == -0.25
+                   for entry in scenario['due_date_impact'])
+        assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
+        if axe_script:
+            check_operation_list(page, scenario['gantt'][0]['wo_number'])
+            check_accessibility(
+                page, axe_script, 'combined scenario changes', private=True, timeline_list_verified=True,
+            )
+        page.get_by_role('button', name='Remove work order 2').click()
+        expect(add_order).to_be_focused()
+        expect(page.get_by_role('status').filter(has_text='Inputs changed since this run')).to_be_visible()
+        reset.click()
+        expect(timed_machine).to_have_count(0)
+        expect(second_order).to_have_count(0)
+        run_scenario(page, [])
+        print('PASS: combined full and timed outages, rush and manual changes, and reset at phone width')
+    finally:
+        page.set_viewport_size(initial_viewport)
 
 
 def check_named_scenario(page, allowed):
     page.get_by_role('button', name='Scenario lab').click()
-    page.get_by_role('button', name='Reset inputs').click()
+    reset = page.get_by_role('button', name='Reset inputs')
+    if reset.is_enabled():
+        reset.click()
     name = 'Shift outage review'
     save = page.get_by_role('button', name='Run and save scenario')
     expect(save).to_be_disabled()
@@ -1014,6 +1074,7 @@ def main():
                 if args.synthetic:
                     check_timed_outage(page)
                     check_order_override(page)
+                    check_combined_scenario(page, args.axe_script)
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                     check_named_scenario(page, allowed)
@@ -1022,6 +1083,7 @@ def main():
                     check_observed_queue_entry(page, api_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
+                    check_combined_scenario(page, args.axe_script)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1

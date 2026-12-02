@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Scenario Lab supports multiple machine outages and work order changes in one run or saved scenario. Planners can mix full and timed outages, rush orders, and manual quantity, due date, or priority changes. The input limit is 50 rows per section. The lab flags duplicates and shows which row needs attention. Lint, the production build, 79 frontend tests and the synthetic and public textile Edge flows passed. The public phone scan verified equivalent timeline targets and had zero unresolved axe violations. Axe flagged contrast for manual review in the combined view.
+
 - The PostgreSQL recovery check upgraded a populated legacy database to `0011_order_queue_entry` and verified an exact restore of all eight application tables and the schema revision. It includes published plans, archived schedules, recurring calendar coverage and work-order queue timestamps. See the [recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md).
 
 - Planners can freeze all operations that start before a cutoff in a saved schedule on the current input snapshot. The optimizer preserves the machine, start and end for up to 20 operations and records the cutoff and source on the saved run. The freeze supports non-batch operations on the exact solver path. All 75 backend and 78 frontend tests passed, along with Ruff, frontend lint, the production build and the real-API Edge flow on an isolated synthetic database.

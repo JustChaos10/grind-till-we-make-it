@@ -65,6 +65,8 @@ The first axe-core 4.14.1 run found an accessible name issue on the stage Help b
 
 Axe marked short or partly obscured text for contrast review. A follow-up in Edge used `scripts/measure_contrast.py` to check the computed foreground and solid background colors for every flagged node in the optimizer timeline and outage scenario. All 375 optimizer nodes measured at least 5.63:1 and all 569 outage nodes measured at least 6.04:1. This check covered the public fixture in those two views. Narrator review with approved plant data remains open.
 
+The 390 px browser run submitted a full outage, a timed outage, a rush order and a manual due date change together. It verified duplicate rejection, the exact API request, outage and due date effects, keyboard focus, and reset. Axe reported zero unresolved violations after the browser verified equivalent timeline controls. Axe flagged 803 nodes for manual contrast review in this view.
+
 Use the [public-order rehearsal](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) to open the same workspace in a visible Edge window.
 
 ## Published MIM process evidence

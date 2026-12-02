@@ -709,6 +709,81 @@ describe('frontend data states', () => {
     )
   })
 
+  it('sends distinct scenario changes and links indexed errors to the submitted row', async () => {
+    const catalog = makeCatalog()
+    catalog.resources.push({ ...catalog.resources[0], id: 'res-2', name: 'Furnace 2' })
+    catalog.work_orders.push({ ...catalog.work_orders[0], id: 'wo-2', wo_number: 'WO-002' })
+    const requests: unknown[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(input)
+        if (path.endsWith('/api/schedule/simulate')) {
+          requests.push(JSON.parse(String(init?.body)))
+          return Response.json(
+            {
+              detail: [
+                { loc: ['body', 'rush_order_ids', 1], msg: 'WO-002 is no longer available' },
+              ],
+            },
+            { status: 422 },
+          )
+        }
+        return Response.json(
+          path.endsWith('/api/catalog') ? catalog : { ...emptyBoard, total_wip_orders: 2 },
+        )
+      }),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    const run = screen.getByRole('button', { name: 'Run scenario' })
+    const firstOrder = screen.getByRole('combobox', { name: 'Priority rush order' })
+    fireEvent.change(firstOrder, { target: { value: 'wo-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Add work order change' }))
+    const secondOrder = screen.getByRole('combobox', { name: 'Priority rush order 2' })
+    fireEvent.change(secondOrder, { target: { value: 'wo-1' } })
+    expect(run).toBeDisabled()
+    expect(secondOrder).toHaveAccessibleDescription(/Choose each work order once/)
+    fireEvent.change(secondOrder, { target: { value: 'wo-2' } })
+
+    fireEvent.change(screen.getByRole('combobox', { name: 'Machine unavailable' }), {
+      target: { value: 'res-1' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Add machine outage' }))
+    fireEvent.change(screen.getByRole('combobox', { name: 'Machine unavailable 2' }), {
+      target: { value: 'res-2' },
+    })
+    fireEvent.click(screen.getByRole('checkbox', { name: 'Limit outage to a time window 2' }))
+    const start = screen.getByRole('spinbutton', { name: 'Outage start hour 2' })
+    fireEvent.change(start, { target: { value: '0' } })
+    expect(start).toHaveAccessibleDescription(/Enter a valid start and end hour/)
+    expect(run).toBeDisabled()
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'Outage end hour 2' }), {
+      target: { value: '4.5' },
+    })
+    fireEvent.click(run)
+
+    await waitFor(() =>
+      expect(secondOrder).toHaveAccessibleDescription(/WO-002 is no longer available/),
+    )
+    expect(firstOrder).toHaveAttribute('aria-invalid', 'false')
+    expect(requests).toEqual([
+      {
+        down_resource_ids: ['res-1'],
+        resource_outages: [{ resource_id: 'res-2', start_hour: 0, end_hour: 4.5 }],
+        rush_order_ids: ['wo-1', 'wo-2'],
+        demand_spike_pct: 0,
+        time_limit_seconds: 3,
+      },
+    ])
+    fireEvent.click(screen.getByRole('button', { name: 'Reset inputs' }))
+    expect(secondOrder).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('combobox', { name: 'Machine unavailable 2' }),
+    ).not.toBeInTheDocument()
+  })
+
   it('associates scenario validation errors with controls and retains other errors', async () => {
     vi.stubGlobal(
       'fetch',

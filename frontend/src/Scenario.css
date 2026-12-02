@@ -53,3 +53,13 @@
     min-width: 0;
   }
 }
+.scenario-change-row + .scenario-change-row {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--control-border);
+}
+
+.scenario-add-change {
+  margin-top: 8px;
+  align-self: flex-start;
+}

@@ -17,8 +17,6 @@ import {
   RefreshCw,
   ShieldCheck,
   GitBranch,
-  Truck,
-  Wrench,
   X,
   Zap,
 } from 'lucide-react'
@@ -27,6 +25,18 @@ import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { PlanningClock } from './PlanningClock'
+import { OrderRow, OutageRow } from './ScenarioChanges'
+import {
+  firstOrder,
+  firstOutage,
+  orderChangeFields,
+  orderProblems,
+  outageProblems,
+  scenarioChangeLimit,
+  scenarioOverrides,
+  type OrderDraft,
+  type OutageDraft,
+} from './scenarioDrafts'
 import { scheduleEndHour } from './scheduleRange'
 import './Optimizer.css'
 import './Scenario.css'
@@ -35,10 +45,10 @@ import type {
   Board,
   CatalogResponse,
   ObjectiveProfile,
-  OrderOverride,
   OptimizeResponse,
   Queue,
   Resource,
+  ScenarioRequest,
   ScenarioResponse,
   ScheduledOperation,
   WorkOrder,
@@ -47,21 +57,7 @@ import type {
 export type Operation = ScheduledOperation
 type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
-const orderChangeFields = [
-  { key: 'quantity', label: 'Scenario quantity', min: 1, max: 2_147_483_647, step: 1 },
-  { key: 'due_date_hours', label: 'Scenario due hour', min: -1000, max: 1000, step: 0.25 },
-  { key: 'priority', label: 'Scenario priority', min: 1, max: 5, step: 1 },
-] as const
-type OrderChange = Record<(typeof orderChangeFields)[number]['key'], string>
-type ScenarioInputs = {
-  downId: string
-  outage: { start: string; end: string } | null
-  rushId: string
-  orderChange: OrderChange | null
-  demand: number
-  objectiveProfile: ObjectiveProfile
-}
-type ScenarioRun = { inputs?: ScenarioInputs; result: Simulation }
+type ScenarioRun = { inputs?: ScenarioRequest; result: Simulation }
 type FactoryMetadata = {
   dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
   seed_safe: boolean
@@ -109,13 +105,6 @@ const pageFromHash = (): Page => {
   return hash === '#optimizer' ? 'optimizer' : hash === '#scenario' ? 'scenario' : 'board'
 }
 
-const stageShort: Record<string, string> = {
-  Molding: 'Molding',
-  Debinding: 'Debinding',
-  Sintering: 'Sintering',
-  'CNC Machining': 'CNC',
-  Finishing: 'Finishing',
-}
 const planningAlertTitle = (message: string) => {
   if (/active bottleneck/i.test(message)) return 'Modeled busy-hours signal'
   if (/queue has/i.test(message)) return 'Stage queue'
@@ -167,10 +156,11 @@ function App() {
   const [refreshFailed, setRefreshFailed] = useState(false)
   const [optimizationFailed, setOptimizationFailed] = useState(false)
   const [scenarioFailed, setScenarioFailed] = useState(false)
-  const [downId, setDownId] = useState('')
-  const [outage, setOutage] = useState<ScenarioInputs['outage']>(null)
-  const [rushId, setRushId] = useState('')
-  const [orderChange, setOrderChange] = useState<OrderChange | null>(null)
+  const [outageRows, setOutageRows] = useState<OutageDraft[]>([firstOutage])
+  const [orderRows, setOrderRows] = useState<OrderDraft[]>([firstOrder])
+  const nextScenarioRow = useRef(1)
+  const addOutageButton = useRef<HTMLButtonElement>(null)
+  const addOrderButton = useRef<HTMLButtonElement>(null)
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
   const [operationPins, setOperationPins] = useState<OperationPin[]>([])
@@ -237,46 +227,41 @@ function App() {
         return order ? `${order.wo_number} (${id})` : id
       })
       .join(', ') || 'none'
-  const scenarioInputs = {
-    downId,
-    outage,
-    rushId,
-    orderChange,
-    demand,
-    objectiveProfile: scenarioProfile,
+  const activeResources = resources.filter((resource) => resource.status === 'ACTIVE')
+  const fullOutages = outageRows.filter((row) => row.machine && !row.window)
+  const timedOutages = outageRows.filter((row) => row.machine && row.window)
+  const rushOrders = orderRows.filter((row) => row.order && !row.override)
+  const manualOrders = orderRows.filter((row) => row.order && row.override)
+  const scenarioRowsByField = {
+    down_resource_ids: fullOutages,
+    resource_outages: timedOutages,
+    rush_order_ids: rushOrders,
+    order_overrides: manualOrders,
   }
-  const invalidOrderChange = Boolean(
-    orderChange &&
-    (orderChangeFields.every(({ key }) => !orderChange[key]) ||
-      orderChangeFields.some(({ key, min, max, step }) => {
-        const value = Number(orderChange[key])
-        return orderChange[key] && (value < min || value > max || !Number.isInteger(value / step))
-      })),
+  const resourceOutages = timedOutages.flatMap(({ machine, window }) =>
+    machine && window
+      ? [{ resource_id: machine, start_hour: Number(window.start), end_hour: Number(window.end) }]
+      : [],
   )
-  const outageStart = Number(outage?.start)
-  const outageEnd = Number(outage?.end)
-  const invalidOutage = Boolean(
-    outage &&
-    (!outage.start ||
-      !outage.end ||
-      !Number.isInteger(outageStart * 4) ||
-      !Number.isInteger(outageEnd * 4) ||
-      outageStart < 0 ||
-      outageEnd > 1000 ||
-      outageEnd <= outageStart),
-  )
+  const orderOverrides = scenarioOverrides(manualOrders)
+  const scenarioInputs: ScenarioRequest = {
+    down_resource_ids: fullOutages.map((row) => row.machine),
+    ...(resourceOutages.length > 0 && { resource_outages: resourceOutages }),
+    rush_order_ids: rushOrders.map((row) => row.order),
+    ...(orderOverrides.length > 0 && { order_overrides: orderOverrides }),
+    demand_spike_pct: demand,
+    time_limit_seconds: 3,
+    ...(scenarioProfile !== 'balanced' && { objective_profile: scenarioProfile }),
+  }
+  const invalidScenarioChange =
+    outageRows.some((row) =>
+      Object.values(outageProblems(row, outageRows, activeResources)).some(Boolean),
+    ) || orderRows.some((row) => Object.values(orderProblems(row, orderRows, orders)).some(Boolean))
   const submittedScenarioInputs = scenarioRun?.inputs
   const scenarioIsStale = Boolean(
     submittedScenarioInputs &&
-    (submittedScenarioInputs.downId !== downId ||
-      submittedScenarioInputs.outage?.start !== outage?.start ||
-      submittedScenarioInputs.outage?.end !== outage?.end ||
-      submittedScenarioInputs.rushId !== rushId ||
-      orderChangeFields.some(
-        ({ key }) => submittedScenarioInputs.orderChange?.[key] !== orderChange?.[key],
-      ) ||
-      submittedScenarioInputs.demand !== demand ||
-      submittedScenarioInputs.objectiveProfile !== scenarioProfile),
+    (invalidScenarioChange ||
+      JSON.stringify(submittedScenarioInputs) !== JSON.stringify(scenarioInputs)),
   )
 
   const refresh = useCallback(async () => {
@@ -336,23 +321,11 @@ function App() {
     }
   }, [refresh])
 
-  const activeResources = resources.filter((resource) => resource.status === 'ACTIVE')
-  const missingDownSelection = Boolean(
-    downId && !activeResources.some((item) => item.id === downId),
-  )
-  const missingRushSelection = Boolean(rushId && !orders.some((item) => item.id === rushId))
-  const canRunScenario =
-    busy === null &&
-    orders.length > 0 &&
-    !missingDownSelection &&
-    !missingRushSelection &&
-    !invalidOutage &&
-    !invalidOrderChange
+  const canRunScenario = busy === null && orders.length > 0 && !invalidScenarioChange
   const bottleneckQueue = board?.queues.reduce<Queue | null>(
     (top, queue) => (!top || queue.queue_depth > top.queue_depth ? queue : top),
     null,
   )
-  const downResource = resources.find((resource) => resource.id === downId)
   const shownOperations = useMemo(
     () => [...(optimization?.gantt[scheduleTab] ?? [])].sort((a, b) => a.start_hour - b.start_hour),
     [optimization, scheduleTab],
@@ -437,12 +410,7 @@ function App() {
     if (replayId) navigateTo('scenario')
     scheduleRequestInFlight.current = true
     const submittedSnapshot = snapshotRevision.current
-    const submittedInputs = { ...scenarioInputs }
-    const orderOverride: OrderOverride = { work_order_id: submittedInputs.rushId }
-    for (const { key } of orderChangeFields) {
-      const value = submittedInputs.orderChange?.[key]
-      if (value) orderOverride[key] = Number(value)
-    }
+    const submittedInputs = scenarioInputs
     const submittedRevisions = { ...scenarioFieldRevisions.current }
     setBusy('simulate')
     setScenarioAnnouncement('Simulating scenario.')
@@ -452,30 +420,7 @@ function App() {
       const body = JSON.stringify(
         replayId
           ? { schedule_id: replayId }
-          : {
-              down_resource_ids:
-                submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
-              ...(submittedInputs.outage && {
-                resource_outages: [
-                  {
-                    resource_id: submittedInputs.downId,
-                    start_hour: outageStart,
-                    end_hour: outageEnd,
-                  },
-                ],
-              }),
-              rush_order_ids:
-                submittedInputs.rushId && !submittedInputs.orderChange
-                  ? [submittedInputs.rushId]
-                  : [],
-              ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
-              demand_spike_pct: submittedInputs.demand,
-              time_limit_seconds: 3,
-              ...(submittedInputs.objectiveProfile !== 'balanced' && {
-                objective_profile: submittedInputs.objectiveProfile,
-              }),
-              ...(saveName && { save_name: saveName }),
-            },
+          : { ...submittedInputs, ...(saveName && { save_name: saveName }) },
       )
       let headers: Record<string, string> | undefined
       if (saveName) {
@@ -539,7 +484,12 @@ function App() {
             field &&
             scenarioFieldRevisions.current[String(field)] === submittedRevisions[String(field)]
           ) {
-            const key = String(field)
+            const index = entry.loc[entry.loc.indexOf(field) + 1]
+            const row =
+              typeof index === 'number' && Object.hasOwn(scenarioRowsByField, String(field))
+                ? scenarioRowsByField[field as keyof typeof scenarioRowsByField][index]
+                : undefined
+            const key = row ? `${field}:${row.key}` : String(field)
             errors[key] = errors[key] ? `${errors[key]}; ${message}` : message
           } else {
             otherMessages.push(message)
@@ -564,10 +514,8 @@ function App() {
   }
 
   function resetScenarioInputs() {
-    setDownId('')
-    setOutage(null)
-    setRushId('')
-    setOrderChange(null)
+    setOutageRows([firstOutage])
+    setOrderRows([firstOrder])
     setDemand(0)
     setScenarioProfile('balanced')
     setFieldErrors({})
@@ -575,12 +523,22 @@ function App() {
 
   function clearScenarioFieldError(field: string) {
     scenarioFieldRevisions.current[field] = (scenarioFieldRevisions.current[field] ?? 0) + 1
-    setFieldErrors((previous) => {
-      if (!(field in previous)) return previous
-      const next = { ...previous }
-      delete next[field]
-      return next
-    })
+    setFieldErrors((previous) =>
+      Object.fromEntries(
+        Object.entries(previous).filter(([key]) => key !== field && !key.startsWith(`${field}:`)),
+      ),
+    )
+  }
+
+  function errorForScenarioRow(
+    field: keyof typeof scenarioRowsByField,
+    key: number,
+    firstKey: number,
+  ) {
+    return (
+      fieldErrors[`${field}:${key}`] ??
+      (key === (scenarioRowsByField[field][0]?.key ?? firstKey) ? fieldErrors[field] : '')
+    )
   }
 
   const activePageLabel =
@@ -1338,210 +1296,113 @@ function App() {
                     onChange={setScenarioProfile}
                     disabled={busy !== null || orders.length === 0}
                   />
-                  <label className="field-label" htmlFor="machine-down">
-                    Machine unavailable
-                  </label>
-                  <div
-                    className={`select-wrap${fieldErrors.down_resource_ids || missingDownSelection ? ' has-error' : ''}`}
-                  >
-                    <Wrench size={16} />
-                    <select
-                      id="machine-down"
-                      aria-describedby={
-                        fieldErrors.down_resource_ids || missingDownSelection
-                          ? 'machine-down-help machine-down-error'
-                          : 'machine-down-help'
-                      }
-                      aria-invalid={Boolean(fieldErrors.down_resource_ids || missingDownSelection)}
-                      value={downId}
-                      onChange={(e) => {
-                        setDownId(e.target.value)
-                        if (!e.target.value) setOutage(null)
+                  {outageRows.map((row, index) => (
+                    <OutageRow
+                      key={row.key}
+                      row={row}
+                      rows={outageRows}
+                      index={index}
+                      resources={activeResources}
+                      fieldErrors={{
+                        down_resource_ids: errorForScenarioRow(
+                          'down_resource_ids',
+                          row.key,
+                          outageRows[0].key,
+                        ),
+                        resource_outages: errorForScenarioRow(
+                          'resource_outages',
+                          row.key,
+                          outageRows[0].key,
+                        ),
+                      }}
+                      onChange={(next, fields) => {
+                        setOutageRows((rows) =>
+                          rows.map((item) => (item.key === next.key ? next : item)),
+                        )
+                        fields.forEach(clearScenarioFieldError)
+                      }}
+                      onRemove={() => {
+                        setOutageRows((rows) => rows.filter((item) => item.key !== row.key))
                         clearScenarioFieldError('down_resource_ids')
                         clearScenarioFieldError('resource_outages')
+                        requestAnimationFrame(() => addOutageButton.current?.focus())
                       }}
-                    >
-                      <option value="">No machine outage</option>
-                      {missingDownSelection && (
-                        <option value={downId}>Unavailable selection · {downId}</option>
-                      )}
-                      {activeResources.map((resource) => (
-                        <option key={resource.id} value={resource.id}>
-                          {resource.name} · {stageShort[resource.stage] ?? resource.stage} ·{' '}
-                          {resource.plant} · {resource.status}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown size={15} />
-                  </div>
-                  <p className="field-help" id="machine-down-help">
-                    Select an active machine to simulate a full or timed outage.
-                  </p>
-                  {(fieldErrors.down_resource_ids || missingDownSelection) && (
-                    <p className="field-error" id="machine-down-error">
-                      Error:{' '}
-                      {missingDownSelection
-                        ? 'This machine is no longer available. Choose another option.'
-                        : fieldErrors.down_resource_ids}
+                    />
+                  ))}
+                  <button
+                    className="secondary-button scenario-add-change"
+                    type="button"
+                    ref={addOutageButton}
+                    disabled={
+                      outageRows.length >= scenarioChangeLimit || activeResources.length === 0
+                    }
+                    onClick={() => {
+                      const key = nextScenarioRow.current++
+                      setOutageRows((rows) => [...rows, { ...firstOutage, key }])
+                      requestAnimationFrame(() =>
+                        document.getElementById('machine-down-' + key)?.focus(),
+                      )
+                    }}
+                  >
+                    Add machine outage
+                  </button>
+                  {outageRows.length >= scenarioChangeLimit && (
+                    <p className="field-help" role="status">
+                      You can enter up to {scenarioChangeLimit} machine outage rows.
                     </p>
                   )}
-                  {downId && (
-                    <label className="field-label scenario-outage-toggle">
-                      <input
-                        type="checkbox"
-                        checked={Boolean(outage)}
-                        onChange={(event) => {
-                          setOutage(event.target.checked ? { start: '', end: '' } : null)
-                          clearScenarioFieldError('resource_outages')
-                        }}
-                      />
-                      Limit outage to a time window
-                    </label>
-                  )}
-                  {outage && (
-                    <>
-                      <div className="scenario-outage-hours">
-                        {(['start', 'end'] as const).map((endpoint) => (
-                          <label className="field-label" key={endpoint}>
-                            {endpoint === 'start' ? 'Outage start hour' : 'Outage end hour'}
-                            <input
-                              value={outage[endpoint]}
-                              type="number"
-                              min={0}
-                              max={1000}
-                              step={0.25}
-                              aria-invalid={Boolean(
-                                (invalidOutage && outage.start && outage.end) ||
-                                fieldErrors.resource_outages,
-                              )}
-                              aria-describedby={
-                                fieldErrors.resource_outages ||
-                                (invalidOutage && outage.start && outage.end)
-                                  ? 'outage-hours-help outage-hours-error'
-                                  : 'outage-hours-help'
-                              }
-                              onChange={(event) => {
-                                setOutage({ ...outage, [endpoint]: event.target.value })
-                                clearScenarioFieldError('resource_outages')
-                              }}
-                            />
-                          </label>
-                        ))}
-                      </div>
-                      <p className="field-help" id="outage-hours-help">
-                        Enter hours from the start of the model. Use 15-minute steps from 0 to
-                        1,000, with the end after the start.
-                      </p>
-                      {(fieldErrors.resource_outages ||
-                        (invalidOutage && outage.start && outage.end)) && (
-                        <p className="field-error" id="outage-hours-error">
-                          {fieldErrors.resource_outages ||
-                            'Enter a valid start and end hour using the limits above.'}
-                        </p>
-                      )}
-                    </>
-                  )}
-                  <label className="field-label" htmlFor="rush-order">
-                    Priority rush order
-                  </label>
-                  <div
-                    className={`select-wrap${fieldErrors.rush_order_ids || missingRushSelection ? ' has-error' : ''}`}
-                  >
-                    <Truck size={16} />
-                    <select
-                      id="rush-order"
-                      aria-describedby={
-                        fieldErrors.rush_order_ids || missingRushSelection
-                          ? 'rush-order-help rush-order-error'
-                          : 'rush-order-help'
-                      }
-                      aria-invalid={Boolean(fieldErrors.rush_order_ids || missingRushSelection)}
-                      value={rushId}
-                      onChange={(e) => {
-                        setRushId(e.target.value)
-                        setOrderChange(null)
+                  {orderRows.map((row, index) => (
+                    <OrderRow
+                      key={row.key}
+                      row={row}
+                      rows={orderRows}
+                      index={index}
+                      orders={orders}
+                      fieldErrors={{
+                        rush_order_ids: errorForScenarioRow(
+                          'rush_order_ids',
+                          row.key,
+                          orderRows[0].key,
+                        ),
+                        order_overrides: errorForScenarioRow(
+                          'order_overrides',
+                          row.key,
+                          orderRows[0].key,
+                        ),
+                      }}
+                      onChange={(next, fields) => {
+                        setOrderRows((rows) =>
+                          rows.map((item) => (item.key === next.key ? next : item)),
+                        )
+                        fields.forEach(clearScenarioFieldError)
+                      }}
+                      onRemove={() => {
+                        setOrderRows((rows) => rows.filter((item) => item.key !== row.key))
                         clearScenarioFieldError('rush_order_ids')
                         clearScenarioFieldError('order_overrides')
+                        requestAnimationFrame(() => addOrderButton.current?.focus())
                       }}
-                    >
-                      <option value="">No rush order</option>
-                      {missingRushSelection && (
-                        <option value={rushId}>Unavailable selection · {rushId}</option>
-                      )}
-                      {orders.map((order) => (
-                        <option key={order.id} value={order.id}>
-                          {order.wo_number} · {order.sku_code} · due {fmt(order.due_date_hours)}h
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown size={15} />
-                  </div>
-                  <p className="field-help" id="rush-order-help">
-                    The rush preset uses priority 5 and a due time capped at 24 hours.
-                  </p>
-                  {(fieldErrors.rush_order_ids || missingRushSelection) && (
-                    <p className="field-error" id="rush-order-error">
-                      Error:{' '}
-                      {missingRushSelection
-                        ? 'This work order is no longer available. Choose another option.'
-                        : fieldErrors.rush_order_ids}
+                    />
+                  ))}
+                  <button
+                    className="secondary-button scenario-add-change"
+                    type="button"
+                    ref={addOrderButton}
+                    disabled={orderRows.length >= scenarioChangeLimit || orders.length === 0}
+                    onClick={() => {
+                      const key = nextScenarioRow.current++
+                      setOrderRows((rows) => [...rows, { ...firstOrder, key }])
+                      requestAnimationFrame(() =>
+                        document.getElementById('rush-order-' + key)?.focus(),
+                      )
+                    }}
+                  >
+                    Add work order change
+                  </button>
+                  {orderRows.length >= scenarioChangeLimit && (
+                    <p className="field-help" role="status">
+                      You can enter up to {scenarioChangeLimit} work order change rows.
                     </p>
-                  )}
-                  {rushId && !missingRushSelection && (
-                    <>
-                      <label className="field-label scenario-outage-toggle">
-                        <input
-                          type="checkbox"
-                          checked={orderChange !== null}
-                          onChange={(event) => {
-                            setOrderChange(
-                              event.target.checked
-                                ? { quantity: '', due_date_hours: '', priority: '' }
-                                : null,
-                            )
-                            clearScenarioFieldError('order_overrides')
-                          }}
-                        />
-                        Set work order values manually
-                      </label>
-                      {orderChange && (
-                        <>
-                          <div className="scenario-outage-hours">
-                            {orderChangeFields.map(({ key, label, min, max, step }) => (
-                              <label key={key} className="field-label">
-                                {label}
-                                <input
-                                  type="number"
-                                  min={min}
-                                  max={max}
-                                  step={step}
-                                  value={orderChange[key]}
-                                  aria-describedby="order-change-help"
-                                  aria-invalid={Boolean(fieldErrors.order_overrides)}
-                                  aria-errormessage={
-                                    fieldErrors.order_overrides ? 'order-change-error' : undefined
-                                  }
-                                  onChange={(event) => {
-                                    setOrderChange({ ...orderChange, [key]: event.target.value })
-                                    clearScenarioFieldError('order_overrides')
-                                  }}
-                                />
-                              </label>
-                            ))}
-                          </div>
-                          <p className="field-help" id="order-change-help">
-                            Enter at least one value. Quantity replaces the increased quantity for
-                            this order. Due time uses planning hours in 15-minute steps. Negative
-                            hours mean already due. Priority is 1 to 5.
-                          </p>
-                          {fieldErrors.order_overrides && (
-                            <p className="field-error" id="order-change-error">
-                              Error: {fieldErrors.order_overrides}
-                            </p>
-                          )}
-                        </>
-                      )}
-                    </>
                   )}
                   <div className="slider-head">
                     <label className="field-label" htmlFor="demand-spike">
@@ -1582,8 +1443,20 @@ function App() {
                       <b>Scenario preview</b>
                       <small>
                         {[
-                          downId ? '1 machine outage' : '',
-                          rushId ? (orderChange ? '1 work order change' : '1 priority order') : '',
+                          ...(
+                            [
+                              [
+                                scenarioInputs.down_resource_ids.length + resourceOutages.length,
+                                'machine outage',
+                              ],
+                              [orderOverrides.length, 'work order change'],
+                              [scenarioInputs.rush_order_ids.length, 'priority order'],
+                            ] as const
+                          )
+                            .filter(([count]) => count > 0)
+                            .map(
+                              ([count, label]) => count + ' ' + label + (count === 1 ? '' : 's'),
+                            ),
                           demand ? `${demand}% higher volume` : 'baseline demand',
                         ]
                           .filter(Boolean)
@@ -1619,7 +1492,12 @@ function App() {
                       onClick={resetScenarioInputs}
                       disabled={
                         busy !== null ||
-                        (!downId && !rushId && demand === 0 && scenarioProfile === 'balanced')
+                        (outageRows.length === 1 &&
+                          !outageRows[0].machine &&
+                          orderRows.length === 1 &&
+                          !orderRows[0].order &&
+                          demand === 0 &&
+                          scenarioProfile === 'balanced')
                       }
                     >
                       Reset inputs
@@ -1742,25 +1620,32 @@ function App() {
                           {submittedScenarioInputs && (
                             <small>
                               Submitted inputs: Resource outage:{' '}
-                              {describeResources(
-                                submittedScenarioInputs.downId
-                                  ? [submittedScenarioInputs.downId]
-                                  : [],
-                              )}
-                              {submittedScenarioInputs.outage && (
-                                <>
-                                  , hours {submittedScenarioInputs.outage.start}–
-                                  {submittedScenarioInputs.outage.end}
-                                </>
-                              )}{' '}
+                              {[
+                                ...submittedScenarioInputs.down_resource_ids.map((id) =>
+                                  describeResources([id]),
+                                ),
+                                ...(submittedScenarioInputs.resource_outages ?? []).map(
+                                  (outage) =>
+                                    describeResources([outage.resource_id]) +
+                                    ', hours ' +
+                                    outage.start_hour +
+                                    '–' +
+                                    outage.end_hour,
+                                ),
+                              ].join(', ') || 'none'}{' '}
                               · Priority order:{' '}
-                              {describeOrders(
-                                submittedScenarioInputs.rushId &&
-                                  !submittedScenarioInputs.orderChange
-                                  ? [submittedScenarioInputs.rushId]
-                                  : [],
-                              )}{' '}
-                              · Demand increase: {submittedScenarioInputs.demand}%
+                              {describeOrders(submittedScenarioInputs.rush_order_ids)} · Demand
+                              increase: {submittedScenarioInputs.demand_spike_pct}%
+                              {submittedScenarioInputs.order_overrides?.map((change) => (
+                                <span key={change.work_order_id}>
+                                  {' '}
+                                  · {describeOrders([change.work_order_id])} ·{' '}
+                                  {orderChangeFields
+                                    .filter(({ key }) => change[key] !== undefined)
+                                    .map(({ key, label }) => label + ' ' + change[key])
+                                    .join(' · ')}
+                                </span>
+                              ))}
                             </small>
                           )}
                           {simulation.scenario_inputs.order_overrides?.map((change) => (
@@ -1980,12 +1865,6 @@ function App() {
                   )}
                 </section>
               </div>
-              {downId && downResource && (
-                <div className="scenario-footer-note">
-                  <AlertTriangle size={15} /> Simulating downtime for <b>{downResource.name}</b>.
-                  Select a different resource or clear the field to compare another disruption.
-                </div>
-              )}
             </>
           )}
           {board && (
