@@ -60,7 +60,7 @@ export function StageFlow({ queues, onSchedule }: { queues: Queue[]; onSchedule:
               <button
                 type="button"
                 className="stage-help"
-                aria-label={`About ${stage.name}`}
+                aria-label={`Help for ${stage.name}`}
                 aria-expanded={active === stage.name}
                 aria-controls="stage-help-detail"
                 onMouseEnter={() => {

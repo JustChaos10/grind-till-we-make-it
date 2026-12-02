@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The populated Flow Board accessibility scan found that the stage Help buttons omitted their visible label from their accessible names. The buttons now expose names such as “Help for Molding.” The populated board scan, seven stage-flow tests and frontend lint passed.
+
 - A production-mode test on isolated PostgreSQL 16.16 processed 600 synthetic orders. Two concurrent requests with the same retry key returned identical results and saved one comparison. With 2,096 operations per plan, the optimizer reported heuristic fallback. The outage avoided the disabled machine and clearing the inputs restored the optimized timeline. The comparison response was 1.36 MB before HTTP compression. See [results and reproduction steps](FRONTEND_AUDIT.md#loaded-scheduling-check).
 
 - Added a same-origin planner gateway with named HTTPS access and server-side API credentials. The board now shows the dataset reported by the backend, import freshness, work orders, saved operations and metric definitions. The optimizer and scenario lab report the solver used. Edge passed a local production-mode run against PostgreSQL 16.16 with a temporary named user, including the authentication challenge, dataset reads, schedule comparison, history, metrics and denied seed access. The synthetic browser flow also passed comparison, keyboard timeline controls, outage and reset. The unseeded Edge review passed 21 axe scans after fixing tablet overflow. See the [access configuration](../../docs/PLANNER_WEB_ACCESS.md) and [acceptance checklist](UI_ACCEPTANCE_CHECKLIST.md).

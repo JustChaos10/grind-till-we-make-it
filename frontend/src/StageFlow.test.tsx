@@ -12,14 +12,16 @@ describe('production stage flow', () => {
         onSchedule={vi.fn()}
       />,
     )
-    const molding = screen.getByRole('button', { name: 'About Molding' }).closest('.stage-column')!
+    const molding = screen
+      .getByRole('button', { name: 'Help for Molding' })
+      .closest('.stage-column')!
     const cnc = screen
-      .getByRole('button', { name: 'About CNC Machining' })
+      .getByRole('button', { name: 'Help for CNC Machining' })
       .closest('.stage-column')!
     expect(within(molding as HTMLElement).getByText('0')).toBeInTheDocument()
     expect(within(cnc as HTMLElement).getByText('—')).toBeInTheDocument()
     expect(within(cnc as HTMLElement).getByText('No stage data')).toBeInTheDocument()
-    const help = screen.getByRole('button', { name: 'About CNC Machining' })
+    const help = screen.getByRole('button', { name: 'Help for CNC Machining' })
     fireEvent.focus(help)
     expect(help).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText(/CNC machining is optional/)).toBeInTheDocument()
@@ -37,7 +39,7 @@ describe('production stage flow', () => {
 
   it('lets a focused user close and reopen stage help', () => {
     render(<StageFlow queues={[]} onSchedule={vi.fn()} />)
-    const help = screen.getByRole('button', { name: 'About Molding' })
+    const help = screen.getByRole('button', { name: 'Help for Molding' })
     fireEvent.focus(help)
     fireEvent.click(help)
     expect(help).toHaveAttribute('aria-expanded', 'false')
@@ -50,7 +52,7 @@ describe('production stage flow', () => {
 
   it('hides the controlled detail when no stage help is active', () => {
     render(<StageFlow queues={[]} onSchedule={vi.fn()} />)
-    const help = screen.getByRole('button', { name: 'About Molding' })
+    const help = screen.getByRole('button', { name: 'Help for Molding' })
     const detail = document.getElementById('stage-help-detail')
 
     expect(help).toHaveAttribute('aria-expanded', 'false')
@@ -63,7 +65,7 @@ describe('production stage flow', () => {
 
   it('keeps stage help open on the first pointer activation', () => {
     render(<StageFlow queues={[]} onSchedule={vi.fn()} />)
-    const help = screen.getByRole('button', { name: 'About Molding' })
+    const help = screen.getByRole('button', { name: 'Help for Molding' })
     fireEvent.pointerDown(help)
     fireEvent.focus(help)
     fireEvent.click(help, { detail: 1 })
@@ -73,7 +75,7 @@ describe('production stage flow', () => {
 
   it('keeps help open while either focus or hover remains', () => {
     render(<StageFlow queues={[]} onSchedule={vi.fn()} />)
-    const help = screen.getByRole('button', { name: 'About Molding' })
+    const help = screen.getByRole('button', { name: 'Help for Molding' })
     fireEvent.mouseEnter(help)
     fireEvent.focus(help)
     fireEvent.mouseLeave(help)
@@ -90,8 +92,8 @@ describe('production stage flow', () => {
 
   it('keeps keyboard-dismissed help closed when the pointer enters another stage', () => {
     render(<StageFlow queues={[]} onSchedule={vi.fn()} />)
-    const molding = screen.getByRole('button', { name: 'About Molding' })
-    const debinding = screen.getByRole('button', { name: 'About Debinding' })
+    const molding = screen.getByRole('button', { name: 'Help for Molding' })
+    const debinding = screen.getByRole('button', { name: 'Help for Debinding' })
     fireEvent.focus(molding)
     fireEvent.keyDown(molding, { key: 'Escape' })
     fireEvent.mouseEnter(debinding)
