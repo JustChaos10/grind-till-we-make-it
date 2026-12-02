@@ -19,7 +19,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
@@ -67,6 +67,10 @@ async def lifespan(_app: FastAPI):
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class ScheduleArchiveRequest(StrictModel):
+    archived: bool
 
 
 class SeedResponse(StrictModel):
@@ -200,9 +204,27 @@ async def require_admin(
     raise HTTPException(status_code=403, detail="Administrator bearer token required")
 
 
-from provenance import factory_fingerprint, router as provenance_router  # noqa: E402
+from provenance import factory_fingerprint, router as provenance_router, utc_timestamp  # noqa: E402
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
+
+
+@app.put("/api/schedules/{schedule_id}/archive", dependencies=[Depends(require_admin)])
+async def set_schedule_archive_status(
+    schedule_id: str, request: ScheduleArchiveRequest, session: AsyncSession = Depends(get_session),
+) -> dict[str, str | None]:
+    archived_at = func.coalesce(ScheduleVersion.archived_at, datetime.now(timezone.utc)) if request.archived else None
+    statement = (
+        update(ScheduleVersion)
+        .where(ScheduleVersion.id == schedule_id)
+        .values(archived_at=archived_at)
+        .returning(ScheduleVersion.archived_at)
+    )
+    row = (await session.execute(statement)).one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Schedule not found")
+    await session.commit()
+    return {"id": schedule_id, "archived_at": utc_timestamp(row.archived_at) if row.archived_at else None}
 
 
 @app.get("/health")

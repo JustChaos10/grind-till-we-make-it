@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
@@ -31,8 +32,36 @@ def test_fresh_database_migrates_to_head(tmp_path):
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
         work_order_columns = {row[1] for row in connection.execute("PRAGMA table_info(work_orders)")}
+        schedule_columns = {row[1] for row in connection.execute("PRAGMA table_info(schedule_versions)")}
     assert "blackout_windows" in resource_columns
     assert "tool_id" in part_columns
     assert "process_route" in part_columns
     assert {"locked_resource_id", "locked_until_hour"} <= work_order_columns
     assert "plant" in work_order_columns
+    assert "archived_at" in schedule_columns
+
+
+def test_archive_migration_preserves_existing_history(tmp_path):
+    database_path = tmp_path / "archive-upgrade.db"
+    env = {**os.environ, "APP_ENV": "development", "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}"}
+
+    def migrate(*args):
+        result = subprocess.run([sys.executable, "-m", "alembic", *args], capture_output=True, text=True, env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    migrate("upgrade", "0008_published_schedules")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.execute(
+            "INSERT INTO schedule_versions (id, mode, total_late_orders, avg_wip_age_hours, summary_metrics)"
+            " VALUES (?, ?, ?, ?, ?)",
+            ("saved-run", "fifo", 1, 2.0, "{}"),
+        )
+
+    migrate("upgrade", "0009_schedule_archive")
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        assert connection.execute("SELECT id, archived_at FROM schedule_versions").fetchall() == [("saved-run", None)]
+        connection.execute("UPDATE schedule_versions SET archived_at = '2026-12-01 00:00:00'")
+
+    migrate("downgrade", "0008_published_schedules")
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("SELECT id, total_late_orders FROM schedule_versions").fetchall() == [("saved-run", 1)]

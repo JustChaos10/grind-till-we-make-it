@@ -64,6 +64,7 @@ curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true"
 - `GET /api/flow-board` returns current WIP queues.
 - `GET /api/factory/metadata` identifies the current dataset and reports seed safety.
 - `GET /api/work-orders`, `GET /api/schedules` and `GET /api/schedules/{id}` provide order and saved schedule details. `GET /api/provenance/metrics` describes the metric formulas and time origin.
+- `GET /api/schedules?status=active|archived|all` filters schedule history. An administrator can archive or restore a version with `PUT /api/schedules/{id}/archive` and a JSON `archived` boolean. Existing links and operations remain available.
 - `POST /api/schedule/optimize` compares baseline and optimized schedules and persists both runs.
 - `POST /api/schedule/simulate` evaluates a downtime, rush-order, or demand scenario without persisting it.
 - `POST /api/import/erp-csv` imports valid work orders from a `text/csv` request body and reports rejected rows with row numbers and reasons.

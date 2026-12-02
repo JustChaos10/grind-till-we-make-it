@@ -39,6 +39,18 @@ def copy_snapshot(source_path, destination_path):
             source.backup(destination)
 
 
+def prepare_snapshot(database, backend_root, env):
+    with closing(sqlite3.connect(database)) as connection, connection:
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if 'alembic_version' not in tables and 'schedule_versions' in tables:
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(schedule_versions)')}
+            if 'archived_at' not in columns:
+                connection.execute('ALTER TABLE schedule_versions ADD COLUMN archived_at DATETIME')
+    if 'alembic_version' in tables:
+        subprocess.run([str(ROOT / '.venv' / 'Scripts' / 'python.exe'), '-m', 'alembic', 'upgrade', 'head'],
+                       cwd=backend_root, env=env, check=True)
+
+
 def capture_screen(page, screenshots, name):
     if screenshots is not None:
         screenshots.mkdir(parents=True, exist_ok=True)
@@ -204,7 +216,7 @@ def check_published_comparison(page, api_url, allowed, comparison):
         assert response.status == 201
         plan_id = json.load(response)['id']
     allowed.update({
-        ('GET', '/api/schedules?offset=0&limit=50'),
+        ('GET', '/api/schedules?offset=0&limit=50&status=active'),
         ('GET', f'/api/schedules/{schedule_id}'),
         ('GET', f'/api/published-schedules?schedule_id={schedule_id}&offset=0'),
         ('GET', f'/api/published-schedules/{plan_id}/compare?schedule_id={schedule_id}&offset=0'),
@@ -220,6 +232,37 @@ def check_published_comparison(page, api_url, allowed, comparison):
     row = region.get_by_role('row').filter(has=page.get_by_text(order_number, exact=True))
     expect(row.get_by_role('cell').last).to_have_text('-2')
     print('PASS: imported published plan source, order coverage and completion delta in saved schedule UI')
+
+
+def check_archived_schedule(page, api_url, allowed, comparison):
+    schedule_id = comparison['comparison']['optimized']['schedule_version_id']
+    allowed.add(('GET', '/api/schedules?offset=0&limit=50&status=archived'))
+
+    def set_archive_state(archived):
+        request = urllib.request.Request(
+            f'{api_url}/api/schedules/{schedule_id}/archive',
+            data=json.dumps({'archived': archived}).encode(),
+            headers={'Content-Type': 'application/json'}, method='PUT',
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)['archived_at']
+
+    archived_at = set_archive_state(True)
+    schedule = page.get_by_role('button', name=schedule_id, exact=False)
+    page.get_by_role('button', name='Load saved schedules').click()
+    expect(page.get_by_role('heading', name=re.compile(r'^Saved schedules'))).to_be_visible()
+    expect(schedule).to_have_count(0)
+    page.get_by_role('button', name='Load archived schedules').click()
+    expect(page.get_by_role('heading', name=re.compile(r'^Archived schedules'))).to_be_visible()
+    schedule.click()
+    expect(page.locator('time').get_by_text(archived_at, exact=True)).to_be_visible()
+    assert set_archive_state(False) is None
+    page.get_by_role('button', name='Load archived schedules').click()
+    expect(page.get_by_role('heading', name='Archived schedules (0)', exact=True)).to_be_visible()
+    expect(schedule).to_have_count(0)
+    page.get_by_role('button', name='Load saved schedules').click()
+    expect(schedule).to_be_visible()
+    print('PASS: API archive and restore change planner history while saved details stay available')
 
 
 def check_saved_comparison(page, allowed, comparison):
@@ -764,6 +807,11 @@ def main():
         env.update(DATABASE_URL='sqlite+aiosqlite:///' + database.as_posix(),
                    APP_ENV='development', INDOFLOW_API_TOKEN='', INDOFLOW_ADMIN_TOKEN='',
                    VITE_ENABLE_DEMO_SEED='true' if args.synthetic else 'false')
+        if args.historical_db:
+            try:
+                prepare_snapshot(database, args.backend_root.resolve(), env)
+            except (sqlite3.Error, subprocess.CalledProcessError) as error:
+                raise SystemExit(f'Cannot update the isolated SQLite copy: {error}') from None
         log = open(Path(tmp) / 'servers.log', 'w', encoding='utf-8')
         processes = []
         try:
@@ -846,6 +894,7 @@ def main():
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                     check_named_scenario(page, allowed)
+                    check_archived_schedule(page, api_url, allowed, comparison)
                     check_operation_pins(page, database, web_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)

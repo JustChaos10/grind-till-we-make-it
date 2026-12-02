@@ -24,7 +24,8 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
 | `GET /api/import/freshness` | none | Recent imports with source and receipt times, counts and row errors | Source timestamps come from the importer |
 | `GET /api/work-orders` | `limit` and `offset` | Orders and route stages across all statuses | Paginated operational detail |
-| `GET /api/schedules` and `GET /api/schedules/{id}` | `limit` and `offset` for the list | Saved schedule versions and per-version modeled operation detail | Shows provenance when it was stored |
+| `GET /api/schedules` and `GET /api/schedules/{id}` | `limit`, `offset` and `status=active`, `archived` or `all` for the list | Saved schedule versions, archive timestamp and per-version modeled operation detail. The list defaults to `all`. | Planners can switch between active and archived history. Direct links, exports and comparison still work. |
+| `PUT /api/schedules/{id}/archive` | JSON `{"archived": true}` or `{"archived": false}` | Sets or clears the archive timestamp on one version. Retrying an archive returns the original timestamp. | Administrator API only |
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |

@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can archive and restore individual saved schedules through the API. Planners can switch between active and archived history, and archived schedules retain their links, comparisons, and CSV downloads. The migration preserves existing history. Verified with 64 backend tests, 77 frontend tests, lint, build, and an isolated Edge check against the real API with temporary synthetic data.
+
 - Planners can pin up to 20 individual operations from one saved schedule on the current factory snapshot. Optimization keeps each pinned machine, start and end, or returns an error if the solver cannot honor them. Saved runs link to the source schedule. Sintering batches and runs with 300 or more active orders are outside the current pin support. All 62 backend and 77 frontend tests passed, along with Ruff, frontend lint and build, and the populated Edge flow on an isolated synthetic database.
 
 - Planners can replay a saved named scenario with its saved objective and adjustments on the current factory snapshot. Scenario Lab reports whether the input fingerprint changed and links to the saved source. Replay leaves schedule history intact. Verified with 61 backend tests, 77 frontend tests, lint, build, and an Edge replay against the real API and temporary synthetic data.

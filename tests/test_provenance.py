@@ -42,6 +42,56 @@ def test_drill_down_requires_normal_api_token(client, monkeypatch):
         assert client.get(path, headers={'Authorization': 'Bearer secret'}).status_code == 200
 
 
+def test_saved_schedule_archive_and_restore(client, monkeypatch):
+    async def save_versions():
+        async for session in get_session():
+            session.add_all([
+                ScheduleVersion(id='archive-test-selected', mode='INDOFLOW_OPTIMIZED'),
+                ScheduleVersion(id='archive-test-reference', mode='NAIVE_ERP'),
+            ])
+            await session.commit()
+
+    client.portal.call(save_versions)
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner')
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'admin')
+    planner = {'Authorization': 'Bearer planner'}
+    admin = {'Authorization': 'Bearer admin'}
+    schedule_id = 'archive-test-selected'
+    detail_url = f'/api/schedules/{schedule_id}'
+    archive_url = f'{detail_url}/archive'
+    initial = client.get(detail_url, headers=planner).json()
+    active_before = client.get('/api/schedules?status=active', headers=planner).json()
+    count_before = client.get('/api/schedules', headers=planner).json()['total']
+    assert initial['archived_at'] is None
+    assert client.put(archive_url, json={'archived': True}).status_code == 403
+    assert client.put(archive_url, json={'archived': True}, headers=planner).status_code == 403
+    assert client.put(archive_url, json={'archived': 'true'}, headers=admin).status_code == 422
+    assert client.put('/api/schedules/missing/archive', json={'archived': True}, headers=admin).status_code == 404
+    archived = client.put(archive_url, json={'archived': True}, headers=admin)
+    assert archived.status_code == 200, archived.text
+    archived_result = archived.json()
+    assert archived_result['archived_at'].endswith('+00:00')
+    assert client.put(archive_url, json={'archived': True}, headers=admin).json() == archived_result
+    assert client.get(detail_url, headers=planner).json() == {**initial, **archived_result}
+    assert client.get(f'{detail_url}/operations.csv', headers=planner).status_code == 200
+    assert client.get(
+        f'{detail_url}/compare', params={'reference_id': 'archive-test-reference'}, headers=planner,
+    ).status_code == 200
+    assert client.get('/api/schedules', headers=planner).json()['total'] == count_before
+    active = client.get('/api/schedules?status=active', headers=planner).json()
+    assert active['total'] == active_before['total'] - 1
+    assert schedule_id not in {item['id'] for item in active['items']}
+    history = client.get('/api/schedules?status=archived&limit=1', headers=planner).json()
+    assert history['total'] == 1 and history['status'] == 'archived'
+    assert history['items'][0]['id'] == schedule_id
+    assert client.get('/api/schedules?status=unknown', headers=planner).status_code == 422
+    for _ in range(2):
+        restored = client.put(archive_url, json={'archived': False}, headers=admin)
+        assert restored.json() == {'id': schedule_id, 'archived_at': None}
+    assert client.get('/api/schedules?status=archived', headers=planner).json()['total'] == 0
+    assert client.get(detail_url, headers=planner).json() == initial
+
+
 def test_saved_schedule_comparison_and_csv(client, monkeypatch):
     monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
     monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)

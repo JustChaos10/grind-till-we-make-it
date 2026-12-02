@@ -19,6 +19,7 @@ type Order = {
 type Version = {
   id: string
   created_at: string
+  archived_at: string | null
   mode: string
   input_snapshot_id: string | null
   provenance:
@@ -42,6 +43,7 @@ type Operation = {
 }
 export type OperationPin = Operation & { scheduleId: string }
 type Page<T> = { items: T[]; total: number; offset: number; limit: number }
+type ScheduleHistory = Page<Version> & { status: 'active' | 'archived' }
 type Batch = {
   id: string
   source: string
@@ -110,7 +112,7 @@ export function DataDetails({
 }) {
   const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
-  const [versions, setVersions] = useState<Page<Version> | null>(null)
+  const [versions, setVersions] = useState<ScheduleHistory | null>(null)
   const [detail, setDetail] = useState<ScheduleDetail | null>(null)
   const canPinSchedule = Boolean(
     detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
@@ -158,8 +160,11 @@ export function DataDetails({
   }
   const loadOrders = (offset: number) =>
     void load<Page<Order>>(`/api/work-orders?offset=${offset}&limit=50`, setOrders)
-  const loadVersions = (offset: number) =>
-    void load<Page<Version>>(`/api/schedules?offset=${offset}&limit=50`, setVersions)
+  const loadVersions = (offset: number, status: ScheduleHistory['status']) =>
+    void load<ScheduleHistory>(
+      `/api/schedules?offset=${offset}&limit=50&status=${status}`,
+      setVersions,
+    )
   return (
     <section className="panel data-details" aria-label="Data details">
       <h2>Data details</h2>
@@ -179,8 +184,19 @@ export function DataDetails({
         <button className="secondary-button" disabled={busy} onClick={() => loadOrders(0)}>
           Load work orders
         </button>
-        <button className="secondary-button" disabled={busy} onClick={() => loadVersions(0)}>
+        <button
+          className="secondary-button"
+          disabled={busy}
+          onClick={() => loadVersions(0, 'active')}
+        >
           Load saved schedules
+        </button>
+        <button
+          className="secondary-button"
+          disabled={busy}
+          onClick={() => loadVersions(0, 'archived')}
+        >
+          Load archived schedules
         </button>
         <button
           className="secondary-button"
@@ -248,7 +264,10 @@ export function DataDetails({
       )}
       {versions && (
         <div>
-          <h3>Saved schedules ({versions.total})</h3>
+          <h3>
+            {versions.status === 'archived' ? 'Archived schedules' : 'Saved schedules'} (
+            {versions.total})
+          </h3>
           <p>Open a saved schedule to inspect its operations and recorded solver details.</p>
           {referenceId && <p role="status">Comparison reference: {referenceId}</p>}
           {versions.items.map((v) => (
@@ -273,13 +292,15 @@ export function DataDetails({
           ))}
           <button
             disabled={busy || versions.offset === 0}
-            onClick={() => loadVersions(Math.max(0, versions.offset - versions.limit))}
+            onClick={() =>
+              loadVersions(Math.max(0, versions.offset - versions.limit), versions.status)
+            }
           >
             Previous schedules
           </button>{' '}
           <button
             disabled={busy || versions.offset + versions.items.length >= versions.total}
-            onClick={() => loadVersions(versions.offset + versions.limit)}
+            onClick={() => loadVersions(versions.offset + versions.limit, versions.status)}
           >
             Next schedules
           </button>
@@ -290,6 +311,11 @@ export function DataDetails({
           <h3 ref={linkedHeading} tabIndex={-1}>
             {detail.provenance?.scenario_name ?? `Schedule ${detail.id}`}
           </h3>
+          {detail.archived_at && (
+            <p>
+              Archived <time dateTime={detail.archived_at}>{detail.archived_at}</time>
+            </p>
+          )}
           <div className="scenario-actions">
             <a href={`/api/schedules/${encodeURIComponent(detail.id)}/operations.csv`}>
               Download schedule operations CSV

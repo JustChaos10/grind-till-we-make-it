@@ -80,6 +80,7 @@ class ScheduleVersion(Base):
     bottleneck_resource_id: Mapped[str | None] = mapped_column(ForeignKey("resources.id", ondelete="SET NULL"), nullable=True)
     summary_metrics: Mapped[dict] = mapped_column(JSON, default=dict)
     provenance: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class ScheduledOperation(Base):

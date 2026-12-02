@@ -1,11 +1,12 @@
 """Read-only explanations and drill-down for persisted factory data."""
 from collections import defaultdict
 import csv
-from datetime import timezone
+from datetime import datetime, timezone
 import hashlib
 from io import StringIO
 import json
 import re
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
@@ -65,22 +66,35 @@ async def work_order_list(offset: int = Query(0, ge=0), limit: int = Query(50, g
             'included_statuses': 'all', 'time_origin': 'Due hours are relative to the model planning origin; queue-entry timestamps are not stored.'}
 
 
+def utc_timestamp(value: datetime) -> str:
+    return (value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)).isoformat()
+
+
 def _version(version):
-    created = version.created_at
-    if created.tzinfo is None:
-        created = created.replace(tzinfo=timezone.utc)
     provenance = version.provenance
-    return {'id': version.id, 'created_at': created.isoformat(), 'mode': version.mode,
+    return {'id': version.id, 'created_at': utc_timestamp(version.created_at), 'mode': version.mode,
+            'archived_at': utc_timestamp(version.archived_at) if version.archived_at else None,
             'metrics': version.summary_metrics, 'input_snapshot_id': provenance.get('input_snapshot_id') if provenance else None,
             'provenance': provenance,
             'provenance_note': 'Fingerprint identifies loaded values, not a retained input snapshot.' if provenance else 'Input fingerprint and solver configuration were not persisted for this run.'}
 
 
 @router.get('/api/schedules')
-async def schedule_history(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
-    total = await session.scalar(select(func.count()).select_from(ScheduleVersion))
-    versions = (await session.scalars(select(ScheduleVersion).order_by(ScheduleVersion.created_at.desc(), ScheduleVersion.id.desc()).offset(offset).limit(limit))).all()
+async def schedule_history(
+    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    status: Literal['active', 'archived', 'all'] = 'all',
+    session: AsyncSession = Depends(get_session),
+):
+    selection = select(ScheduleVersion)
+    if status == 'active':
+        selection = selection.where(ScheduleVersion.archived_at.is_(None))
+    elif status == 'archived':
+        selection = selection.where(ScheduleVersion.archived_at.is_not(None))
+    total = await session.scalar(select(func.count()).select_from(selection.subquery()))
+    ordered = selection.order_by(ScheduleVersion.created_at.desc(), ScheduleVersion.id.desc())
+    versions = (await session.scalars(ordered.offset(offset).limit(limit))).all()
     return {'items': [_version(v) for v in versions], 'total': total, 'offset': offset, 'limit': limit,
+            'status': status,
             'retention': 'No automatic retention policy; deleting or reseeding factory records may remove schedule data.'}
 
 
