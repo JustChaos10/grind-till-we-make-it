@@ -10,6 +10,7 @@ import type { InputProvenance, Resource, ScenarioModifiers, SolverProvenance } f
 type Order = {
   id: string
   wo_number: string
+  source_order_number?: string | null
   sku_code: string
   plant: string
   status: string
@@ -323,6 +324,7 @@ export function DataDetails({
                 {fmt(o.due_date_hours)} h · Recorded WIP age: {fmt(o.wip_age_hours)} h
               </p>
               <p>Route: {o.route_stages.join(' → ')}</p>
+              {o.source_order_number && <p>ERP source order: {o.source_order_number}</p>}
               <p>
                 Observed queue entry:{' '}
                 {o.queue_entered_at ? (

@@ -366,6 +366,51 @@ def test_custom_factory_alloy_and_recipe_are_qualified_by_imported_resources(cli
     assert codes == ("COCRMO", "VACUUM.COBALT-1")
 
 
+def test_erp_splits_new_order_by_smallest_batch_capacity_without_resetting_lots(client):
+    assert client.post("/api/seed").status_code == 200
+    debinder = {
+        "resource_id": "split-debinder", "name": "Debinder", "plant": "Split plant",
+        "stage": "Debinding", "capacity_units": 40, "alloy_compatibility": ["MIM-316L"],
+        "recipe_compatibility": [],
+    }
+    furnace = {
+        **debinder, "resource_id": "split-furnace", "name": "Furnace", "stage": "Sintering",
+        "capacity_units": 60, "recipe_compatibility": ["SPLIT-RECIPE"],
+    }
+    result = client.post("/api/import/resources", json={"rows": [debinder, furnace]})
+    assert result.json()["created"] == 2, result.text
+    header = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,"
+        "requires_machining,process_route,sintering_recipe_id,debinding_cycle_mins,sintering_cycle_mins,"
+        "split_oversize,status\n"
+    )
+    row = "SOURCE-SPLIT,SPLIT-SKU,Split plant,Medical,MIM-316L,105,100,Debinding,false,"
+    row += "Debinding>Sintering,SPLIT-RECIPE,90,135,true,QUEUED\n"
+
+    def send(body, day, preview=False):
+        path = "/api/import/erp-csv" + ("/preview" if preview else "")
+        response = client.post(path, content=header + body, headers={"X-Source-Timestamp": f"2026-03-{day:02d}T00:00:00Z"})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    assert send(row, 1, preview=True)["created"] == 3
+    assert client.get("/api/work-orders", params={"query": "SOURCE-SPLIT"}).json()["total"] == 0
+    assert send(row, 1)["created"] == 3
+    lots = client.get("/api/work-orders", params={"query": "SOURCE-SPLIT"}).json()["items"]
+    assert [lot["quantity"] for lot in lots] == [40, 40, 25]
+    assert all(lot["source_order_number"] == "SOURCE-SPLIT" for lot in lots)
+    first_number = lots[0]["wo_number"]
+    lot_update = row.replace("SOURCE-SPLIT", first_number).replace(",105,", ",40,")
+    lot_update = lot_update.replace(",true,QUEUED", ",false,IN_PROGRESS")
+    assert send(lot_update, 2)["updated"] == 1
+    assert send(row, 3)["unchanged"] == 3
+    assert client.get("/api/work-orders", params={"query": first_number}).json()["items"][0]["status"] == "IN_PROGRESS"
+    result = send(row.replace(",105,", ",106,"), 4)
+    assert "source quantity" in result["rejected_rows"][0]["errors"][0]
+    result = send(row.replace("SOURCE-SPLIT", "TOO-LARGE").replace(",105,", ",4001,"), 5)
+    assert "exceed 100 lots" in result["rejected_rows"][0]["errors"][0]
+
+
 def test_concurrent_calendar_batches_are_serialized(tmp_path):
     import asyncio
     from fastapi import HTTPException

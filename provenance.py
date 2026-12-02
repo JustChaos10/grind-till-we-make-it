@@ -30,7 +30,8 @@ def factory_snapshot_payload(resources, parts, orders):
         return [
             {column.key: getattr(item, column.key) for column in item.__table__.columns
              if column.key != 'queue_entered_at'
-             and (column.key != 'calendar_coverage' or item.calendar_coverage is not None)}
+             and (column.key not in {'calendar_coverage', 'source_order_number'}
+                  or getattr(item, column.key) is not None)}
             for item in items
         ]
 
@@ -100,6 +101,7 @@ async def work_order_list(
     if term:
         selection = selection.where(or_(
             WorkOrder.wo_number.icontains(term, autoescape=True),
+            WorkOrder.source_order_number.icontains(term, autoescape=True),
             Part.sku_code.icontains(term, autoescape=True),
         ))
     total = await session.scalar(select(func.count()).select_from(selection.subquery()))
@@ -111,6 +113,7 @@ async def work_order_list(
         route = part.process_route if part.process_route is not None else [stage for stage in STAGES if part.requires_machining or stage != 'CNC Machining']
         items.append({
             'id': order.id, 'wo_number': order.wo_number, 'part_id': order.part_id,
+            'source_order_number': order.source_order_number,
             'sku_code': part.sku_code, 'plant': order.plant, 'quantity': order.quantity,
             'status': order.status, 'current_stage': order.current_stage, 'route_stages': route,
             'due_date_hours': order.due_date_hours, 'wip_age_hours': order.wip_age_hours,

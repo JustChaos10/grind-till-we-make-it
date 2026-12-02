@@ -2,6 +2,8 @@
 
 ## Current state
 
+- ERP imports can split a new queued order into capacity-bound lots when the CSV row opts in. Preview reports the number of lots, and work-order search exposes the shared source order. Repeat imports preserve the lot state. Schedule metrics count each lot as a work order. Migration `0017_erp_split_lots` adds the source reference. Twenty-six backend checks and the frontend lint and production build passed.
+
 - Factory imports accept site-defined alloy and furnace recipe IDs. An ERP row for a new sintered SKU checks the recipe against the plant's furnace qualifications. Existing code spellings and default recipes carry forward. Sixteen factory import tests and Ruff passed. The standard stage types and furnace batch model still apply.
 
 - A separate planner gateway entry point routes each approved factory hostname to its own private API and database. Each workspace has its own accounts, roles and API token. Twelve gateway tests passed. In a separate local smoke test, one real API returned its 150 work orders, the other returned zero, and each rejected the other site's account. See the [workspace configuration](../../docs/PLANNER_WEB_ACCESS.md#multiple-customer-workspaces).

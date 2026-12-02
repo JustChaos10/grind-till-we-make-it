@@ -33,6 +33,7 @@ from domain import (
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
+from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
@@ -607,6 +608,13 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         order.wo_number.casefold(): order
         for order in (await session.scalars(select(WorkOrder))).all()
     }
+    existing_lots: dict[str, list[WorkOrder]] = {}
+    for order in existing_orders.values():
+        if order.source_order_number:
+            existing_lots.setdefault(order.source_order_number.casefold(), []).append(order)
+    order_header = headers[normalized_headers.index("wo_number")]
+    reserved_order_ids = {str(row.get(order_header) or "").strip().casefold() for row in rows}
+    generated_lot_ids: set[str] = set()
     seen_orders: set[str] = set()
     resources = (await session.scalars(select(Resource))).all()
     known_plants = sorted({resource.plant for resource in resources})
@@ -629,6 +637,7 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         if any(value is None for value in raw.values()):
             errors.append("row has fewer values than the CSV header")
         wo_number = row.get("wo_number", "")
+        order_key = wo_number.casefold()
         sku_code = row.get("sku_code", "").upper()
         if not wo_number:
             errors.append("wo_number is required")
@@ -800,10 +809,51 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
             status = "CANCELLED"
         if status not in ORDER_STATUSES:
             errors.append(f"status must be one of: {', '.join(sorted(ORDER_STATUSES))}")
+        split_requested = row.get("split_oversize", "").casefold()
+        if split_requested not in {"", "true", "false"}:
+            errors.append("split_oversize must be true or false")
+        recorded_lots = existing_lots.get(order_key, [])
+        lot_values = []
+        if not errors and recorded_lots:
+            if split_requested != "true" or status != "QUEUED":
+                errors.append("Use the generated lot numbers to change a split order")
+            elif any(lot.part_id != (existing_part.id if existing_part else None) for lot in recorded_lots):
+                errors.append("Split order belongs to a different SKU")
+            elif quantity != sum(lot.quantity for lot in recorded_lots):
+                errors.append("The source quantity of a split order cannot change")
+        elif not errors and split_requested == "true":
+            if status != "QUEUED" or (existing_order and existing_order.locked_resource_id):
+                errors.append("Only new queued work orders can be split")
+            else:
+                try:
+                    part_for_capacity = existing_part or Part(alloy_family=alloy, sintering_recipe_id=recipe)
+                    split_route = registered_route if existing_part else full_route
+                    remaining_route = split_route[split_route.index(stage):]
+                    lot_values = split_lots(wo_number, quantity, part_for_capacity, remaining_route, plant, resources)
+                    if lot_values and existing_order:
+                        errors.append("An existing work order cannot be split through ERP import")
+                    elif len(generated_lot_ids) + len(lot_values) > MAX_ERP_CSV_ROWS:
+                        errors.append("Import would exceed the generated lot limit")
+                    elif any(
+                        number.casefold() in reserved_order_ids
+                        or number.casefold() in existing_orders
+                        or number.casefold() in generated_lot_ids
+                        for number, _ in lot_values
+                    ):
+                        errors.append("A generated lot number is already assigned")
+                except ValueError as exc:
+                    errors.append(str(exc))
+        if existing_order and existing_order.source_order_number and quantity != existing_order.quantity:
+            errors.append("The quantity of a generated lot cannot change")
         if errors:
             if batch is not None:
                 logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
+            continue
+
+        if recorded_lots:
+            unchanged += len(recorded_lots)
+            imported += 1
             continue
 
         part = existing_part
@@ -826,7 +876,16 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         values = dict(part_id=part.id, plant=plant, quantity=quantity,
                       due_date_hours=due, priority=priority, current_stage=stage,
                       status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at)
-        if existing_order:
+        if lot_values:
+            for number, lot_quantity in lot_values:
+                generated_lot_ids.add(number.casefold())
+                if batch is not None:
+                    session.add(WorkOrder(
+                        id=f"erp-wo-{uuid.uuid4().hex}", wo_number=number,
+                        source_order_number=wo_number, **{**values, "quantity": lot_quantity},
+                    ))
+            created += len(lot_values)
+        elif existing_order:
             if any(getattr(existing_order, key) != value for key, value in values.items()):
                 if batch is not None:
                     for key, value in values.items():
@@ -979,6 +1038,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
         "work_orders": [{
             "id": order.id,
             "wo_number": order.wo_number,
+            "source_order_number": order.source_order_number,
             "sku_code": parts[order.part_id].sku_code,
             "plant": order.plant,
             "stage": order.current_stage,
