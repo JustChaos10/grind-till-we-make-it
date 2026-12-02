@@ -284,6 +284,23 @@ def check_observed_queue_entry(page, api_url, allowed):
     print('PASS: imported queue entry is shown in UTC and missing observations are labeled')
     print('PASS: completed queue history shows recorded duration and source, with an explicit empty state')
 
+    search = page.get_by_role('searchbox', name='Order number or SKU')
+    allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=000-queue-entry'))
+    search.fill(' 000-queue-entry ')
+    search.press('Enter')
+    expect(page.get_by_role('heading', name='Work orders (1)', exact=True)).to_be_visible()
+    expect(recorded.locator('summary')).to_be_visible()
+    expect(missing).to_have_count(0)
+
+    allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=queue-nonexistent'))
+    search.fill('queue-nonexistent')
+    page.get_by_role('button', name='Search work orders').press('Enter')
+    expect(page.get_by_role('status', name='', exact=True).filter(has_text='No work orders match')).to_be_visible()
+    page.get_by_role('button', name='Clear work order search').press('Enter')
+    expect(search).to_have_value('')
+    expect(missing.locator('summary')).to_be_visible()
+    print('PASS: keyboard work order lookup filters all records and clear restores the unfiltered list')
+
     allowed.add(('GET', '/api/import/freshness'))
     with page.expect_response(lambda response: response.url.endswith('/api/import/freshness')) as summary:
         page.get_by_role('button', name='Load import freshness').click()
@@ -541,6 +558,27 @@ def check_public_scenario_retry(page, public_orders):
     finally:
         session.detach()
     print('PASS: scenario API error uses an assertive alert and a successful retry announces completion.')
+
+
+def check_public_work_order_lookup(page, public_orders, allowed):
+    list_path = '/api/work-orders?offset=0&limit=50'
+    allowed.add(('GET', list_path))
+    with page.expect_response(lambda response: response.url.endswith(list_path)) as first_page:
+        page.get_by_role('button', name='Load work orders').click()
+    assert first_page.value.ok
+    first_orders = first_page.value.json()
+    assert first_orders['total'] == len(public_orders) and len(first_orders['items']) == 50
+    target = max(public_orders - {order['wo_number'] for order in first_orders['items']})
+    order = page.locator('details summary', has_text=target)
+    expect(order).to_have_count(0)
+
+    allowed.add(('GET', f'{list_path}&query={target.lower()}'))
+    search = page.get_by_role('searchbox', name='Order number or SKU')
+    search.fill(target.lower())
+    search.press('Enter')
+    expect(page.get_by_role('heading', name='Work orders (1)', exact=True)).to_be_visible()
+    expect(order).to_be_visible()
+    print(f'PASS: work order lookup found {target} beyond the first page of {len(public_orders)} public orders')
 
 
 def check_timed_outage(page):
@@ -1244,6 +1282,7 @@ def main():
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                     check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)
+                    check_public_work_order_lookup(page, public_orders, allowed)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1

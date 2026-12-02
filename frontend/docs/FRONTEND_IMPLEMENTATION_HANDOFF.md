@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Planners can search all work orders by part of an order number or SKU from **Data details**. The list reports the total number of matches across pages. Clearing the search restores the full list. Verified with 90 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and isolated Edge checks with synthetic records and 100 published textile orders. See the [public browser check](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
+
 - Planners can select a machine under **Data details** and review its measured resource utilization, the imported UTC coverage, scheduled and observed hours, and the reported calendar and data source. Administrators send matching historical calendar and activity windows and attest complete telemetry coverage. Verified with 89 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and a populated Edge run against the real API with synthetic records. A public CNC trace independently verified the calculation of observed runtime. Confirm the telemetry coverage and calendar against plant records before accepting utilization figures. See the [public runtime check](PUBLIC_DATA_VALIDATION.md#observed-machine-runtime).
 
 - Work-order details now show completed stage queue visits with observed entry and exit times, elapsed duration, and import provenance. Administrators import visits through the API. Repeated imports preserve the original rows, and conflicting imports fail as a batch. The current queue observation remains available separately. Verified with 79 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and an isolated Edge run against the real API with synthetic data.

@@ -124,6 +124,8 @@ export function DataDetails({
 }) {
   const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
+  const [orderSearch, setOrderSearch] = useState('')
+  const [appliedOrderSearch, setAppliedOrderSearch] = useState('')
   const [versions, setVersions] = useState<ScheduleHistory | null>(null)
   const [detail, setDetail] = useState<ScheduleDetail | null>(null)
   const [freezeCutoff, setFreezeCutoff] = useState('')
@@ -197,8 +199,14 @@ export function DataDetails({
       setBusy(false)
     }
   }
-  const loadOrders = (offset: number) =>
-    void load<Page<Order>>(`/api/work-orders?offset=${offset}&limit=50`, setOrders)
+  function loadOrders(offset: number, query = appliedOrderSearch) {
+    const params = new URLSearchParams({ offset: String(offset), limit: '50' })
+    if (query) params.set('query', query)
+    void load<Page<Order>>(`/api/work-orders?${params}`, (page) => {
+      setOrders(page)
+      setAppliedOrderSearch(query)
+    })
+  }
   const loadVersions = (offset: number, status: ScheduleHistory['status']) =>
     void load<ScheduleHistory>(
       `/api/schedules?offset=${offset}&limit=50&status=${status}`,
@@ -273,6 +281,37 @@ export function DataDetails({
         <div>
           <h3>Work orders ({orders.total})</h3>
           <p>All statuses. Due hours use the model origin.</p>
+          <form
+            className="scenario-actions"
+            onSubmit={(event) => {
+              event.preventDefault()
+              if (!busy) loadOrders(0, orderSearch.trim())
+            }}
+          >
+            <label>
+              Order number or SKU{' '}
+              <input
+                type="search"
+                maxLength={128}
+                value={orderSearch}
+                onChange={(event) => setOrderSearch(event.target.value)}
+              />
+            </label>
+            <button className="secondary-button" disabled={busy} type="submit">
+              Search work orders
+            </button>
+            <button
+              className="secondary-button"
+              disabled={busy}
+              type="button"
+              onClick={() => {
+                setOrderSearch('')
+                loadOrders(0, '')
+              }}
+            >
+              Clear work order search
+            </button>
+          </form>
           {orders.items.map((o) => (
             <details key={o.id}>
               <summary>
@@ -300,9 +339,20 @@ export function DataDetails({
               <StageQueueHistory orderId={o.id} />
             </details>
           ))}
-          <p>
-            Showing {orders.items.length ? orders.offset + 1 : 0}–
-            {orders.offset + orders.items.length} of {orders.total}
+          <p role="status">
+            {orders.total === 0 ? (
+              appliedOrderSearch ? (
+                <>No work orders match “{appliedOrderSearch}”.</>
+              ) : (
+                'No work orders recorded.'
+              )
+            ) : (
+              <>
+                Showing {orders.items.length ? orders.offset + 1 : 0}–
+                {orders.items.length ? orders.offset + orders.items.length : 0} of {orders.total}
+                {appliedOrderSearch && <> matching “{appliedOrderSearch}”</>}
+              </>
+            )}
           </p>
           <button
             disabled={busy || orders.offset === 0}

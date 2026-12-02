@@ -10,7 +10,7 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
@@ -51,9 +51,21 @@ async def metric_definitions():
 
 
 @router.get('/api/work-orders')
-async def work_order_list(offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200), session: AsyncSession = Depends(get_session)):
-    total = await session.scalar(select(func.count()).select_from(WorkOrder))
-    rows = (await session.execute(select(WorkOrder, Part).join(Part, WorkOrder.part_id == Part.id).order_by(WorkOrder.wo_number, WorkOrder.id).offset(offset).limit(limit))).all()
+async def work_order_list(
+    offset: int = Query(0, ge=0), limit: int = Query(50, ge=1, le=200),
+    query: str = Query('', max_length=128), session: AsyncSession = Depends(get_session),
+):
+    selection = select(WorkOrder, Part).join(Part, WorkOrder.part_id == Part.id)
+    term = query.strip()
+    if term:
+        selection = selection.where(or_(
+            WorkOrder.wo_number.icontains(term, autoescape=True),
+            Part.sku_code.icontains(term, autoescape=True),
+        ))
+    total = await session.scalar(select(func.count()).select_from(selection.subquery()))
+    rows = (await session.execute(
+        selection.order_by(WorkOrder.wo_number, WorkOrder.id).offset(offset).limit(limit),
+    )).all()
     items = []
     for order, part in rows:
         route = part.process_route if part.process_route is not None else [stage for stage in STAGES if part.requires_machining or stage != 'CNC Machining']

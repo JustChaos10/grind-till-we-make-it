@@ -43,6 +43,25 @@ def test_drill_down_requires_normal_api_token(client, monkeypatch):
         assert client.get(path, headers={'Authorization': 'Bearer secret'}).status_code == 200
 
 
+def test_work_order_lookup_filters_before_paging_and_matches_literal_text(client, monkeypatch):
+    monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
+    assert client.post('/api/seed').status_code == 200
+    url = '/api/work-orders'
+    full_page = client.get(url, params={'limit': 200}).json()
+    order = full_page['items'][-1]
+    assert client.get(url, params={'query': f" {order['wo_number'].lower()} "}).json()['items'] == [order]
+
+    matches = [item for item in full_page['items'] if item['sku_code'] == order['sku_code']]
+    assert len(matches) > 1
+    page = client.get(url, params={'query': order['sku_code'].lower(), 'offset': 1, 'limit': 1}).json()
+    assert page['total'] == len(matches)
+    assert page['items'] == matches[1:2]
+    for term in ('%', '_'):
+        assert client.get(url, params={'query': term}).json()['total'] == 0
+    assert client.get(url, params={'query': '   ', 'limit': 200}).json() == full_page
+    assert client.get(url, params={'query': 'a' * 129}).status_code == 422
+
+
 def test_saved_schedule_archive_and_restore(client, monkeypatch):
     async def save_versions():
         async for session in get_session():
