@@ -121,7 +121,7 @@ Do not commit `.env` files, database credentials, or API tokens.
 - Molding, CNC, and finishing cycle times are per-part. Debinding and sintering times are per-lot.
 - Furnace loads are packed by compatible recipe and capacity. The model enforces part-specific stage precedence, resource non-overlap, and sequence-dependent setup times on discrete machines. Explicit routes can omit unsupported/unneeded stages from the current supported stage set.
 - Debinding vessel capacity and sintering furnace capacity are treated as lot limits. Work orders larger than the largest compatible vessel or furnace are rejected during preflight and must be split into smaller ERP work orders; the scheduler does not split a work order internally.
-- `Part.tool_id` represents a shared physical mold. `Resource.blackout_windows` contains absolute offline intervals in hours from the planning origin; expand recurring shifts and maintenance calendars into these windows before scheduling. Locked WIP uses `WorkOrder.locked_resource_id` and `locked_until_hour`. `COMPLETED` and `QUALITY_HOLD` orders are excluded from scheduling.
+- `Part.tool_id` represents a shared physical mold. `Resource.blackout_windows` contains offline intervals in hours from the planning origin. Administrators can [preview a recurring shift calendar](#shift-calendar-preview). Locked WIP uses `WorkOrder.locked_resource_id` and `locked_until_hour`. `COMPLETED` and `QUALITY_HOLD` orders are excluded from scheduling.
 - Each active work order is assigned to one plant; the solver will not teleport it between facilities. There is no inter-plant transfer-time model. The plant column added in migration `0004_work_order_plant` is nullable for upgrade safety, but existing active orders must be backfilled before scheduling or preflight returns a data error.
 - A deterministic feasible schedule is used as a fallback if CP-SAT reaches its time limit without finding an incumbent. Check the returned solver status and validate results on plant data; a fallback schedule is not a guarantee of globally optimal production performance.
 - At 300 or more active orders, IndoFlow skips the quadratic CP-SAT sequencing model and uses a deterministic due-date, priority, and remaining-work dispatch heuristic. This path is designed to return a feasible schedule quickly; it does not claim mathematical optimality.
@@ -143,3 +143,19 @@ Bootstrap an empty database with `POST /api/import/resources`, sending `applicat
 ```
 
 Use actual resource IDs, names, plants, stage, capacity, alloy and recipe qualifications, and setup times for each plant. The supported stages, alloys, and recipe IDs are defined in `domain.py` and `seed.py`; unmodeled values require a model change. Existing resource plant and stage cannot be changed through import. This endpoint does not replace omitted resources or calendars. Upload absolute blackout windows separately through `POST /api/import/calendar`, for example `{"rows":[{"resource_id":"press-1","blackout_windows":[[8,16]]}]}`. An empty windows array clears the resource calendar. ERP CSV then adds or updates work orders by work-order number; omitted orders are not deleted. Every response lists accepted counts and rejected rows. `GET /api/import/freshness` shows the latest 100 batches, including receipt and source times, counts, and row errors. Import timestamps are source watermarks, not proof that factory data is complete or current.
+
+### Shift calendar preview
+
+Send `POST /api/import/calendar/preview` with the admin token. The request describes weekly shifts in the resource's local time and dated closures with their UTC offsets. Weekdays run from `0` for Monday to `6` for Sunday. An end time earlier than the start crosses midnight. A full-day shift uses `00:00` to `24:00`.
+
+```json
+{
+  "timezone": "America/Chicago",
+  "model_hour_zero": "2026-12-07T00:00:00-06:00",
+  "coverage_end": "2026-12-14T00:00:00-06:00",
+  "shifts": [{"weekday": 0, "start": "22:00", "end": "06:00"}],
+  "closures": [{"start": "2026-12-08T02:00:00-06:00", "end": "2026-12-08T03:00:00-06:00"}]
+}
+```
+
+The response includes normalized UTC bounds, available hours, and blackout windows in model hours from `model_hour_zero`. The preview allows up to 1,000 hours at 15-minute resolution and leaves stored calendars and import history intact. The flat calendar import accepts relative windows and carries no coverage end.

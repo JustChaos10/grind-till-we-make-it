@@ -31,6 +31,7 @@ from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrde
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
+from shift_calendar import ShiftCalendar, expand_shift_calendar
 from solver import (
     CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
     ObjectiveProfile, SchedulingError, solve as run_solver,
@@ -535,6 +536,19 @@ async def import_calendar(request: Request, session: AsyncSession = Depends(get_
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON") from exc
     return await import_calendar_rows(session, payload, request.headers.get("x-source-timestamp"))
+
+
+@app.post("/api/import/calendar/preview", dependencies=[Depends(require_admin)])
+async def preview_shift_calendar(request: Request) -> dict:
+    body = await _read_import_body(request, "Shift calendar")
+    try:
+        calendar = ShiftCalendar.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    try:
+        return expand_shift_calendar(calendar)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
 
 
 @app.get("/api/import/freshness", dependencies=[Depends(require_api_access)])

@@ -33,6 +33,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `POST /api/seed?only_safe=true` | no body | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
 | `POST /api/import/resources` and `POST /api/import/calendar` | JSON rows | Row-level results for machine capability and calendar imports | Admin authentication. Production imports require `X-Source-Timestamp`. |
+| `POST /api/import/calendar/preview` | IANA time zone, planning range, weekly shifts, and closures | UTC range, available hours, and relative blackout windows | Admin authentication. Read-only. |
 
 ## B. `GET /api/flow-board`
 
