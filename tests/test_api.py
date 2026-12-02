@@ -244,6 +244,54 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     assert after == before
 
 
+def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch):
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        order_id, part_id = connection.execute(
+            "SELECT id, part_id FROM work_orders WHERE current_stage = 'Finishing' "
+            "AND status NOT IN ('COMPLETED', 'CANCELLED', 'QUALITY_HOLD') ORDER BY id LIMIT 1"
+        ).fetchone()
+        connection.execute("UPDATE work_orders SET status = 'COMPLETED' WHERE id != ?", (order_id,))
+        connection.execute("UPDATE work_orders SET quantity = 1 WHERE id = ?", (order_id,))
+        connection.execute("UPDATE parts SET cycle_times_mins = json_set(cycle_times_mins, '$.Finishing', 10) "
+                           "WHERE id = ?", (part_id,))
+
+    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '5')
+    optimize = '/api/schedule/optimize'
+    response = client.post(optimize, json={'time_limit_seconds': 1})
+    assert response.status_code == 200, response.text
+    selected = response.json()['comparison']['optimized']
+    assert selected['provenance']['planning_step_minutes'] == 5
+    schedule = client.get(f"/api/schedules/{selected['schedule_version_id']}").json()
+    operation, = schedule['operations']
+    assert operation['end_hour'] - operation['start_hour'] == pytest.approx(1 / 6)
+    pin = {'pin_operation_ids': [operation['id']], 'time_limit_seconds': 1}
+    response = client.post(optimize, json=pin)
+    assert response.status_code == 200, response.text
+    pin_id = response.json()['comparison']['optimized']['schedule_version_id']
+    pinned, = client.get(f'/api/schedules/{pin_id}').json()['operations']
+    assert (pinned['start_hour'], pinned['end_hour']) == (operation['start_hour'], operation['end_hour'])
+
+    response = client.post('/api/schedule/simulate', json={
+        'save_name': 'Fine-grid replay', 'rush_order_ids': [order_id], 'time_limit_seconds': 1,
+    }, headers={'Idempotency-Key': 'fine-grid-replay'})
+    assert response.status_code == 200, response.text
+    assert response.json()['provenance']['planning_step_minutes'] == 5
+    saved_id = response.json()['saved_scenario']['id']
+    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '15')
+    rejected = client.post(optimize, json=pin)
+    assert rejected.status_code == 409, rejected.text
+    assert 'planning resolution' in rejected.json()['detail']
+    assert client.post(optimize, json={'time_limit_seconds': 1}).json()[
+        'comparison']['optimized']['provenance']['planning_step_minutes'] == 15
+
+    replay = client.post('/api/schedule/replay', json={'schedule_id': saved_id})
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['provenance']['planning_step_minutes'] == 5
+    assert replay.json()['provenance']['reference']['planning_step_minutes'] == 5
+    assert replay.json()['provenance']['scenario']['planning_step_minutes'] == 5
+
+
 def test_optimize_preserves_a_pinned_operation_and_rejects_a_changed_snapshot(client):
     assert client.post('/api/seed').status_code == 200
     database = client.app.state.database_path

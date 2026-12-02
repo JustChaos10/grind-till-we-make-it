@@ -13,7 +13,8 @@ DISCRETE_STAGES = frozenset({"Molding", "CNC Machining", "Finishing", INSPECTION
 SITE_STAGE_PREFIX = "Site: "
 SEGMENTS = ("Aerospace", "Medical", "Automotive", "ECM")
 ALLOYS = ("MIM-17-4PH", "MIM-316L", "MIM-4605", "Ti-6Al-4V")
-TICKS_PER_HOUR = 4  # 15-minute solver resolution
+TICKS_PER_HOUR = 4  # 15-minute calendar input resolution
+MAX_PLANNING_HOURS = 1000
 TERMINAL_ORDER_STATUSES = frozenset({"COMPLETED", "CANCELLED"})
 UNSCHEDULABLE_ORDER_STATUSES = TERMINAL_ORDER_STATUSES | {"QUALITY_HOLD"}
 ORDER_STATUSES = UNSCHEDULABLE_ORDER_STATUSES | {"QUEUED", "IN_PROGRESS", "LATE_RISK"}
@@ -112,12 +113,43 @@ def route_for(order: OrderSpec, requires_machining: bool, process_route=None) ->
     return route[route.index(order.current_stage):]
 
 
-def hours_to_ticks(hours: float) -> int:
-    return max(0, math.ceil(hours * TICKS_PER_HOUR - 1e-9))
+@dataclass(frozen=True)
+class PlanningGrid:
+    step_minutes: int = 15
+
+    def __post_init__(self):
+        if type(self.step_minutes) is not int or self.step_minutes not in (5, 15):
+            raise ValueError("The planning step must be 5 or 15 minutes")
+
+    @property
+    def ticks_per_hour(self) -> int:
+        return 60 // self.step_minutes
+
+    def hours_to_ticks(self, hours: float) -> int:
+        return math.ceil(hours * self.ticks_per_hour - 1e-8)
+
+    def minutes_to_ticks(self, minutes: float) -> int:
+        return math.ceil(minutes / self.step_minutes - 1e-9)
+
+    def ticks_to_hours(self, ticks: int) -> float:
+        return round(ticks / self.ticks_per_hour, 9)
+
+    def includes_hour(self, hour: float) -> bool:
+        ticks = hour * self.ticks_per_hour
+        return abs(ticks - round(ticks)) <= 1e-8
+
+    def blackout_start_tick(self, hour: float) -> int:
+        return math.floor(hour * self.ticks_per_hour + 1e-8)
+
+    def next_open_tick(self, start: int, duration: int, resource) -> int:
+        for blackout_start, blackout_end in sorted(getattr(resource, "blackout_windows", None) or []):
+            if (start < self.hours_to_ticks(blackout_end)
+                    and start + duration > self.blackout_start_tick(blackout_start)):
+                start = self.hours_to_ticks(blackout_end)
+        return start
 
 
-def ticks_to_hours(ticks: int) -> float:
-    return round(ticks / TICKS_PER_HOUR, 2)
+DEFAULT_PLANNING_GRID = PlanningGrid()
 
 
 def stage_plants(plant, route, transfers):
@@ -130,13 +162,13 @@ def stage_plants(plant, route, transfers):
     return locations
 
 
-def transfer_ticks(order, stage: str) -> int:
+def transfer_ticks(order, stage: str, grid: PlanningGrid = DEFAULT_PLANNING_GRID) -> int:
     transfer = (getattr(order, "stage_transfers", None) or {}).get(stage)
-    return hours_to_ticks(transfer["hours"]) if transfer else 0
+    return grid.hours_to_ticks(transfer["hours"]) if transfer else 0
 
 
-def duration_ticks(order: OrderSpec, part, stage: str) -> int:
-    """Return run duration in 15-minute ticks.
+def duration_ticks(order: OrderSpec, part, stage: str, grid: PlanningGrid = DEFAULT_PLANNING_GRID) -> int:
+    """Return run duration rounded up to the planning grid.
 
     Discrete stages use per-part minutes. Debinding and sintering use fixed
     batch or lot cycles.
@@ -144,7 +176,7 @@ def duration_ticks(order: OrderSpec, part, stage: str) -> int:
     cycle_mins = float(part.cycle_times_mins[stage])
     if is_discrete_stage(stage):
         cycle_mins *= order.quantity
-    return max(1, math.ceil(cycle_mins / 15.0 - 1e-9))
+    return max(1, grid.minutes_to_ticks(cycle_mins))
 
 
 def eligible_resources(

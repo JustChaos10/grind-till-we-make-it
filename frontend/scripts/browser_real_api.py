@@ -107,7 +107,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     check_public_timeline = public_orders is not None
     expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
     expect(page.get_by_role('heading', name='No open work orders')).to_have_count(0)
-    check_accessibility(page, axe_script, 'populated flow board', private=True)
+    check_accessibility(page, axe_script, 'populated flow board', private=public_orders is None)
     capture_screen(page, screenshots, 'real-api-board')
 
     with page.expect_response(
@@ -124,9 +124,12 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
             'The selected outage machine was unused in the FIFO baseline.'
         )
     expect(page.get_by_text('Proposed model schedule ready')).to_be_visible(timeout=120000)
+    step_label = f"{int(os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES', '15'))} minutes"
+    page.get_by_text('Saved model versions', exact=True).click()
+    planning_details = page.locator('details', has_text='Saved model versions')
+    expect(planning_details.get_by_text(step_label, exact=True)).to_be_visible()
     if select_objective:
-        page.get_by_text('Saved model versions', exact=True).click()
-        check_planning_clock(page.locator('details', has_text='Saved model versions'))
+        check_planning_clock(planning_details)
     if check_public_timeline:
         check_operation_list(page, comparison['gantt']['optimized'][0]['wo_number'])
     timeline = page.get_by_role('region', name=TIMELINE_LABEL)
@@ -168,10 +171,12 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     if select_objective:
         page.get_by_label('Solver objective').select_option('due_dates')
     outage = run_scenario(page, [outage_resource_id], objective='due_dates' if select_objective else 'balanced')
+    page.get_by_text('Scenario solver details', exact=True).click()
+    scenario_details = page.locator('details', has_text='Scenario solver details')
+    expect(scenario_details.get_by_text(step_label, exact=True)).to_be_visible()
     if select_objective:
-        page.get_by_text('Scenario solver details', exact=True).click()
         expect(page.locator('p', has_text='Scenario solver ·')).to_contain_text('Prioritize due dates')
-        check_planning_clock(page.locator('details', has_text='Scenario solver details'))
+        check_planning_clock(scenario_details)
     expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
     expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()

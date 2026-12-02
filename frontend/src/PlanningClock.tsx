@@ -74,10 +74,17 @@ export function LocalOperationTime({
 export function PlanningClock({ provenance }: { provenance?: InputProvenance | null }) {
   const origin = provenance?.model_hour_zero
   const coverageEnd = provenance?.calendar_coverage_end
-  if (!origin && !coverageEnd) return null
+  const step = provenance?.planning_step_minutes
+  if (!origin && !coverageEnd && !step) return null
 
   return (
     <dl>
+      {step && (
+        <>
+          <dt>Planning resolution</dt>
+          <dd>{step} minutes</dd>
+        </>
+      )}
       {origin && (
         <>
           <dt>Planning hour zero</dt>

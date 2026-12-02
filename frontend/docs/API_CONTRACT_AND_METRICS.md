@@ -367,7 +367,7 @@ response reports the number of scored candidates and reserved operations in
 - `Debinding`, `Sintering` modeled durations are per-lot/batch.
 - Furnace compatibility uses alloy and recipe permissions. Same alloy doesn't universally mean same approved production recipe.
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.
-- Solver granularity: 15-minute ticks; API timeline rounds to decimal hours.
+- Solver granularity defaults to 15 minutes. `INDOFLOW_PLANNING_STEP_MINUTES=5` enables five-minute steps. Run provenance includes `planning_step_minutes`. Scenario replay keeps the saved resolution and uses 15 minutes for older runs. Pins and freeze windows require a source schedule at the current resolution. The API represents timeline values as decimal hours.
 - Scenario calculations represent a planning counterfactual on simulated assumptions, not an industrial digital twin that has been calibrated to plant logs.
 - For workloads that exceed the model construction budget, the solver uses heuristic dispatch. A dispatch result gives no proof of optimality.
 

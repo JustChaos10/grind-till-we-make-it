@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import re
 import time
 from dataclasses import replace
@@ -11,12 +10,11 @@ from typing import Literal
 from ortools.sat.python import cp_model
 
 from domain import (
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, is_discrete_stage,
-    hours_to_ticks, route_for, stage_plants, ticks_to_hours, transfer_ticks,
+    DEFAULT_PLANNING_GRID, MAX_PLANNING_HOURS, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
+    PlanningGrid, duration_ticks, eligible_resources, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
-MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
 CP_SAT_MODEL_UNIT_BUDGET = 30_000
 CP_SAT_SEARCH_WORKERS = 4
@@ -33,33 +31,18 @@ class SchedulingError(RuntimeError):
     pass
 
 
-def _next_open_tick(start: int, duration: int, resource) -> int:
-    """Move an uninterruptible operation past any overlapping blackout."""
-    windows = sorted(getattr(resource, "blackout_windows", None) or [])
-    while True:
-        moved = False
-        for blackout_start, blackout_end in windows:
-            start_tick = hours_to_ticks(float(blackout_start))
-            end_tick = hours_to_ticks(float(blackout_end))
-            if start < end_tick and start + duration > start_tick:
-                start = end_tick
-                moved = True
-        if not moved:
-            return start
-
-
-def _add_blackout_constraints(model, start, end, resource, literal, prefix: str) -> None:
+def _add_blackout_constraints(model, start, end, resource, literal, prefix: str, grid: PlanningGrid) -> None:
     for index, (blackout_start, blackout_end) in enumerate(getattr(resource, "blackout_windows", None) or []):
         before = model.NewBoolVar(f"before_blackout_{prefix}_{index}")
-        model.Add(end <= hours_to_ticks(float(blackout_start))).OnlyEnforceIf([literal, before])
-        model.Add(start >= hours_to_ticks(float(blackout_end))).OnlyEnforceIf([literal, before.Not()])
+        model.Add(end <= grid.blackout_start_tick(float(blackout_start))).OnlyEnforceIf([literal, before])
+        model.Add(start >= grid.hours_to_ticks(float(blackout_end))).OnlyEnforceIf([literal, before.Not()])
 
 
 def _safe_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", value)
 
 
-def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, batch_records, batch_resource):
+def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, batch_records, batch_resource, grid: PlanningGrid):
     """Create a feasible list-schedule to seed CP-SAT's search."""
     order_map = {order.id: order for order in orders}
     order_nodes = {}
@@ -85,7 +68,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
         for previous, following in zip(route, route[1:]):
             edges = predecessors[order_nodes[(order.id, following)]]
             source = order_nodes[(order.id, previous)]
-            edges[source] = max(edges.get(source, 0), transfer_ticks(order, following))
+            edges[source] = max(edges.get(source, 0), transfer_ticks(order, following, grid))
 
     # Include every resource used by any operation, then initialize CNC setup state.
     resource_ids = set()
@@ -103,7 +86,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     for order in orders:
         if order.locked_resource_id and order.locked_until_hour > 0:
             free_at[order.locked_resource_id] = max(
-                free_at.get(order.locked_resource_id, 0), hours_to_ticks(order.locked_until_hour)
+                free_at.get(order.locked_resource_id, 0), grid.hours_to_ticks(order.locked_until_hour)
             )
     while len(completed) < len(node_orders):
         ready = [node for node in node_orders if node not in completed and predecessors[node].keys() <= completed]
@@ -146,7 +129,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                         and resource_id in last_part
                         and last_part[resource_id] != part.id
                     ):
-                        setup = math.ceil(resource.setup_changeover_mins / 15)
+                        setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
                     if candidate_node[2] == "Molding" and part.tool_id:
                         tool = part.tool_id
                 earliest = max(predecessor_end, free_at[resource_id] + setup)
@@ -156,8 +139,8 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                     candidate_node[0] == "order"
                     and candidate_node[2] == order_map[candidate_node[1]].current_stage
                 ):
-                    earliest = max(earliest, hours_to_ticks(order_map[candidate_node[1]].locked_until_hour))
-                earliest = _next_open_tick(earliest, duration, resource)
+                    earliest = max(earliest, grid.hours_to_ticks(order_map[candidate_node[1]].locked_until_hour))
+                earliest = grid.next_open_tick(earliest, duration, resource)
                 feasible_choices.append((
                     earliest, urgency(candidate_node), str(candidate_node), resource_id,
                     candidate_node, duration,
@@ -179,20 +162,20 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     return times, order_nodes
 
 
-def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained=()):
+def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=()):
     free_at = {resource.id: 0 for resource in available}
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
     for order in ordered_orders:
         if order.locked_resource_id:
             free_at[order.locked_resource_id] = max(
-                free_at.get(order.locked_resource_id, 0), hours_to_ticks(order.locked_until_hour)
+                free_at.get(order.locked_resource_id, 0), grid.hours_to_ticks(order.locked_until_hour)
             )
 
     orders_by_id = {order.id: order for order in ordered_orders}
     retained_by_operation = {(op.work_order_id, op.stage): op for op in retained}
     for op in sorted(retained, key=lambda op: op.end_hour):
-        end = hours_to_ticks(op.end_hour)
+        end = grid.hours_to_ticks(op.end_hour)
         free_at[op.resource_id] = max(free_at[op.resource_id], end)
         part = parts_by_id[orders_by_id[op.work_order_id].part_id]
         if is_discrete_stage(op.stage):
@@ -209,9 +192,9 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
             retained_op = retained_by_operation.get((order.id, stage))
             if retained_op is not None:
                 operations.append(retained_op)
-                ready = hours_to_ticks(retained_op.end_hour)
+                ready = grid.hours_to_ticks(retained_op.end_hour)
                 continue
-            ready += transfer_ticks(order, stage)
+            ready += transfer_ticks(order, stage, grid)
             candidates = eligible_resources(
                 available, part, stage, plant=plant, quantity=order.quantity
             )
@@ -235,13 +218,13 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
                     and resource.id in last_part
                     and last_part[resource.id] != part.id
                 ):
-                    setup = math.ceil(resource.setup_changeover_mins / 15)
+                    setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
                 start = max(ready, free_at[resource.id] + setup)
                 if stage == order.current_stage:
-                    start = max(start, hours_to_ticks(order.locked_until_hour))
+                    start = max(start, grid.hours_to_ticks(order.locked_until_hour))
                 if stage == "Molding" and part.tool_id:
                     start = max(start, tool_free_at.get(part.tool_id, 0))
-                start = _next_open_tick(start, duration, resource)
+                start = grid.next_open_tick(start, duration, resource)
                 choices.append((start, resource.id))
             start, resource_id = min(choices)
             end = start + duration
@@ -254,8 +237,8 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained
                 work_order_id=order.id,
                 resource_id=resource_id,
                 stage=stage,
-                start_hour=ticks_to_hours(start),
-                end_hour=ticks_to_hours(end),
+                start_hour=grid.ticks_to_hours(start),
+                end_hour=grid.ticks_to_hours(end),
                 batch_id=f"SCALE-{order.id}" if stage == "Sintering" else None,
             ))
             ready = end
@@ -305,7 +288,7 @@ def _pin_dependencies(durations, pins, source):
 
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
-    pins=(), source=(), calendar_coverage_hours: float | None = None,
+    grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
 ) -> ScheduleResult:
     """Score bounded dispatch candidates with the same objective as CP-SAT."""
     started = time.perf_counter()
@@ -314,13 +297,13 @@ def _solve_scale_fallback(
         part = parts_by_id[order.part_id]
         route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
         plants = stage_plants(order.plant, route, order.stage_transfers)
-        durations[order.id] = [(stage, duration_ticks(order, part, stage), plants[stage]) for stage in route]
+        durations[order.id] = [(stage, duration_ticks(order, part, stage, grid), plants[stage]) for stage in route]
     work = {
-        order.id: sum(duration + transfer_ticks(order, stage) for stage, duration, _ in durations[order.id])
+        order.id: sum(duration + transfer_ticks(order, stage, grid) for stage, duration, _ in durations[order.id])
         for order in orders
     }
     weights = OBJECTIVE_WEIGHTS[objective_profile]
-    due_ticks = {order.id: math.ceil(order.due_date_hours * 4 - 1e-9) for order in orders}
+    due_ticks = {order.id: grid.hours_to_ticks(order.due_date_hours) for order in orders}
     rankings = {
         "earliest_due": lambda order: (order.due_date_hours, -order.priority, work[order.id]),
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
@@ -345,7 +328,7 @@ def _solve_scale_fallback(
         retained = _pin_dependencies(durations, pins, source)
         completed = {}
         for op in source:
-            end = hours_to_ticks(op.end_hour)
+            end = grid.hours_to_ticks(op.end_hour)
             completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), end)
         best = (score_candidate(completed), source, "source_schedule")
 
@@ -357,10 +340,10 @@ def _solve_scale_fallback(
         if fingerprint in attempted:
             continue
         attempted.add(fingerprint)
-        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations, retained)
+        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations, grid, retained)
         if (
             pins and calendar_coverage_hours is not None
-            and ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours
+            and grid.ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours
         ):
             continue
         score = score_candidate(completed)
@@ -475,6 +458,7 @@ def solve(
     pinned_operations: tuple[OperationResult, ...] = (),
     pin_source_operations: tuple[OperationResult, ...] = (),
     calendar_coverage_hours: float | None = None,
+    grid: PlanningGrid = DEFAULT_PLANNING_GRID,
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -492,13 +476,14 @@ def solve(
     for pin in pinned_operations:
         if (pin.batch_id is not None) != (pin.stage == "Sintering"):
             raise SchedulingError("A sintering pin must identify its saved furnace batch")
-        if any(ticks_to_hours(hours_to_ticks(hour)) != hour for hour in (pin.start_hour, pin.end_hour)):
-            raise SchedulingError("Pinned hours must match the 15-minute planning grid")
+        if any(not grid.includes_hour(hour) for hour in (pin.start_hour, pin.end_hour)):
+            raise SchedulingError(f"Pinned hours must match the {grid.step_minutes}-minute planning grid")
     if pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
         return _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
-            pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
+            grid=grid, pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
         )
+    horizon_ticks = MAX_PLANNING_HOURS * grid.ticks_per_hour
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}
@@ -515,7 +500,7 @@ def solve(
             )
     for resource_id, locked_until in resource_lock_hours.items():
         if resource_id in intervals_by_resource:
-            lock_end = hours_to_ticks(locked_until)
+            lock_end = grid.hours_to_ticks(locked_until)
             intervals_by_resource[resource_id].append(
                 model.NewIntervalVar(0, lock_end, lock_end, f"lock_{_safe_name(resource_id)}")
             )
@@ -527,9 +512,9 @@ def solve(
         routes[order.id] = route
         plants_by_order[order.id] = stage_plants(order.plant, route, order.stage_transfers)
         for stage in route:
-            start = model.NewIntVar(0, MAX_TIME_TICKS, f"s_{order.id}_{_safe_name(stage)}")
-            end = model.NewIntVar(0, MAX_TIME_TICKS, f"e_{order.id}_{_safe_name(stage)}")
-            duration = duration_ticks(order, part, stage)
+            start = model.NewIntVar(0, horizon_ticks, f"s_{order.id}_{_safe_name(stage)}")
+            end = model.NewIntVar(0, horizon_ticks, f"e_{order.id}_{_safe_name(stage)}")
+            duration = duration_ticks(order, part, stage, grid)
             # Furnace orders share one batch end. Its common run time is
             # applied after recipe-compatible members are packed below.
             if stage != "Sintering":
@@ -558,7 +543,7 @@ def solve(
             )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
-                task["locked_until_tick"] = hours_to_ticks(order.locked_until_hour)
+                task["locked_until_tick"] = grid.hours_to_ticks(order.locked_until_hour)
                 model.Add(task["start"] >= task["locked_until_tick"])
             if not candidates:
                 compatible_but_undersized = (
@@ -583,7 +568,7 @@ def solve(
                 task["assign"][resource.id] = use
                 task["intervals"][resource.id] = interval
                 intervals_by_resource[resource.id].append(interval)
-                _add_blackout_constraints(model, task["start"], task["end"], resource, use, order.id)
+                _add_blackout_constraints(model, task["start"], task["end"], resource, use, order.id, grid)
                 if stage == "Molding" and part.tool_id:
                     intervals_by_tool.setdefault(part.tool_id, []).append(interval)
                 choices.append(use)
@@ -593,8 +578,8 @@ def solve(
                 assignment = task["assign"].get(pin.resource_id)
                 if assignment is None:
                     raise SchedulingError("A pinned resource is ineligible for its operation")
-                start_tick = hours_to_ticks(pin.start_hour)
-                end_tick = hours_to_ticks(pin.end_hour)
+                start_tick = grid.hours_to_ticks(pin.start_hour)
+                end_tick = grid.hours_to_ticks(pin.end_hour)
                 model.Add(task["start"] == start_tick)
                 model.Add(task["end"] == end_tick)
                 model.Add(assignment == 1)
@@ -678,7 +663,7 @@ def solve(
                     order = order_map[order_id]
                     if order.current_stage == "Sintering" and (
                         (order.locked_resource_id and order.locked_resource_id != pin.resource_id)
-                        or hours_to_ticks(order.locked_until_hour) > hours_to_ticks(pin.start_hour)
+                        or grid.hours_to_ticks(order.locked_until_hour) > grid.hours_to_ticks(pin.start_hour)
                     ):
                         raise SchedulingError("A pinned furnace batch conflicts with a work order lock")
                     part = parts_by_id[order.part_id]
@@ -690,11 +675,11 @@ def solve(
                     f"No compatible furnace has capacity for {batch['load']} parts of recipe {recipe_id}"
                 )
             duration = max(task_vars[(oid, "Sintering")]["duration"] for oid in batch["orders"])
-            start = model.NewIntVar(0, MAX_TIME_TICKS, f"batch_s_{safe_recipe}_{slot}")
-            end = model.NewIntVar(0, MAX_TIME_TICKS, f"batch_e_{safe_recipe}_{slot}")
+            start = model.NewIntVar(0, horizon_ticks, f"batch_s_{safe_recipe}_{slot}")
+            end = model.NewIntVar(0, horizon_ticks, f"batch_e_{safe_recipe}_{slot}")
             model.Add(end == start + duration)
             if pin is not None:
-                start_tick, end_tick = hours_to_ticks(pin.start_hour), hours_to_ticks(pin.end_hour)
+                start_tick, end_tick = grid.hours_to_ticks(pin.start_hour), grid.hours_to_ticks(pin.end_hour)
                 if end_tick - start_tick != duration:
                     raise SchedulingError("A pinned furnace batch has a different cycle duration")
                 model.Add(start == start_tick)
@@ -717,7 +702,7 @@ def solve(
                 intervals_by_resource[resource.id].append(interval)
                 _add_blackout_constraints(
                     model, start, end, resource, use,
-                    f"batch_{safe_recipe}_{slot}_{_safe_name(resource.id)}",
+                    f"batch_{safe_recipe}_{slot}_{_safe_name(resource.id)}", grid,
                 )
             model.AddExactlyOne(choices)
             batch_resource[key] = resource_choices
@@ -736,7 +721,7 @@ def solve(
         for previous, following in zip(route, route[1:]):
             model.Add(
                 task_vars[(order.id, following)]["start"]
-                >= task_vars[(order.id, previous)]["end"] + transfer_ticks(order, following)
+                >= task_vars[(order.id, previous)]["end"] + transfer_ticks(order, following, grid)
             )
 
     # Resource exclusivity and transition setup. Circuits encode immediate
@@ -785,7 +770,7 @@ def solve(
                 second_part = parts_by_id[order_map[second_id].part_id]
                 setup_ticks = (
                     0 if first_part.id == second_part.id
-                    else math.ceil(resource.setup_changeover_mins / 15)
+                    else grid.minutes_to_ticks(resource.setup_changeover_mins)
                 )
                 model.Add(second["start"] >= first["end"] + setup_ticks).OnlyEnforceIf(arc)
         model.AddCircuit(arcs)
@@ -805,21 +790,21 @@ def solve(
         if not route:
             continue
         completion = task_vars[(order.id, route[-1])]["end"]
-        due_ticks = math.ceil(order.due_date_hours * 4 - 1e-9)
-        late = model.NewIntVar(0, MAX_TIME_TICKS + max(0, -due_ticks), f"late_{order.id}")
+        due_ticks = grid.hours_to_ticks(order.due_date_hours)
+        late = model.NewIntVar(0, horizon_ticks + max(0, -due_ticks), f"late_{order.id}")
         model.AddMaxEquality(late, [completion - due_ticks, model.NewConstant(0)])
         late_vars[order.id] = late
         end_vars.append(completion)
         objective_terms.append(late * order.priority * weights["weighted_tardiness"])
         objective_terms.append(completion * weights["total_completion"])
-    makespan = model.NewIntVar(0, MAX_TIME_TICKS, "makespan")
+    makespan = model.NewIntVar(0, horizon_ticks, "makespan")
     if end_vars:
         model.AddMaxEquality(makespan, end_vars)
     objective_terms.append(makespan * weights["makespan"])
     model.Minimize(sum(objective_terms))
 
     hint_times, hint_order_nodes = _greedy_schedule_hints(
-        orders, parts_by_id, available, task_vars, routes, batch_records, batch_resource
+        orders, parts_by_id, available, task_vars, routes, batch_records, batch_resource, grid,
     )
     for order in orders:
         for stage in routes[order.id]:
@@ -858,7 +843,7 @@ def solve(
             continue
         completion = hint_times[hint_order_nodes[(order.id, route[-1])]][1]
         hinted_makespan = max(hinted_makespan, completion)
-        due_ticks = math.ceil(order.due_date_hours * 4 - 1e-9)
+        due_ticks = grid.hours_to_ticks(order.due_date_hours)
         model.AddHint(late_vars[order.id], max(0, completion - due_ticks))
     model.AddHint(makespan, hinted_makespan)
 
@@ -873,7 +858,7 @@ def solve(
     use_greedy = status not in (cp_model.OPTIMAL, cp_model.FEASIBLE)
     if use_greedy and any(
         hint_times[hint_order_nodes[key]]
-        != (hours_to_ticks(pin.start_hour), hours_to_ticks(pin.end_hour), pin.resource_id)
+        != (grid.hours_to_ticks(pin.start_hour), grid.hours_to_ticks(pin.end_hour), pin.resource_id)
         for key, pin in pins.items()
     ):
         raise SchedulingError("The solver did not find a schedule that preserves every pin within the time limit")
@@ -910,8 +895,8 @@ def solve(
                 work_order_id=order.id,
                 resource_id=resource_id,
                 stage=stage,
-                start_hour=ticks_to_hours(start_tick),
-                end_hour=ticks_to_hours(end_tick),
+                start_hour=grid.ticks_to_hours(start_tick),
+                end_hour=grid.ticks_to_hours(end_tick),
                 batch_id=batch_id,
             ))
 

@@ -27,7 +27,7 @@ def calculate_metrics(orders: list[OrderSpec], resources, operations: list[Opera
         )
     late_ids = sorted(
         order_id for order_id, end in completion_ticks.items()
-        if end > order_map[order_id].due_date_hours
+        if end - order_map[order_id].due_date_hours > 1e-9
     )
     horizon = max(completion_ticks.values(), default=0.0)
     avg_wip_age = sum(

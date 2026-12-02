@@ -59,6 +59,7 @@ export type Metrics = {
 }
 
 export type InputProvenance = {
+  planning_step_minutes?: 5 | 15
   input_snapshot_id: string
   captured_at: string
   metric_definition_version: string

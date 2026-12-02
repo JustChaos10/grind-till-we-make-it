@@ -28,8 +28,9 @@ from admin_accounts import configured_accounts, named_actor
 from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
-    ALLOYS, INSPECTION_STAGE, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, default_route, factory_code, is_site_stage,
+    ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
+    TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
+    PlanningGrid, default_route, factory_code, is_site_stage,
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -44,7 +45,7 @@ from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
     ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, solve as run_solver,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
@@ -69,12 +70,20 @@ CYCLE_TIME_COLUMNS = {
 }
 
 
+def configured_planning_grid() -> PlanningGrid:
+    minutes = os.getenv("INDOFLOW_PLANNING_STEP_MINUTES", str(DEFAULT_PLANNING_GRID.step_minutes)).strip()
+    if minutes not in {"5", "15"}:
+        raise RuntimeError("INDOFLOW_PLANNING_STEP_MINUTES must be 5 or 15")
+    return PlanningGrid(int(minutes))
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
     admin_accounts = configured_accounts()
     configured_erp_feed()
     configured_release_codes()
+    configured_planning_grid()
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
         if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
@@ -135,7 +144,7 @@ class FlowBoardResponse(StrictModel):
 
 class FreezeWindow(StrictModel):
     source_schedule_id: str = Field(min_length=1, max_length=80)
-    before_hour: float = Field(gt=0, le=MAX_TIME_TICKS / TICKS_PER_HOUR, multiple_of=1 / TICKS_PER_HOUR)
+    before_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
 
 
 class OptimizeRequest(StrictModel):
@@ -155,8 +164,8 @@ class OptimizeRequest(StrictModel):
 
 class ResourceOutage(StrictModel):
     resource_id: str = Field(min_length=1, max_length=80)
-    start_hour: float = Field(ge=0, lt=MAX_TIME_TICKS / TICKS_PER_HOUR, multiple_of=1 / TICKS_PER_HOUR)
-    end_hour: float = Field(gt=0, le=MAX_TIME_TICKS / TICKS_PER_HOUR, multiple_of=1 / TICKS_PER_HOUR)
+    start_hour: float = Field(ge=0, lt=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
+    end_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
 
     @model_validator(mode="after")
     def end_follows_start(self) -> ResourceOutage:
@@ -169,7 +178,7 @@ class OrderOverride(StrictModel):
     work_order_id: str = Field(min_length=1, max_length=80)
     quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
     due_date_hours: float | None = Field(
-        default=None, ge=-MAX_TIME_TICKS / TICKS_PER_HOUR, le=MAX_TIME_TICKS / TICKS_PER_HOUR,
+        default=None, ge=-MAX_PLANNING_HOURS, le=MAX_PLANNING_HOURS,
         multiple_of=1 / TICKS_PER_HOUR,
     )
     priority: int | None = Field(default=None, ge=1, le=5)
@@ -1218,16 +1227,23 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
 
 
 def _validate_generated_schedule(
-    result, orders, parts, resources, *, unavailable_resource_ids=None, calendar_coverage=None,
+    result, orders, parts, resources, *, grid, unavailable_resource_ids=None, calendar_coverage=None,
 ) -> None:
     """Reject solver output before exposing it or persisting a schedule run."""
     try:
+        if any(
+            not grid.includes_hour(hour)
+            for operation in result.operations
+            for hour in (operation.start_hour, operation.end_hour)
+        ):
+            raise ScheduleValidationError("Operation is outside the planning grid")
         validate_schedule_rows(
             result.operations,
             orders,
             parts,
             resources,
             unavailable_resource_ids=unavailable_resource_ids,
+            grid=grid,
         )
     except (ScheduleValidationError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(
@@ -1261,7 +1277,7 @@ async def optimize(
 
 
 async def _load_operation_pins(
-    session: AsyncSession, request: OptimizeRequest, snapshot_id: str,
+    session: AsyncSession, request: OptimizeRequest, snapshot_id: str, grid: PlanningGrid,
 ) -> tuple[dict, tuple[OperationResult, ...]]:
     freeze = request.freeze_window
     operation_ids = request.pin_operation_ids
@@ -1284,6 +1300,8 @@ async def _load_operation_pins(
         raise HTTPException(status_code=422, detail="Pins must come from a saved FIFO or optimized schedule")
     if (version.provenance or {}).get("input_snapshot_id") != snapshot_id:
         raise HTTPException(status_code=409, detail="Pinned operations belong to a different factory snapshot")
+    if (version.provenance or {}).get("planning_step_minutes", DEFAULT_PLANNING_GRID.step_minutes) != grid.step_minutes:
+        raise HTTPException(status_code=409, detail="Pinned operations use a different planning resolution")
     if freeze is not None:
         rows = (await session.scalars(
             select(ScheduledOperation)
@@ -1331,12 +1349,12 @@ def _saved_operation(row: ScheduledOperation) -> OperationResult:
     return OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour, row.batch_id)
 
 
-def _validate_pin_source(operations, specs, parts, resources, coverage_hours):
+def _validate_pin_source(operations, specs, parts, resources, coverage_hours, grid):
     try:
-        validate_schedule_rows(operations, specs, parts, resources)
+        validate_schedule_rows(operations, specs, parts, resources, grid=grid)
     except (ScheduleValidationError, ValueError, TypeError, KeyError) as exc:
         raise HTTPException(status_code=422, detail="The saved pin source failed schedule validation") from exc
-    if any(hour * TICKS_PER_HOUR % 1 for op in operations for hour in (op.start_hour, op.end_hour)):
+    if any(not grid.includes_hour(hour) for op in operations for hour in (op.start_hour, op.end_hour)):
         raise HTTPException(status_code=422, detail="The saved pin source has times outside the scheduling grid")
     if coverage_hours is not None and any(op.end_hour > coverage_hours for op in operations):
         raise HTTPException(status_code=422, detail="The saved pin source extends past the current calendar coverage")
@@ -1344,6 +1362,7 @@ def _validate_pin_source(operations, specs, parts, resources, coverage_hours):
 
 async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
     """Save and compare FIFO ERP and optimized CP-SAT schedules."""
+    grid = configured_planning_grid()
     resources, parts, work_orders = await _load_factory(session)
     calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
     input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
@@ -1355,7 +1374,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     pin_source: tuple[OperationResult, ...] = ()
     coverage_hours = calendar_coverage["coverage_hours"] if calendar_coverage else None
     if request.pin_operation_ids or request.freeze_window is not None:
-        pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id)
+        pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id, grid)
         try:
             use_dispatch = len(pins) > MAX_OPERATION_PINS or await solve_pool.run(
                 lambda: exceeds_cp_sat_model_budget(specs, resources, part_map),
@@ -1370,13 +1389,14 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
 
     def make_runs():
         if pin_source:
-            _validate_pin_source(pin_source, specs, parts, resources, coverage_hours)
+            _validate_pin_source(pin_source, specs, parts, resources, coverage_hours, grid)
         return (
-            _timed_schedule(run_baseline, specs, resources, part_map),
+            _timed_schedule(run_baseline, specs, resources, part_map, grid=grid),
             _timed_schedule(
                 run_solver, specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
                 pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
+                grid=grid,
             ),
         )
 
@@ -1386,11 +1406,11 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     baseline_result, baseline_ms = baseline_run
     optimized_result, optimized_ms = optimized_run
-    _validate_generated_schedule(baseline_result, specs, parts, resources, calendar_coverage=calendar_coverage)
-    _validate_generated_schedule(optimized_result, specs, parts, resources, calendar_coverage=calendar_coverage)
+    _validate_generated_schedule(baseline_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
+    _validate_generated_schedule(optimized_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
     common = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
-    baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, baseline=True)}
-    optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms)}
+    baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, grid=grid, baseline=True)}
+    optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms, grid=grid)}
     if pin_provenance is not None:
         times = {(op.work_order_id, op.stage): (op.resource_id, op.start_hour, op.end_hour)
                  for op in optimized_result.operations}
@@ -1449,7 +1469,7 @@ def _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resourc
     return provenance
 
 
-def _solver_provenance(result, elapsed_ms, *, baseline=False):
+def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
     cp_status = None if baseline else result.metrics["cp_sat_status"]
     solver_status = "HEURISTIC" if baseline else result.metrics["solver_status"]
     method = "HEURISTIC" if "FALLBACK" in solver_status else "CP_SAT"
@@ -1460,6 +1480,7 @@ def _solver_provenance(result, elapsed_ms, *, baseline=False):
         "cp_sat_status": cp_status,
         "feasible": True,
         "solve_elapsed_ms": elapsed_ms,
+        "planning_step_minutes": grid.step_minutes,
         "objective_profile": profile,
         "objective_value": None if baseline else result.metrics.get("objective_value"),
         "objective_lower_bound": None if baseline else result.metrics.get("objective_lower_bound"),
@@ -1522,15 +1543,16 @@ async def replay_scenario(
             factory = await load_replay_snapshot(session, saved_snapshot, snapshot_version)
             captured_at = provenance.get("captured_at")
         try:
+            grid = PlanningGrid(provenance.get("planning_step_minutes", DEFAULT_PLANNING_GRID.step_minutes))
             inputs = ScenarioRequest.model_validate({
                 **saved_inputs,
                 "objective_profile": provenance.get("objective_profile"),
                 "time_limit_seconds": request.time_limit_seconds or provenance.get("scenario_time_limit_seconds", 3.0),
                 "save_name": None,
             })
-        except ValidationError as exc:
+        except ValueError as exc:
             raise HTTPException(409, "This scenario uses incompatible saved inputs") from exc
-        response = await _simulate_run(inputs, session, factory=factory, captured_at=captured_at)
+        response = await _simulate_run(inputs, session, factory=factory, captured_at=captured_at, grid=grid)
         return {
             **response,
             "replayed_scenario": {
@@ -1548,8 +1570,10 @@ async def _simulate_run(
     *,
     factory: tuple[list[Resource], list[Part], list[WorkOrder]] | None = None,
     captured_at: str | None = None,
+    grid: PlanningGrid | None = None,
 ) -> dict:
     """Report the what-if impact and stage a schedule pair when saving."""
+    grid = grid or configured_planning_grid()
     resources, parts, work_orders = factory if factory is not None else await _load_factory(session)
     calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
     snapshot_payload = factory_snapshot_payload(resources, parts, work_orders)
@@ -1617,12 +1641,14 @@ async def _simulate_run(
             _timed_schedule(
                 run_solver, original_specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
+                grid=grid,
             ),
             _timed_schedule(
                 run_solver, scenario_specs, scenario_resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
                 objective_profile=request.objective_profile,
+                grid=grid,
             ),
         ))
     except (SchedulingError, ValueError) as exc:
@@ -1630,7 +1656,7 @@ async def _simulate_run(
 
     reference, reference_ms = reference_run
     scenario, scenario_ms = scenario_run
-    _validate_generated_schedule(reference, original_specs, parts, resources, calendar_coverage=calendar_coverage)
+    _validate_generated_schedule(reference, original_specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
     _validate_generated_schedule(
         scenario,
         scenario_specs,
@@ -1638,6 +1664,7 @@ async def _simulate_run(
         scenario_resources,
         unavailable_resource_ids=set(request.down_resource_ids),
         calendar_coverage=calendar_coverage,
+        grid=grid,
     )
 
     original_by_id = {order.id: order for order in original_specs}
@@ -1676,8 +1703,9 @@ async def _simulate_run(
         "demand_spike_pct": request.demand_spike_pct,
     }
     input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
-    reference_provenance = _solver_provenance(reference, reference_ms)
-    scenario_provenance = _solver_provenance(scenario, scenario_ms)
+    input_provenance["planning_step_minutes"] = grid.step_minutes
+    reference_provenance = _solver_provenance(reference, reference_ms, grid=grid)
+    scenario_provenance = _solver_provenance(scenario, scenario_ms, grid=grid)
     saved_scenario = None
     if request.save_name is not None:
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)

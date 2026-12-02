@@ -1,12 +1,15 @@
 from __future__ import annotations
 
 import random
+from dataclasses import replace
 
 import pytest
 
-from domain import OrderSpec
+from baseline import schedule as schedule_fifo
+from domain import OrderSpec, PlanningGrid, eligible_resources
 from seed import make_parts, make_resources, make_work_orders
 from solver import SchedulingError, solve
+from validator import validate_schedule_rows
 
 
 def _small_factory():
@@ -30,6 +33,30 @@ def _small_factory():
         if order.current_stage == "Molding" and part_map[order.part_id].requires_machining
     )
     return resources, part_map, specs, full_route_index
+
+
+@pytest.mark.parametrize("method", ["fifo", "cp_sat", "dispatch"])
+@pytest.mark.parametrize("step, expected", [(5, (5 / 12, 7 / 12)), (15, (0.5, 0.75))])
+def test_planning_grid_covers_non_aligned_blackouts(method, step, expected, monkeypatch):
+    resources, parts, specs, index = _small_factory()
+    order = replace(specs[index], current_stage="Finishing", quantity=1)
+    part = parts[order.part_id]
+    part.cycle_times_mins["Finishing"] = 10
+    resource = eligible_resources(resources, part, "Finishing", plant=order.plant)[0]
+    resource.blackout_windows = [[0.15, 0.34]]
+    grid = PlanningGrid(step)
+
+    if method == "fifo":
+        result = schedule_fifo([order], [resource], parts, grid=grid)
+    else:
+        if method == "dispatch":
+            monkeypatch.setattr("solver.CP_SAT_MODEL_UNIT_BUDGET", 0)
+        result = solve([order], [resource], parts, time_limit_seconds=1, grid=grid)
+        assert result.metrics["solver_status"] == ("OPTIMAL" if method == "cp_sat" else "HEURISTIC_SCALE_FALLBACK")
+
+    operation, = result.operations
+    assert (operation.start_hour, operation.end_hour) == pytest.approx(expected)
+    validate_schedule_rows(result.operations, [order], list(parts.values()), [resource], grid=grid)
 
 
 @pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])

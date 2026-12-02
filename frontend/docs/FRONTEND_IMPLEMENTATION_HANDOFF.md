@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Plants can opt in to five-minute scheduling with `INDOFLOW_PLANNING_STEP_MINUTES=5`. The app records the grid for saved runs and scenarios, uses it for replay, and checks pins against the current grid. The default remains 15 minutes. Verified with 133 backend and 84 frontend tests, Ruff, frontend lint, a production build, and the populated Edge comparison, outage, and reset at five-minute resolution. The public run scheduled all 100 orders and passed axe and the measured contrast follow-up.
+
 - The optimizer selects CP-SAT by estimated model size. Simple 301-order workloads use CP-SAT, and dense changeover cases can use bounded dispatch below 300 orders. Both paths retain the schedule feasibility checks. The 100-order public textile Edge run returned CP_SAT and passed the outage, comparison, reset and accessibility checks. All 126 backend tests and Ruff passed, including a 1,000-order stress case.
 
 - Factory planners can add site-defined discrete steps to SKU routes. Imports validate per-part cycle times and plant and alloy qualifications. Scheduling applies route order, availability and current work locks to these steps. The flow board and Gantt show the configured stages. Verified with 124 backend tests, 84 frontend tests, Ruff, frontend lint, the production build and an isolated real-API Edge run that imported a new work center and checked its queue and keyboard help.
@@ -17,7 +19,7 @@
 
 - ERP orders can specify future transfers between plants. FIFO, CP-SAT, and large-workload dispatch reserve the transit time and use qualified resources at the destination. Work order details show the plan. Migration `0018_stage_transfers` preserves existing orders and adds transfer data to new replay snapshots. Targeted routing, qualification, and import tests passed with frontend lint, build, and 83 frontend tests.
 
-- Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule. The 15-minute resolution applies.
+- Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule.
 
 - ERP imports can split a new queued order into capacity-bound lots when the CSV row opts in. Preview reports the number of lots, and work-order search exposes the shared source order. Repeat imports preserve the lot state. Schedule metrics count each lot as a work order. Migration `0017_erp_split_lots` adds the source reference. Twenty-six backend checks and the frontend lint and production build passed.
 

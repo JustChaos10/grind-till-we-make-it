@@ -13,7 +13,10 @@ import math
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain import UNSCHEDULABLE_ORDER_STATUSES, is_discrete_stage, route_for, stage_name, stage_plants, ticks_to_hours, transfer_ticks
+from domain import (
+    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, is_discrete_stage,
+    route_for, stage_name, stage_plants, transfer_ticks,
+)
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
 
 
@@ -48,6 +51,7 @@ def validate_schedule_rows(
     *,
     current_time: float = 0.0,
     unavailable_resource_ids: set[str] | None = None,
+    grid: PlanningGrid = DEFAULT_PLANNING_GRID,
 ) -> None:
     """Raise ``ScheduleValidationError`` if any operation is physically invalid.
 
@@ -123,7 +127,8 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(f"Part {part.id} has invalid {op.stage} cycle time")
             if is_discrete_stage(op.stage):
                 cycle_mins *= order.quantity
-            expected_hours = max(1, math.ceil(float(cycle_mins) / 15.0 - 1e-9)) / 4.0
+            expected_ticks = max(1, math.ceil(float(cycle_mins) / grid.step_minutes - 1e-9))
+            expected_hours = expected_ticks / grid.ticks_per_hour
             if abs((op.end_hour - op.start_hour) - expected_hours) > 1e-6:
                 raise ScheduleValidationError(
                     f"Operation {_operation_id(op)} duration does not match the part cycle time and quantity"
@@ -164,7 +169,7 @@ def validate_schedule_rows(
                     f"Work order {order.id} stage order violation: "
                     f"{previous.stage} ends at {previous.end_hour}, {following.stage} starts at {following.start_hour}"
                 )
-            transfer = ticks_to_hours(transfer_ticks(order, following.stage))
+            transfer = grid.ticks_to_hours(transfer_ticks(order, following.stage, grid))
             if previous.end_hour + transfer > following.start_hour + 1e-9:
                 raise ScheduleValidationError(
                     f"Work order {order.id} needs {transfer} hours to transfer to {following.stage}"
@@ -232,7 +237,8 @@ def validate_schedule_rows(
             raise ScheduleValidationError(f"Furnace batch {batch_id} has an invalid sintering cycle time") from exc
         if len(cycle_times) != len(member_parts) or any(not math.isfinite(value) or value <= 0 for value in cycle_times):
             raise ScheduleValidationError(f"Furnace batch {batch_id} has an invalid sintering cycle time")
-        expected_hours = max(1, math.ceil(max(cycle_times) / 15.0 - 1e-9)) / 4.0
+        expected_ticks = max(1, math.ceil(max(cycle_times) / grid.step_minutes - 1e-9))
+        expected_hours = expected_ticks / grid.ticks_per_hour
         start_hour, end_hour = next(iter(windows))
         if abs((end_hour - start_hour) - expected_hours) > 1e-6:
             raise ScheduleValidationError(f"Furnace batch {batch_id} duration does not match its recipe cycle")
@@ -272,4 +278,5 @@ async def validate_schedule(
     orders = list((await session.scalars(select(WorkOrder))).all())
     parts = list((await session.scalars(select(Part))).all())
     resources = list((await session.scalars(select(Resource))).all())
-    validate_schedule_rows(operations, orders, parts, resources, current_time=current_time)
+    grid = PlanningGrid((version.provenance or {}).get("planning_step_minutes", DEFAULT_PLANNING_GRID.step_minutes))
+    validate_schedule_rows(operations, orders, parts, resources, current_time=current_time, grid=grid)

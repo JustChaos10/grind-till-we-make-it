@@ -1533,6 +1533,10 @@ a {
   font: inherit;
 }
 
+summary {
+  min-block-size: 24px;
+}
+
 .data-details {
   min-width: 0;
   margin-top: 1rem;
