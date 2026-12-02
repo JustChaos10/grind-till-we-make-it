@@ -239,6 +239,16 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
           fields(outage, ['start_hour', 'end_hour'], number),
       )) &&
     strings(value.scenario_inputs.rush_order_ids) &&
+    (value.scenario_inputs.order_overrides === undefined ||
+      list(
+        value.scenario_inputs.order_overrides,
+        (change) =>
+          record(change) &&
+          string(change.work_order_id) &&
+          ['quantity', 'due_date_hours', 'priority'].every(
+            (field) => change[field] === undefined || number(change[field]),
+          ),
+      )) &&
     number(value.scenario_inputs.demand_spike_pct) &&
     metrics(value.reference_metrics) &&
     metrics(value.scenario_metrics) &&

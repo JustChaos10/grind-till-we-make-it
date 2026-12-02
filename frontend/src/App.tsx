@@ -34,6 +34,7 @@ import type {
   Board,
   CatalogResponse,
   ObjectiveProfile,
+  OrderOverride,
   OptimizeResponse,
   Queue,
   Resource,
@@ -45,10 +46,17 @@ import type {
 export type Operation = ScheduledOperation
 type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
+const orderChangeFields = [
+  { key: 'quantity', label: 'Scenario quantity', min: 1, max: 2_147_483_647, step: 1 },
+  { key: 'due_date_hours', label: 'Scenario due hour', min: -1000, max: 1000, step: 0.25 },
+  { key: 'priority', label: 'Scenario priority', min: 1, max: 5, step: 1 },
+] as const
+type OrderChange = Record<(typeof orderChangeFields)[number]['key'], string>
 type ScenarioInputs = {
   downId: string
   outage: { start: string; end: string } | null
   rushId: string
+  orderChange: OrderChange | null
   demand: number
   objectiveProfile: ObjectiveProfile
 }
@@ -160,6 +168,7 @@ function App() {
   const [downId, setDownId] = useState('')
   const [outage, setOutage] = useState<ScenarioInputs['outage']>(null)
   const [rushId, setRushId] = useState('')
+  const [orderChange, setOrderChange] = useState<OrderChange | null>(null)
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
@@ -223,7 +232,22 @@ function App() {
         return order ? `${order.wo_number} (${id})` : id
       })
       .join(', ') || 'none'
-  const scenarioInputs = { downId, outage, rushId, demand, objectiveProfile: scenarioProfile }
+  const scenarioInputs = {
+    downId,
+    outage,
+    rushId,
+    orderChange,
+    demand,
+    objectiveProfile: scenarioProfile,
+  }
+  const invalidOrderChange = Boolean(
+    orderChange &&
+    (orderChangeFields.every(({ key }) => !orderChange[key]) ||
+      orderChangeFields.some(({ key, min, max, step }) => {
+        const value = Number(orderChange[key])
+        return orderChange[key] && (value < min || value > max || !Number.isInteger(value / step))
+      })),
+  )
   const outageStart = Number(outage?.start)
   const outageEnd = Number(outage?.end)
   const invalidOutage = Boolean(
@@ -242,6 +266,9 @@ function App() {
       scenarioRun.inputs.outage?.start !== outage?.start ||
       scenarioRun.inputs.outage?.end !== outage?.end ||
       scenarioRun.inputs.rushId !== rushId ||
+      orderChangeFields.some(
+        ({ key }) => scenarioRun.inputs.orderChange?.[key] !== orderChange?.[key],
+      ) ||
       scenarioRun.inputs.demand !== demand ||
       scenarioRun.inputs.objectiveProfile !== scenarioProfile),
   )
@@ -384,12 +411,18 @@ function App() {
       orders.length === 0 ||
       missingDownSelection ||
       missingRushSelection ||
-      invalidOutage
+      invalidOutage ||
+      invalidOrderChange
     )
       return
     scheduleRequestInFlight.current = true
     const submittedSnapshot = snapshotRevision.current
     const submittedInputs = { ...scenarioInputs }
+    const orderOverride: OrderOverride = { work_order_id: submittedInputs.rushId }
+    for (const { key } of orderChangeFields) {
+      const value = submittedInputs.orderChange?.[key]
+      if (value) orderOverride[key] = Number(value)
+    }
     const submittedRevisions = { ...scenarioFieldRevisions.current }
     setBusy('simulate')
     setScenarioAnnouncement('Simulating scenario.')
@@ -406,7 +439,9 @@ function App() {
               { resource_id: submittedInputs.downId, start_hour: outageStart, end_hour: outageEnd },
             ],
           }),
-          rush_order_ids: submittedInputs.rushId ? [submittedInputs.rushId] : [],
+          rush_order_ids:
+            submittedInputs.rushId && !submittedInputs.orderChange ? [submittedInputs.rushId] : [],
+          ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
           demand_spike_pct: submittedInputs.demand,
           time_limit_seconds: 3,
           ...(submittedInputs.objectiveProfile !== 'balanced' && {
@@ -440,6 +475,7 @@ function App() {
                 'down_resource_ids',
                 'resource_outages',
                 'rush_order_ids',
+                'order_overrides',
                 'demand_spike_pct',
               ].includes(String(part)),
             )
@@ -481,6 +517,7 @@ function App() {
     setDownId('')
     setOutage(null)
     setRushId('')
+    setOrderChange(null)
     setDemand(0)
     setScenarioProfile('balanced')
     setFieldErrors({})
@@ -1311,7 +1348,9 @@ function App() {
                       value={rushId}
                       onChange={(e) => {
                         setRushId(e.target.value)
+                        setOrderChange(null)
                         clearScenarioFieldError('rush_order_ids')
+                        clearScenarioFieldError('order_overrides')
                       }}
                     >
                       <option value="">No rush order</option>
@@ -1327,8 +1366,7 @@ function App() {
                     <ChevronDown size={15} />
                   </div>
                   <p className="field-help" id="rush-order-help">
-                    Selected orders use priority 5 and a due time capped at 24 hours in the
-                    simulation.
+                    The rush preset uses priority 5 and a due time capped at 24 hours.
                   </p>
                   {(fieldErrors.rush_order_ids || missingRushSelection) && (
                     <p className="field-error" id="rush-order-error">
@@ -1337,6 +1375,62 @@ function App() {
                         ? 'This work order is no longer available. Choose another option.'
                         : fieldErrors.rush_order_ids}
                     </p>
+                  )}
+                  {rushId && !missingRushSelection && (
+                    <>
+                      <label className="field-label scenario-outage-toggle">
+                        <input
+                          type="checkbox"
+                          checked={orderChange !== null}
+                          onChange={(event) => {
+                            setOrderChange(
+                              event.target.checked
+                                ? { quantity: '', due_date_hours: '', priority: '' }
+                                : null,
+                            )
+                            clearScenarioFieldError('order_overrides')
+                          }}
+                        />
+                        Set work order values manually
+                      </label>
+                      {orderChange && (
+                        <>
+                          <div className="scenario-outage-hours">
+                            {orderChangeFields.map(({ key, label, min, max, step }) => (
+                              <label key={key} className="field-label">
+                                {label}
+                                <input
+                                  type="number"
+                                  min={min}
+                                  max={max}
+                                  step={step}
+                                  value={orderChange[key]}
+                                  aria-describedby="order-change-help"
+                                  aria-invalid={Boolean(fieldErrors.order_overrides)}
+                                  aria-errormessage={
+                                    fieldErrors.order_overrides ? 'order-change-error' : undefined
+                                  }
+                                  onChange={(event) => {
+                                    setOrderChange({ ...orderChange, [key]: event.target.value })
+                                    clearScenarioFieldError('order_overrides')
+                                  }}
+                                />
+                              </label>
+                            ))}
+                          </div>
+                          <p className="field-help" id="order-change-help">
+                            Enter at least one value. Quantity replaces the increased quantity for
+                            this order. Due time uses planning hours in 15-minute steps. Negative
+                            hours mean already due. Priority is 1 to 5.
+                          </p>
+                          {fieldErrors.order_overrides && (
+                            <p className="field-error" id="order-change-error">
+                              Error: {fieldErrors.order_overrides}
+                            </p>
+                          )}
+                        </>
+                      )}
+                    </>
                   )}
                   <div className="slider-head">
                     <label className="field-label" htmlFor="demand-spike">
@@ -1378,7 +1472,7 @@ function App() {
                       <small>
                         {[
                           downId ? '1 machine outage' : '',
-                          rushId ? '1 priority order' : '',
+                          rushId ? (orderChange ? '1 work order change' : '1 priority order') : '',
                           demand ? `${demand}% higher volume` : 'baseline demand',
                         ]
                           .filter(Boolean)
@@ -1427,7 +1521,8 @@ function App() {
                         orders.length === 0 ||
                         missingDownSelection ||
                         missingRushSelection ||
-                        invalidOutage
+                        invalidOutage ||
+                        invalidOrderChange
                       }
                     >
                       <Zap size={15} fill="currentColor" />
@@ -1512,10 +1607,21 @@ function App() {
                             )}{' '}
                             · Priority order:{' '}
                             {describeOrders(
-                              scenarioRun?.inputs.rushId ? [scenarioRun.inputs.rushId] : [],
+                              scenarioRun?.inputs.rushId && !scenarioRun.inputs.orderChange
+                                ? [scenarioRun.inputs.rushId]
+                                : [],
                             )}{' '}
                             · Demand increase: {scenarioRun?.inputs.demand ?? 0}%
                           </small>
+                          {simulation.scenario_inputs.order_overrides?.map((change) => (
+                            <small key={change.work_order_id}>
+                              {describeOrders([change.work_order_id])} ·{' '}
+                              {orderChangeFields
+                                .filter(({ key }) => change[key] !== undefined)
+                                .map(({ key, label }) => `${label} ${change[key]}`)
+                                .join(' · ')}
+                            </small>
+                          ))}
                         </div>
                       </div>
                       {simulation.provenance && (

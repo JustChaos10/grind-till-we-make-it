@@ -189,6 +189,8 @@ The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rou
 
 Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 through 10.5 on the model clock. Each interval must use 15-minute steps within hours 0 to 1,000 and reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 intervals, and Scenario Lab exposes one interval for the selected machine.
 
+Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time uses 15-minute steps between −1,000 and 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. Scenario Lab exposes one manual override at a time.
+
 Response:
 
 ```ts
@@ -210,6 +212,12 @@ type ScenarioResponse = {
     down_resource_ids: string[]
     resource_outages?: { resource_id: string; start_hour: number; end_hour: number }[]
     rush_order_ids: string[]
+    order_overrides?: {
+      work_order_id: string
+      quantity?: number
+      due_date_hours?: number
+      priority?: number
+    }[]
     demand_spike_pct: number
   }
   reference_metrics: Metrics

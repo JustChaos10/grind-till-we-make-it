@@ -116,10 +116,18 @@ export type OptimizeResponse = {
 
 export type ResourceOutage = { resource_id: string; start_hour: number; end_hour: number }
 
+export type OrderOverride = {
+  work_order_id: string
+  quantity?: number
+  due_date_hours?: number
+  priority?: number
+}
+
 export type ScenarioRequest = {
   down_resource_ids: string[]
   resource_outages?: ResourceOutage[]
   rush_order_ids: string[]
+  order_overrides?: OrderOverride[]
   demand_spike_pct: number
   time_limit_seconds: number
   objective_profile?: ObjectiveProfile
@@ -147,6 +155,7 @@ export type ScenarioResponse = {
     down_resource_ids: string[]
     resource_outages?: ResourceOutage[]
     rush_order_ids: string[]
+    order_overrides?: OrderOverride[]
     demand_spike_pct: number
   }
   reference_metrics: Metrics

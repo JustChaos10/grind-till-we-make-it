@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+from dataclasses import replace
 import csv
 import hmac
 import io
@@ -105,10 +106,27 @@ class ResourceOutage(StrictModel):
         return self
 
 
+class OrderOverride(StrictModel):
+    work_order_id: str = Field(min_length=1, max_length=80)
+    quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
+    due_date_hours: float | None = Field(
+        default=None, ge=-MAX_TIME_TICKS / TICKS_PER_HOUR, le=MAX_TIME_TICKS / TICKS_PER_HOUR,
+        multiple_of=1 / TICKS_PER_HOUR,
+    )
+    priority: int | None = Field(default=None, ge=1, le=5)
+
+    @model_validator(mode="after")
+    def has_change(self) -> OrderOverride:
+        if self.quantity is None and self.due_date_hours is None and self.priority is None:
+            raise ValueError("Set quantity, due hour, or priority")
+        return self
+
+
 class ScenarioRequest(StrictModel):
     down_resource_ids: list[str] = Field(default_factory=list)
     resource_outages: list[ResourceOutage] = Field(default_factory=list, max_length=50)
     rush_order_ids: list[str] = Field(default_factory=list)
+    order_overrides: list[OrderOverride] = Field(default_factory=list, max_length=50)
     demand_spike_pct: float = Field(default=0.0, ge=0.0, le=300.0)
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
     objective_profile: ObjectiveProfile = "balanced"
@@ -839,21 +857,27 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
 
     original_specs = _order_specs(work_orders)
     rush_ids = set(request.rush_order_ids)
+    schedulable_order_ids = {
+        order.id for order in original_specs if order.status.upper() not in {"COMPLETED", "QUALITY_HOLD"}
+    }
+    order_overrides: dict[str, OrderOverride] = {}
+    for index, override in enumerate(request.order_overrides):
+        order_id = override.work_order_id
+        if order_id not in schedulable_order_ids or order_id in rush_ids or order_id in order_overrides:
+            raise HTTPException(status_code=422, detail=[{
+                "loc": ["body", "order_overrides", index, "work_order_id"],
+                "msg": "Choose a unique schedulable work order without a rush preset",
+            }])
+        order_overrides[order_id] = override
     factor = 1.0 + request.demand_spike_pct / 100.0
-    scenario_specs = [OrderSpec(
-        id=order.id,
-        wo_number=order.wo_number,
-        part_id=order.part_id,
-        quantity=max(1, math.ceil(order.quantity * factor)),
-        due_date_hours=min(order.due_date_hours, 24.0) if order.id in rush_ids else order.due_date_hours,
-        priority=5 if order.id in rush_ids else order.priority,
-        current_stage=order.current_stage,
-        wip_age_hours=order.wip_age_hours,
-        status=order.status,
-        locked_resource_id=order.locked_resource_id,
-        locked_until_hour=order.locked_until_hour,
-        plant=order.plant,
-    ) for order in original_specs]
+    scenario_specs = []
+    for order in original_specs:
+        changes = {"quantity": max(1, math.ceil(order.quantity * factor))}
+        if order.id in rush_ids:
+            changes.update(due_date_hours=min(order.due_date_hours, 24.0), priority=5)
+        if order.id in order_overrides:
+            changes.update(order_overrides[order.id].model_dump(exclude={"work_order_id"}, exclude_none=True))
+        scenario_specs.append(replace(order, **changes))
     part_map = {part.id: part for part in parts}
     try:
         reference_run, scenario_run = await solve_pool.run(lambda: (
@@ -894,7 +918,8 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
         after_due = scenario_by_id[order_id].due_date_hours
         delay_before = max(0.0, baseline_end - before_due)
         delay_after = max(0.0, scenario_end - after_due)
-        if (order_id in rush_ids) or abs(delay_after - delay_before) >= 0.25 or abs(after_due - before_due) >= 0.25:
+        if (order_id in rush_ids or order_id in order_overrides
+                or abs(delay_after - delay_before) >= 0.25 or abs(after_due - before_due) >= 0.25):
             due_impact.append({
                 "work_order_id": order_id,
                 "wo_number": original_by_id[order_id].wo_number,
@@ -920,6 +945,8 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
             **({"resource_outages": [outage.model_dump() for outage in request.resource_outages]}
                if request.resource_outages else {}),
             "rush_order_ids": request.rush_order_ids,
+            **({"order_overrides": [override.model_dump(exclude_none=True) for override in request.order_overrides]}
+               if request.order_overrides else {}),
             "demand_spike_pct": request.demand_spike_pct,
         },
         "reference_metrics": reference.metrics,

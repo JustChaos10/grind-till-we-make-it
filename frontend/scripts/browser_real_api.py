@@ -44,7 +44,7 @@ def capture_screen(page, screenshots, name):
         page.screenshot(path=str(screenshots / f'{name}.png'), full_page=True)
 
 
-def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None):
+def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None, order_overrides=None):
     with page.expect_response(
         lambda response: response.url.endswith('/api/schedule/simulate') and response.request.method == 'POST',
         timeout=120000,
@@ -61,6 +61,8 @@ def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outa
     }
     if resource_outages:
         expected['resource_outages'] = resource_outages
+    if order_overrides:
+        expected['order_overrides'] = order_overrides
     assert scenario['scenario_inputs'] == expected, 'The API returned different inputs from those submitted.'
     assert scenario['gantt'], 'The API returned no scenario operations.'
     for run in ('reference', 'scenario'):
@@ -314,6 +316,24 @@ def check_timed_outage(page):
     page.get_by_label('Outage end hour').fill('4.5')
     run_scenario(page, [], resource_outages=[{'resource_id': resource_id, 'start_hour': 0.25, 'end_hour': 4.5}])
     expect(page.get_by_text('hours 0.25–4.5').first).to_be_visible()
+
+
+def check_order_override(page):
+    page.get_by_role('button', name='Reset inputs').click()
+    order = page.get_by_label('Priority rush order')
+    order.select_option(index=1)
+    order_id = order.input_value()
+    page.get_by_role('checkbox', name='Set work order values manually').check()
+    expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
+    page.get_by_label('Scenario quantity').fill('1')
+    page.get_by_label('Scenario due hour').fill('-0.25')
+    page.get_by_label('Scenario priority').fill('4')
+    result = run_scenario(page, [], order_overrides=[
+        {'work_order_id': order_id, 'quantity': 1, 'due_date_hours': -0.25, 'priority': 4},
+    ])
+    assert any(entry['work_order_id'] == order_id and entry['due_date_scenario_hours'] == -0.25
+               for entry in result['due_date_impact'])
+    expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4')).to_be_visible()
 
 
 def check_schedule_requests(seen, outage_resource_id):
@@ -742,6 +762,7 @@ def main():
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:
                     check_timed_outage(page)
+                    check_order_override(page)
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                 if public_orders is not None:

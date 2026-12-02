@@ -2,6 +2,51 @@ from __future__ import annotations
 
 import sqlite3
 
+import main
+
+
+def test_scenario_changes_an_order_without_changing_the_reference_or_database(client, monkeypatch):
+    assert client.post('/api/seed').status_code == 200
+    order_id = next(iter(client.get('/api/catalog').json()['work_orders']))['id']
+    runs = []
+    original_solver = main.run_solver
+
+    def capture_orders(orders, *args, **kwargs):
+        runs.append({order.id: order for order in orders})
+        return original_solver(orders, *args, **kwargs)
+
+    monkeypatch.setattr(main, 'run_solver', capture_orders)
+    override = {'work_order_id': order_id, 'quantity': 1, 'priority': 4, 'due_date_hours': -0.25}
+    payload = {'order_overrides': [override], 'demand_spike_pct': 10, 'time_limit_seconds': 0.1}
+    response = client.post('/api/schedule/simulate', json=payload)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    reference, scenario = runs
+    assert (scenario[order_id].quantity, scenario[order_id].priority, scenario[order_id].due_date_hours) == (1, 4, -0.25)
+    assert result['scenario_inputs']['order_overrides'] == [override]
+    due_impact = next(entry for entry in result['due_date_impact'] if entry['work_order_id'] == order_id)
+    assert due_impact['due_date_before_hours'] == reference[order_id].due_date_hours
+    assert due_impact['due_date_scenario_hours'] == -0.25
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute(
+            'SELECT quantity, priority, due_date_hours FROM work_orders WHERE id = ?', (order_id,)
+        ).fetchone() == (reference[order_id].quantity, reference[order_id].priority, reference[order_id].due_date_hours)
+        assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 0
+
+    invalid_requests = [
+        {'order_overrides': [{**override, 'work_order_id': 'missing'}]},
+        {'order_overrides': [override, override]},
+        {'order_overrides': [override], 'rush_order_ids': [order_id]},
+        {'order_overrides': [{'work_order_id': order_id}]},
+        {'order_overrides': [{**override, 'due_date_hours': -0.1}]},
+        {'order_overrides': [{**override, 'priority': 6}]},
+        {'order_overrides': [{**override, 'quantity': 0}]},
+    ]
+    for invalid in invalid_requests:
+        rejected = client.post('/api/schedule/simulate', json=invalid)
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()['detail'][0]['loc'][:2] == ['body', 'order_overrides']
+
 
 def test_health_and_seed_are_repeatable(client):
     assert client.get("/health").status_code == 200
