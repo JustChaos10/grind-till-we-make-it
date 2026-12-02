@@ -337,6 +337,35 @@ def test_resource_master_bootstraps_empty_database(tmp_path):
     asyncio.run(run())
 
 
+def test_custom_factory_alloy_and_recipe_are_qualified_by_imported_resources(client):
+    assert client.post("/api/seed").status_code == 200
+    furnace = {
+        "resource_id": "custom-furnace", "name": "Custom furnace", "plant": "Custom plant",
+        "stage": "Sintering", "capacity_units": 60,
+        "alloy_compatibility": ["CoCrMo"], "recipe_compatibility": ["vacuum.cobalt-1"],
+    }
+    results = client.post("/api/import/resources", json={"rows": [
+        furnace, {**furnace, "resource_id": "invalid", "name": "Invalid furnace",
+                  "alloy_compatibility": ["CoCrMo", "COCRMO"]},
+    ]}).json()
+    assert (results["created"], results["rejected"]) == (1, 1)
+    columns = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,"
+        "process_route,sintering_recipe_id,sintering_cycle_mins\n"
+    )
+    body = columns + "CUSTOM-01,CUSTOM-SKU,Custom plant,Medical,CoCrMo,12,100,Sintering,Sintering,vacuum.cobalt-1,135\n"
+    body += "CUSTOM-02,CUSTOM-SKU2,Custom plant,Medical,CoCrMo,12,100,Sintering,Sintering,unknown,135\n"
+    result = client.post("/api/import/erp-csv", content=body)
+    assert result.status_code == 200, result.text
+    assert (result.json()["created"], result.json()["rejected"]) == (1, 1)
+    assert "must be qualified" in result.json()["rejected_rows"][0]["errors"][0]
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        codes = connection.execute(
+            "SELECT alloy_family, sintering_recipe_id FROM parts WHERE sku_code = 'CUSTOM-SKU'"
+        ).fetchone()
+    assert codes == ("COCRMO", "VACUUM.COBALT-1")
+
+
 def test_concurrent_calendar_batches_are_serialized(tmp_path):
     import asyncio
     from fastapi import HTTPException

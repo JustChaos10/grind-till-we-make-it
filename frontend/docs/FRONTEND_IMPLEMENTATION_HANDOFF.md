@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Factory imports accept site-defined alloy and furnace recipe IDs. An ERP row for a new sintered SKU checks the recipe against the plant's furnace qualifications. Existing code spellings and default recipes carry forward. Sixteen factory import tests and Ruff passed. The standard stage types and furnace batch model still apply.
+
 - A separate planner gateway entry point routes each approved factory hostname to its own private API and database. Each workspace has its own accounts, roles and API token. Twelve gateway tests passed. In a separate local smoke test, one real API returned its 150 work orders, the other returned zero, and each rejected the other site's account. See the [workspace configuration](../../docs/PLANNER_WEB_ACCESS.md#multiple-customer-workspaces).
 
 - Administrators can preview and import a configured ERP HTTPS CSV feed from the trusted API. The feed uses a separate read-only bearer credential and the same row rules, history and freshness watermark as CSV uploads. The plant ERP must supply a matching endpoint, credential and export timestamp. The integration check uses a simulated ERP endpoint.

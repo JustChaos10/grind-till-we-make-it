@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from dataclasses import dataclass
 
 STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
@@ -12,6 +13,14 @@ TICKS_PER_HOUR = 4  # 15-minute solver resolution
 TERMINAL_ORDER_STATUSES = frozenset({"COMPLETED", "CANCELLED"})
 UNSCHEDULABLE_ORDER_STATUSES = TERMINAL_ORDER_STATUSES | {"QUALITY_HOLD"}
 ORDER_STATUSES = UNSCHEDULABLE_ORDER_STATUSES | {"QUEUED", "IN_PROGRESS", "LATE_RISK"}
+
+
+def factory_code(value, maximum: int, known=()) -> str | None:
+    """Normalize a factory identifier, preserving the established spelling of known codes."""
+    if not isinstance(value, str) or len(value) > maximum or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", value):
+        return None
+    aliases = {code.casefold(): code for code in known}
+    return aliases.get(value.casefold(), value.upper())
 
 
 @dataclass(frozen=True)

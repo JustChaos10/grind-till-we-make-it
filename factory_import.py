@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from models import Base, Part, Resource, WorkOrder
-from domain import ALLOYS, STAGES
+from domain import ALLOYS, STAGES, factory_code
 from seed import RECIPES
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 
@@ -275,10 +275,12 @@ async def import_resource_rows(session, payload, timestamp):
         if type(setup) is not int or setup < 0:
             errors.append("setup_changeover_mins must be a non-negative integer")
         alloys, recipes = row.get("alloy_compatibility"), row.get("recipe_compatibility")
-        if not isinstance(alloys, list) or any(not isinstance(x, str) or x not in ALLOYS for x in alloys):
-            errors.append("alloy_compatibility must be a list of supported alloy IDs")
-        if not isinstance(recipes, list) or any(not isinstance(x, str) or x not in RECIPES.values() for x in recipes):
-            errors.append("recipe_compatibility must be a list of supported recipe IDs")
+        alloys = [factory_code(value, 48, ALLOYS) for value in alloys] if isinstance(alloys, list) else [None]
+        recipes = [factory_code(value, 64, RECIPES.values()) for value in recipes] if isinstance(recipes, list) else [None]
+        if None in alloys or len(set(alloys)) != len(alloys):
+            errors.append("alloy_compatibility must be a list of unique factory alloy IDs")
+        if None in recipes or len(set(recipes)) != len(recipes):
+            errors.append("recipe_compatibility must be a list of unique factory recipe IDs")
         status = row.get("status", "ACTIVE")
         if status not in ("ACTIVE", "DOWN", "INACTIVE"):
             errors.append("status must be ACTIVE, DOWN, or INACTIVE")

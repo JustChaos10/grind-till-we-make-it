@@ -28,7 +28,7 @@ from admin_accounts import configured_accounts, named_actor
 from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
-    ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
+    ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, factory_code,
     UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -591,8 +591,6 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         key = (value or "").strip().casefold().replace("_", "-")
         return next((item for item in values if item.casefold() == key), None)
 
-    recipe_by_alloy = {alloy: RECIPES[alloy] for alloy in ALLOYS}
-    recipe_aliases = {recipe.casefold(): recipe for recipe in RECIPES.values()}
     from factory_import import begin_batch, finish_batch, parse_timestamp, require_fresh_import_timestamp
 
     batch = None
@@ -610,9 +608,14 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         for order in (await session.scalars(select(WorkOrder))).all()
     }
     seen_orders: set[str] = set()
-    known_plants = sorted({
-        resource.plant for resource in (await session.scalars(select(Resource))).all()
-    })
+    resources = (await session.scalars(select(Resource))).all()
+    known_plants = sorted({resource.plant for resource in resources})
+    known_alloys = {alloy for resource in resources for alloy in resource.alloy_compatibility} | set(ALLOYS)
+    furnace_recipes: dict[tuple[str, str], set[str]] = {}
+    for resource in resources:
+        if resource.stage == "Sintering":
+            for alloy in resource.alloy_compatibility:
+                furnace_recipes.setdefault((resource.plant, alloy), set()).update(resource.recipe_compatibility)
     imported = created = updated = unchanged = 0
     rejected = []
     for row_number, raw in enumerate(rows, start=2):
@@ -651,17 +654,15 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         except (TypeError, ValueError):
             quantity = 0
             errors.append("quantity must be a positive integer")
-        alloy = canonical(row.get("alloy_family"), ALLOYS)
-        if not alloy:
+        existing_part = existing_parts.get(sku_code.casefold())
+        alloy_input = row.get("alloy_family", "")
+        alloy = canonical(alloy_input, ALLOYS) or factory_code(alloy_input, 48)
+        if alloy not in known_alloys and (not existing_part or alloy != existing_part.alloy_family):
             errors.append(f"unknown or missing alloy_family '{row.get('alloy_family', '')}'")
         recipe_input = row.get("sintering_recipe_id", "").strip()
-        recipe = recipe_aliases.get(recipe_input.casefold()) if recipe_input else None
-        if not recipe and alloy:
-            recipe = recipe_by_alloy[alloy]
-        elif recipe_input and not recipe:
-            errors.append(f"unknown sintering_recipe_id '{recipe_input}'")
-        if recipe and alloy and recipe != recipe_by_alloy[alloy]:
-            errors.append(f"recipe {recipe} is incompatible with alloy {alloy}")
+        recipe = factory_code(recipe_input, 64, RECIPES.values())
+        if recipe_input and recipe is None:
+            errors.append(f"invalid sintering_recipe_id '{recipe_input}'")
         stage_input = row.get("current_stage", "").strip().casefold().replace("_", " ")
         stage = next((item for item in STAGES if item.casefold() == stage_input), None)
         if not stage:
@@ -722,7 +723,6 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         plant = next((name for name in known_plants if name.casefold() == plant_input.casefold()), None)
         if not plant:
             errors.append(f"unknown or missing plant '{plant_input}'; choose one of: {', '.join(known_plants)}")
-        existing_part = existing_parts.get(sku_code.casefold())
         if existing_part and not recipe_input:
             recipe = existing_part.sintering_recipe_id
         if existing_part and alloy and existing_part.alloy_family != alloy:
@@ -732,6 +732,13 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         full_route = process_route or tuple(
             item for item in STAGES if requires_machining or item != "CNC Machining"
         )
+        if existing_part is None:
+            if not recipe_input:
+                recipe = RECIPES.get(alloy) or ("NONE" if "Sintering" not in full_route else None)
+            if "Sintering" in full_route and (
+                not recipe or (recipe != RECIPES.get(alloy) and recipe not in furnace_recipes.get((plant, alloy), ()))
+            ):
+                errors.append("sintering_recipe_id must be qualified for the alloy at the selected plant")
         cycle_times: dict[str, float] = {}
         for cycle_stage, column in CYCLE_TIME_COLUMNS.items():
             cycle_text = row.get(column, "")
