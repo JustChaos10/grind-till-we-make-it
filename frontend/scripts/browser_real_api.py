@@ -23,6 +23,7 @@ import time
 import urllib.request
 from playwright.sync_api import sync_playwright, expect
 from measure_contrast import check as check_text_contrast
+from measure_contrast import check_flagged_text
 from public_textile_fixture import OUTAGE_RESOURCE as TEXTILE_OUTAGE_RESOURCE
 from public_textile_fixture import create_fixture as create_textile_fixture
 
@@ -516,7 +517,7 @@ def check_order_override(page):
     expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4').last).to_be_visible()
 
 
-def check_combined_scenario(page, axe_script):
+def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False):
     initial_viewport = page.viewport_size
     page.set_viewport_size({'width': 390, 'height': 844})
     try:
@@ -559,6 +560,7 @@ def check_combined_scenario(page, axe_script):
             check_operation_list(page, scenario['gantt'][0]['wo_number'])
             check_accessibility(
                 page, axe_script, 'combined scenario changes', private=True, timeline_list_verified=True,
+                measure_flagged_contrast=measure_flagged_contrast,
             )
         page.get_by_role('button', name='Remove work order 2').click()
         expect(add_order).to_be_focused()
@@ -764,12 +766,13 @@ def ready(url, process):
             time.sleep(.25)
     raise RuntimeError(f'Timed out waiting for {url}')
 
-def check_accessibility(page, axe_script, scope, *, private=False, timeline_list_verified=False):
+def check_accessibility(page, axe_script, scope, *, private=False, timeline_list_verified=False,
+                        measure_flagged_contrast=False):
     if axe_script is None:
         return
     if not page.evaluate("typeof window.axe !== 'undefined'"):
         page.add_script_tag(path=str(axe_script))
-    result = page.evaluate("""async ({ privateReport, timelineListVerified }) => {
+    result = page.evaluate("""async ({ privateReport, timelineListVerified, measureFlaggedContrast }) => {
         const { testEngine, violations, incomplete } = await axe.run({
             runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'] },
         });
@@ -793,13 +796,22 @@ def check_accessibility(page, axe_script, scope, *, private=False, timeline_list
             version: testEngine.version,
             violations: unresolved.map(summarize),
             manual: incomplete.map(summarize),
+            contrastTargets: measureFlaggedContrast
+                ? incomplete.filter(rule => rule.id === 'color-contrast').flatMap(rule => rule.nodes.map(node => node.target))
+                : [],
             equivalentTimelineTargets,
         };
-    }""", {'privateReport': private, 'timelineListVerified': timeline_list_verified})
+    }""", {
+        'privateReport': private,
+        'timelineListVerified': timeline_list_verified,
+        'measureFlaggedContrast': measure_flagged_contrast,
+    })
     assert not result['violations'], f"{scope}: {result['violations']}"
     manual = result['manual'] or 'none flagged'
     print(f"PASS: axe-core {result['version']}, {scope}, no unresolved violations; "
           f"equivalent timeline targets: {result['equivalentTimelineTargets']}; manual review: {manual}")
+    if result['contrastTargets']:
+        check_flagged_text(scope, page, result['contrastTargets'])
 
 
 def check_live_region(session, role, priority, message):
@@ -1172,7 +1184,7 @@ def main():
                     check_observed_queue_entry(page, api_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
-                    check_combined_scenario(page, args.axe_script)
+                    check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1

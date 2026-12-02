@@ -56,7 +56,8 @@ Download `textile-dataset.rar` with the command above. With the local backend Py
 
 ```powershell
 $textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
-python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --axe-script $axeScript
+$screenshots = Join-Path $env:TEMP 'IndoFlow-public-browser-check'
+python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --axe-script $axeScript --screenshots $screenshots
 ```
 
 The runner checks the archive checksum and creates a new SQLite database in a temporary directory. Edge verified the Flow Board, proposed schedule and FIFO comparison, keyboard access to operation details, an outage of `PUBLIC-TEXTILE-M1`, and reset. All 100 orders appeared exactly once in each of the four plans. The baseline used the selected machine, the outage plan avoided it, and the reset plan matched the optimized timeline. The optimizer reported a heuristic result. The Chromium accessibility tree exposed the assertive error after a simulated HTTP 503 and the polite completion message after a successful retry against the API.
@@ -65,7 +66,7 @@ The first axe-core 4.14.1 run found an accessible name issue on the stage Help b
 
 Axe marked short or partly obscured text for contrast review. A follow-up in Edge used `scripts/measure_contrast.py` to check the computed foreground and solid background colors for every flagged node in the optimizer timeline and outage scenario. All 375 optimizer nodes measured at least 5.63:1 and all 569 outage nodes measured at least 6.04:1. This check covered the public fixture in those two views. Narrator review with approved plant data remains open.
 
-The 390 px browser run submitted a full outage, a timed outage, a rush order and a manual due date change together. It verified duplicate rejection, the exact API request, outage and due date effects, keyboard focus, and reset. Axe reported zero unresolved violations after the browser verified equivalent timeline controls. Axe flagged 803 nodes for manual contrast review in this view.
+The 390 px browser run submitted a full outage, a timed outage, a rush order and a manual due date change together. It verified duplicate rejection, the exact API request, outage and due date effects, keyboard focus, and reset. Axe reported zero unresolved violations after the browser verified equivalent timeline controls. The runner measured solid-color text for all 803 targets axe flagged for contrast review. All measured pairs passed, with a minimum of 5.33:1. This measurement covers the combined scenario view on the public fixture.
 
 Edge also verified that the selected operation stayed open after switching to the comparison plan, where the operation had a different placement. Closing the details restored keyboard focus to the operation in the new plan.
 

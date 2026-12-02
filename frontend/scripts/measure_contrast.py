@@ -41,3 +41,26 @@ def check(label, locator):
             print('  FAIL', row)
     print('  minimum supported ratio:', min((r['ratio'] for r in rows if not r['unsupported']), default='none'))
     return sum(not r['unsupported'] and r['ratio'] < r['required'] for r in rows)
+
+
+def check_flagged_text(label, page, targets):
+    result = page.evaluate('''targets => {
+        const measure = %s;
+        const result = { checked: 0, minimum: null, failed: 0 };
+        for (const target of targets) {
+            if (target.length !== 1 || typeof target[0] !== 'string') continue;
+            const element = document.querySelector(target[0]);
+            const rows = element ? measure(element).filter(row => !row.unsupported) : [];
+            if (rows.length === 0) continue;
+            result.checked++;
+            for (const { ratio, required } of rows) {
+                result.minimum = Math.min(result.minimum ?? ratio, ratio);
+                if (ratio < required) result.failed++;
+            }
+        }
+        return result;
+    }''' % MEASURE, targets)
+    assert result['checked'] == len(targets) and not result['failed'], (label, len(targets), result)
+    if result['checked']:
+        print(f"PASS: {label}, measured solid text for {result['checked']} flagged targets; "
+              f"lowest supported ratio: {result['minimum']:.2f}:1")
