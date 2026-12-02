@@ -85,8 +85,14 @@ class PlannerWeb:
             self.users = json.loads(Path(os.environ["INDOFLOW_PLANNER_USERS_FILE"]).read_text(encoding="utf-8"))
         if not isinstance(self.users, dict) or not self.users:
             raise RuntimeError("Configure an explicit nonempty planner username/hash map")
-        for name, encoded in self.users.items():
-            if not isinstance(name, str) or not name or ":" in name or not isinstance(encoded, str):
+        password_hashes = {}
+        roles = {}
+        for name, account in self.users.items():
+            role, encoded = "planner", account
+            if isinstance(account, dict) and account.keys() == {"password_hash", "role"}:
+                encoded, role = account["password_hash"], account["role"]
+            if (not isinstance(name, str) or not name or ":" in name or not isinstance(encoded, str)
+                    or role not in ("planner", "reviewer")):
                 raise RuntimeError("Invalid planner credential record")
             try:
                 kind, salt, digest = encoded.split("$")
@@ -95,11 +101,15 @@ class PlannerWeb:
                 valid = False
             if not valid:
                 raise RuntimeError("Invalid planner password hash")
+            password_hashes[name] = encoded
+            roles[name] = role
         self.token = self.token or os.environ["INDOFLOW_API_TOKEN"]
         if not self.token or self.token == os.getenv("INDOFLOW_ADMIN_TOKEN"):
             raise RuntimeError("Planner API token must be nonempty and different from the administrator token")
         if not (Path(self.static.directory) / "index.html").is_file():
             raise RuntimeError("Build frontend/dist before starting the planner web application")
+        self.users = password_hashes
+        self.roles = roles
         self.ready = True
 
     async def __call__(self, scope, receive, send):
@@ -152,7 +162,7 @@ class PlannerWeb:
         if (username in self.users and cached and cached[0] > now
                 and cached[2] == self.users[username]
                 and hmac.compare_digest(cached[1], fingerprint)):
-            return await self.serve_authenticated(scope, receive, secure_send, headers, reject)
+            return await self.serve_authenticated(scope, receive, secure_send, headers, reject, self.roles[username])
         attempt = self.login_attempts.setdefault(bucket, [now, 0, 0])
         if now - attempt[0] >= 60:
             attempt[0], attempt[1] = now, 0
@@ -172,9 +182,9 @@ class PlannerWeb:
         if not valid or username not in self.users:
             return await reject(401, "Planner sign-in required", True)
         self.verified_credentials[username] = (now + 60, fingerprint, self.users[username])
-        return await self.serve_authenticated(scope, receive, secure_send, headers, reject)
+        return await self.serve_authenticated(scope, receive, secure_send, headers, reject, self.roles[username])
 
-    async def serve_authenticated(self, scope, receive, secure_send, headers, reject):
+    async def serve_authenticated(self, scope, receive, secure_send, headers, reject, role):
         method, path = scope["method"], scope["path"]
         if path.startswith("/api/"):
             schedule_detail = method == "GET" and re.fullmatch(
@@ -183,14 +193,22 @@ class PlannerWeb:
             )
             if (method, path) not in PLANNER_ROUTES and not schedule_detail:
                 return await reject(404, "Planner endpoint not found")
+            if role == "reviewer" and method != "GET":
+                return await reject(403, "Reviewer accounts have read-only access")
             if method == "POST" and (headers.get("origin") != self.origin
                                      or headers.get("content-type", "").split(";")[0].strip() != "application/json"):
                 return await reject(403, "Same-origin JSON request required")
             forwarded = dict(scope)
             forwarded["headers"] = [(key, value) for key, value in scope["headers"]
-                                    if key.lower() not in {b"authorization", b"cookie"}]
+                                    if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access"}]
             forwarded["headers"].append((b"authorization", f"Bearer {self.token}".encode()))
-            return await self.backend(forwarded, receive, secure_send)
+
+            async def send_catalog(message):
+                if message["type"] == "http.response.start":
+                    MutableHeaders(scope=message)["X-IndoFlow-Access"] = role
+                await secure_send(message)
+
+            return await self.backend(forwarded, receive, send_catalog if path == "/api/catalog" else secure_send)
         if method not in {"GET", "HEAD"}:
             return await reject(404, "Planner endpoint not found")
         return await self.static_app(scope, receive, secure_send)

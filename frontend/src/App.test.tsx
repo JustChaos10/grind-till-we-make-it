@@ -109,6 +109,36 @@ afterEach(() => {
 })
 
 describe('frontend data states', () => {
+  it('keeps a populated workspace readable without offering scheduling to a reviewer', async () => {
+    vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, _options?: RequestInit) => {
+      switch (String(input)) {
+        case '/api/catalog':
+          return Response.json(makeCatalog(), { headers: { 'X-IndoFlow-Access': 'reviewer' } })
+        case '/api/factory/metadata':
+          return Response.json({ dataset_type: 'synthetic', seed_safe: true })
+        default:
+          return Response.json({ ...emptyBoard, total_wip_orders: 1 })
+      }
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    window.history.replaceState(null, '', '#board')
+    render(<App />)
+    expect(await screen.findByText(/Read-only reviewer access/)).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Run comparison' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Schedule optimizer' }))
+    expect(screen.getByRole('button', { name: 'Run optimization' })).toBeDisabled()
+    expect(screen.queryByRole('button', { name: 'Optimize now' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
+    expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
+    expect(screen.getByText(/open a saved scenario in data details/i)).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Run scenario' })).toBeNull()
+    expect(fetchMock.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+  })
+
   it('identifies and focuses the selected screen when the API is unavailable', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'false')
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('Network error')))

@@ -17,7 +17,11 @@ def web(tmp_path):
             assert (b"idempotency-key", b"test-request-1") in scope["headers"]
         await JSONResponse({"ok": True}, headers={"X-Request-ID": "backend-request-1"})(scope, receive, send)
 
-    app = PlannerWeb(origin="https://planner.test", users={"test-planner": password_hash("test-secret")},
+    users = {
+        "test-planner": password_hash("test-secret"),
+        "test-reviewer": {"role": "reviewer", "password_hash": password_hash("review-secret")},
+    }
+    app = PlannerWeb(origin="https://planner.test", users=users,
                      token="server-only-test-token", static_dir=tmp_path, backend=backend)
     return TestClient(app, base_url="https://planner.test")
 
@@ -53,7 +57,7 @@ def test_route_allowlist_and_csrf(web):
     assert web.get("/api/schedules/test-id/extra").status_code == 404
     assert web.get("/api/import/batches/test-id/rejections").status_code == 404
     assert web.get("/api/admin/schedule-retention").status_code == 404
-    for path in ["/api/seed", "/api/import/erp-csv", "/api/import/calendar", "/api/import/resources",
+    for path in ["/api/seed", "/api/admin/schedule-retention", "/api/import/erp-csv", "/api/import/calendar", "/api/import/resources",
                  "/api/import/stage-queue-visits", "/api/import/resource-utilization", "/api/unknown"]:
         assert web.post(path, json={}).status_code == 404
     for origin in [None, "https://attacker.test", "null"]:
@@ -69,6 +73,30 @@ def test_route_allowlist_and_csrf(web):
 def test_configuration_fails_closed(tmp_path):
     app = PlannerWeb(origin="http://planner.test", users={}, token="test", static_dir=tmp_path)
     with pytest.raises(RuntimeError, match="HTTPS"):
+        app.configure()
+
+
+def test_reviewer_scope_and_role_header(web):
+    reviewer = ("test-reviewer", "review-secret")
+    assert web.get("/", auth=reviewer).status_code == 200
+    catalog = web.get("/api/catalog", auth=reviewer, headers={"X-IndoFlow-Access": "planner"})
+    assert catalog.status_code == 200
+    assert catalog.headers["X-IndoFlow-Access"] == "reviewer"
+    assert web.get("/api/schedules/test-id/operations.csv", auth=reviewer).status_code == 200
+    assert web.get("/api/catalog", auth=("test-planner", "test-secret")).headers["X-IndoFlow-Access"] == "planner"
+    for endpoint in ("optimize", "simulate", "replay"):
+        response = web.post(f"/api/schedule/{endpoint}", auth=reviewer, json={},
+                            headers={"Origin": "https://planner.test", "X-IndoFlow-Access": "planner"})
+        assert response.status_code == 403
+        assert response.json()["detail"] == "Reviewer accounts have read-only access"
+    assert web.post("/api/admin/schedule-retention", auth=reviewer, json={}).status_code == 404
+
+
+def test_unknown_access_role_fails_closed(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    users = {"test-user": {"role": "admin", "password_hash": password_hash("test-secret")}}
+    app = PlannerWeb(origin="https://planner.test", users=users, token="test", static_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="Invalid planner credential record"):
         app.configure()
 
 

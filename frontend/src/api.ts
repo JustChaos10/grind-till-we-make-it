@@ -1,4 +1,9 @@
-import type { ObjectiveProfile, ScheduledOperation, SolverProvenance } from './types'
+import type {
+  CatalogResponse,
+  ObjectiveProfile,
+  ScheduledOperation,
+  SolverProvenance,
+} from './types'
 
 export function furnaceCycleKey(
   operation: Pick<
@@ -61,7 +66,7 @@ export class ApiError extends Error {
   }
 }
 
-export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+async function apiResponse<T>(path: string, options?: RequestInit) {
   let response: Response
   try {
     response = await fetch(path, {
@@ -103,7 +108,19 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   }
   const validate = responseValidators[path.split('?')[0]]
   if (validate && !validate(body)) throw invalidResponse(path)
-  return body as T
+  return { data: body as T, headers: response.headers }
+}
+
+export async function api<T>(path: string, options?: RequestInit): Promise<T> {
+  return (await apiResponse<T>(path, options)).data
+}
+
+export async function readCatalog(
+  options?: RequestInit,
+): Promise<{ catalog: CatalogResponse; access: 'planner' | 'reviewer' | null }> {
+  const { data, headers } = await apiResponse<CatalogResponse>('/api/catalog', options)
+  const role = headers?.get('X-IndoFlow-Access')
+  return { catalog: data, access: role === 'planner' || role === 'reviewer' ? role : null }
 }
 
 function describeApiError(detail: unknown): string | null {

@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The factory gateway supports read-only reviewer accounts alongside planners. Reviewers can inspect and download saved schedules. The gateway denies reviewer writes and the app disables editing controls. Verified with 93 backend tests, 83 frontend tests, Ruff, frontend lint, the production build, and a local HTTPS Edge check with separate accounts and synthetic records. Verify the approved accounts through the factory's ingress before release.
+
 - Administrators can preview and archive schedule history in batches using an explicit UTC cutoff. The newest active schedule in each mode is protected. Archived runs keep their operations and can be restored individually. All 91 backend tests and Ruff passed. An isolated PostgreSQL production-mode check verified that concurrent applies archive each candidate only once. The site owner still needs to approve the cutoff and review cadence.
 
 - Planners can search all work orders by part of an order number or SKU from **Data details**. The list reports the total number of matches across pages. Clearing the search restores the full list. Verified with 90 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and isolated Edge checks with synthetic records and 100 published textile orders. See the [public browser check](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).

@@ -20,7 +20,15 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api, ApiError, fmt, furnaceCycleKey, objectiveLabels, solverSummary } from './api'
+import {
+  api,
+  ApiError,
+  fmt,
+  furnaceCycleKey,
+  objectiveLabels,
+  readCatalog,
+  solverSummary,
+} from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
@@ -43,7 +51,6 @@ import './Scenario.css'
 export { Gantt } from './Gantt'
 import type {
   Board,
-  CatalogResponse,
   ObjectiveProfile,
   OptimizeResponse,
   Queue,
@@ -133,8 +140,12 @@ function throughputCaption(
 
 function App() {
   const [factoryMetadata, setFactoryMetadata] = useState<FactoryMetadata | null>(null)
+  const [access, setAccess] = useState<'planner' | 'reviewer' | null>(null)
+  const readOnly = access === 'reviewer'
   const demoSeedEnabled =
-    import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' && factoryMetadata?.seed_safe === true
+    access === null &&
+    import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' &&
+    factoryMetadata?.seed_safe === true
   const datasetLabel =
     (factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data'
   const [page, setPage] = useState<Page>(pageFromHash)
@@ -277,9 +288,9 @@ function App() {
     )
     try {
       const request: RequestInit = { signal: controller.signal, cache: 'no-store' }
-      const [b, catalog, metadata] = await Promise.all([
+      const [b, { catalog, access: catalogAccess }, metadata] = await Promise.all([
         api<Board>('/api/flow-board', request),
-        api<CatalogResponse>('/api/catalog', request),
+        readCatalog(request),
         api<FactoryMetadata>('/api/factory/metadata', {
           ...request,
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
@@ -290,6 +301,7 @@ function App() {
       setOptimizationSnapshotStale(true)
       setScenarioSnapshotStale(true)
       setBoard(b)
+      setAccess(catalogAccess)
       setFactoryMetadata(metadata)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
@@ -321,7 +333,7 @@ function App() {
     }
   }, [refresh])
 
-  const canRunScenario = busy === null && orders.length > 0 && !invalidScenarioChange
+  const canRunScenario = !readOnly && busy === null && orders.length > 0 && !invalidScenarioChange
   const bottleneckQueue = board?.queues.reduce<Queue | null>(
     (top, queue) => (!top || queue.queue_depth > top.queue_depth ? queue : top),
     null,
@@ -355,7 +367,7 @@ function App() {
   }
 
   async function optimize() {
-    if (scheduleRequestInFlight.current || orders.length === 0) return
+    if (readOnly || scheduleRequestInFlight.current || orders.length === 0) return
     scheduleRequestInFlight.current = true
     const submittedSnapshot = pendingOptimizationRevision.current ?? snapshotRevision.current
     pendingOptimizationRevision.current = submittedSnapshot
@@ -402,6 +414,7 @@ function App() {
 
   async function runScenario(saveName?: string, replayId?: string) {
     if (
+      readOnly ||
       scheduleRequestInFlight.current ||
       (replayId ? loading || refreshFailed : !canRunScenario)
     ) {
@@ -642,6 +655,12 @@ function App() {
           </div>
         </header>
         <div className="page-content">
+          {readOnly && (
+            <div className="trust-note">
+              <ShieldCheck size={16} aria-hidden="true" />
+              <span>Read-only reviewer access. Open Data details to review saved schedules.</span>
+            </div>
+          )}
           {refreshFailed && board && (
             <div className="error-banner" role="status">
               <AlertTriangle size={17} aria-hidden="true" />
@@ -878,7 +897,7 @@ function App() {
                   <button
                     className="secondary-button"
                     onClick={optimize}
-                    disabled={busy !== null || orders.length === 0}
+                    disabled={readOnly || busy !== null || orders.length === 0}
                   >
                     {busy === 'optimize' ? 'Working…' : 'Run comparison'} <ArrowRight size={14} />
                   </button>
@@ -909,7 +928,7 @@ function App() {
                 <button
                   className="primary-button"
                   onClick={optimize}
-                  disabled={busy !== null || orders.length === 0}
+                  disabled={readOnly || busy !== null || orders.length === 0}
                 >
                   <RefreshCw size={15} className={busy === 'optimize' ? 'spin' : ''} />
                   {busy === 'optimize'
@@ -922,7 +941,7 @@ function App() {
               <ObjectiveSelect
                 value={optimizationProfile}
                 onChange={setOptimizationProfile}
-                disabled={busy !== null || optimizationFailed || orders.length === 0}
+                disabled={readOnly || busy !== null || optimizationFailed || orders.length === 0}
               />
               {operationPins.length > 0 && (
                 <div className="panel" aria-label="Operation pins">
@@ -1034,17 +1053,20 @@ function App() {
                     <>
                       <h2>Generate a proposed schedule</h2>
                       <p>
-                        Run the model to compare late orders, WIP age, and flow time against an
-                        illustrative FIFO reference.
+                        {readOnly
+                          ? 'Open a saved optimization in Data details to review its schedule and comparison.'
+                          : 'Run the model to compare late orders, WIP age, and flow time against an illustrative FIFO reference.'}
                       </p>
-                      <button
-                        className="primary-button"
-                        onClick={optimize}
-                        disabled={busy !== null}
-                      >
-                        <Play size={15} fill="currentColor" />
-                        {busy === 'optimize' ? 'Running…' : 'Optimize now'}
-                      </button>
+                      {!readOnly && (
+                        <button
+                          className="primary-button"
+                          onClick={optimize}
+                          disabled={busy !== null}
+                        >
+                          <Play size={15} fill="currentColor" />
+                          {busy === 'optimize' ? 'Running…' : 'Optimize now'}
+                        </button>
+                      )}
                     </>
                   )}
                 </div>
@@ -1279,7 +1301,20 @@ function App() {
             </>
           )}
 
-          {board && page === 'scenario' && (
+          {board && page === 'scenario' && readOnly && (
+            <div className="page-heading">
+              <div>
+                <h1 ref={destinationHeading} tabIndex={-1}>
+                  Scenario lab
+                </h1>
+                <p className="heading-sub">
+                  Open a saved scenario in Data details to review its results.
+                </p>
+              </div>
+            </div>
+          )}
+
+          {board && page === 'scenario' && !readOnly && (
             <>
               <div className="page-heading">
                 <div>
@@ -1882,10 +1917,10 @@ function App() {
             <DataDetails
               resources={resources}
               onReplay={(id) => void runScenario(undefined, id)}
-              canReplay={!busy && !loading && !refreshFailed}
+              canReplay={!readOnly && !busy && !loading && !refreshFailed}
               pins={operationPins}
               freezeWindow={freezeWindow}
-              canEditPins={!busy && !optimizationFailed}
+              canEditPins={!readOnly && !busy && !optimizationFailed}
               onSetFreezeWindow={setFreezeWindow}
               onTogglePin={(group) =>
                 setOperationPins((current) => {
