@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 import csv
 import hmac
@@ -14,7 +15,7 @@ import logging
 from itertools import islice
 from time import perf_counter
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,7 +25,7 @@ from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
-from database import get_session, init_db
+from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR,
     UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
@@ -46,6 +47,9 @@ from resource_utilization import UtilizationImport, import_utilization, router a
 from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
+retention_logger = logging.getLogger("indoflow.retention")
+RETENTION_BATCH_SIZE = 50
+RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_BYTES = 5 * 1024 * 1024
 MAX_ERP_CSV_ROWS = 10_000
 MAX_OPERATION_PINS = 20
@@ -60,6 +64,7 @@ CYCLE_TIME_COLUMNS = {
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    retention_policy = configured_retention_policy()
     if os.getenv("APP_ENV", "development").lower() == "production":
         if not os.getenv("INDOFLOW_API_TOKEN") or not os.getenv("INDOFLOW_ADMIN_TOKEN"):
             raise RuntimeError("INDOFLOW_API_TOKEN and INDOFLOW_ADMIN_TOKEN are required in production")
@@ -70,7 +75,17 @@ async def lifespan(_app: FastAPI):
             raise RuntimeError("Production requires DATABASE_URL using PostgreSQL")
     else:
         await init_db()
-    yield
+    if retention_policy is None:
+        yield
+        return
+
+    task = asyncio.create_task(run_schedule_retention(*retention_policy))
+    try:
+        yield
+    finally:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 class StrictModel(BaseModel):
@@ -350,7 +365,13 @@ async def schedule_retention_batch(
 ) -> dict:
     """Preview or archive one batch without removing saved operations."""
     cutoff = factory_import.parse_timestamp(request.created_through, "created_through")
-    if request.apply:
+    return await archive_retention_batch(session, cutoff, apply=request.apply, limit=request.limit)
+
+
+async def archive_retention_batch(
+    session: AsyncSession, cutoff: datetime, *, apply: bool, limit: int,
+) -> dict:
+    if apply:
         await factory_import.lock_factory(session, write=True)
 
     active_versions = select(
@@ -364,12 +385,12 @@ async def schedule_retention_batch(
         select(active_versions.c.id, active_versions.c.mode, active_versions.c.created_at)
         .where(active_versions.c.rank > 1, active_versions.c.created_at <= cutoff)
         .order_by(active_versions.c.created_at, active_versions.c.id)
-        .limit(request.limit + 1)
+        .limit(limit + 1)
     )
     candidates = (await session.execute(eligible)).all()
-    batch = candidates[:request.limit]
+    batch = candidates[:limit]
     archived_at = None
-    if request.apply and batch:
+    if apply and batch:
         archived_at = datetime.now(timezone.utc)
         changed_ids = set((await session.scalars(
             update(ScheduleVersion)
@@ -392,9 +413,9 @@ async def schedule_retention_batch(
 
     return {
         "created_through": utc_timestamp(cutoff),
-        "applied": request.apply,
-        "limit": request.limit,
-        "has_more": len(candidates) > request.limit,
+        "applied": apply,
+        "limit": limit,
+        "has_more": len(candidates) > limit,
         "items": [
             {
                 "id": row.id,
@@ -405,6 +426,46 @@ async def schedule_retention_batch(
             for row in batch
         ],
     }
+
+
+def configured_retention_policy() -> tuple[int, int] | None:
+    days = os.getenv("INDOFLOW_RETENTION_DAYS", "")
+    interval = os.getenv("INDOFLOW_RETENTION_INTERVAL_HOURS", "")
+    if not days and not interval:
+        return None
+    if (not days.isascii() or not days.isdecimal() or len(days) > 5
+            or not interval.isascii() or not interval.isdecimal() or len(interval) > 4
+            or not 1 <= int(days) <= 36_500 or not 1 <= int(interval) <= 8_760):
+        raise RuntimeError(
+            "Set both INDOFLOW_RETENTION_DAYS (1–36500) and "
+            "INDOFLOW_RETENTION_INTERVAL_HOURS (1–8760) to enable automatic schedule retention"
+        )
+    return int(days), int(interval)
+
+
+async def run_schedule_retention(days: int, interval_hours: int) -> None:
+    while True:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        count = 0
+        has_more = False
+        try:
+            for _ in range(RETENTION_BATCHES_PER_PASS):
+                async with SessionLocal() as session:
+                    batch = await archive_retention_batch(
+                        session, cutoff, apply=True, limit=RETENTION_BATCH_SIZE,
+                    )
+                count += len(batch["items"])
+                has_more = batch["has_more"]
+                if not has_more:
+                    break
+        except Exception:
+            retention_logger.exception("Schedule retention pass failed after archiving %d schedules", count)
+        else:
+            if count:
+                retention_logger.info("Schedule retention archived %d schedules through %s", count, cutoff.isoformat())
+            if has_more:
+                retention_logger.info("Schedule retention backlog will continue on the next pass")
+        await asyncio.sleep(interval_hours * 3600)
 
 
 @app.get("/health")

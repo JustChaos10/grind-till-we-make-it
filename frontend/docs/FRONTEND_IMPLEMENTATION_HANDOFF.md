@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The API can archive schedule history automatically using an approved age and interval. The job runs at startup and in bounded batches. It protects the newest active version for each mode and records each archive in lifecycle history. Seven focused retention tests and Ruff passed. The site owner still needs to approve the age and cadence before the job is enabled.
+
 - Production mode blocks demo resets from both the API and the seed command, including when the legacy override is present. All 95 backend tests and Ruff passed. An isolated PostgreSQL 16.16 production-mode check confirmed that both reset paths refused the request and preserved the schedule and audit rows. Concurrent archive and restore requests each recorded one transition.
 
 - Administrators can read archive and restore history through `/api/admin/schedule-lifecycle`. Each change records its source and UTC time. Retention changes also record the applied cutoff. History starts with migration `0014_schedule_lifecycle`. The shared administrator credential does not identify individual operators. All 93 backend tests and Ruff passed. A PostgreSQL 16.16 recovery drill restored the audit row and all 11 application tables exactly.

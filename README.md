@@ -67,6 +67,7 @@ curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true"
 - `GET /api/schedules?status=active|archived|all` filters schedule history. An administrator can archive or restore a version with `PUT /api/schedules/{id}/archive` and a JSON `archived` boolean. Existing links and operations remain available.
 - Administrators can review archived versions with `GET /api/admin/schedule-retention`. Supply `archived_through` as an ISO 8601 date and time with a time zone. The report includes the cutoff itself and returns oldest archives first. Use `offset`, `limit` and `has_more` to page through results. The report is read-only.
 - Administrators can preview a retention batch with `POST /api/admin/schedule-retention` and `{"created_through":"2026-01-02T00:00:00Z"}`. Use the cutoff approved by the plant owner. To archive one batch, repeat the request with `"apply":true`. The action includes versions created at the cutoff, works oldest first, and keeps the newest active version in each scheduling mode. Set `limit` from 1 to 200 to control the batch size. If `has_more` is true, review the next batch before applying it. Saved operations stay available and administrators can restore a version individually. A restored version is eligible again on a later run if its creation time meets the cutoff.
+- Set `INDOFLOW_RETENTION_DAYS` and `INDOFLOW_RETENTION_INTERVAL_HOURS` together to apply the site owner's approved policy automatically. The API checks retention on startup and then at the stated interval. Each pass uses one UTC cutoff and archives up to 1,000 schedules in batches of 50. A larger backlog continues on the next pass. Leave both values empty to keep manual retention.
 - `GET /api/admin/schedule-lifecycle` lists archive and restore events in event ID order. Use `schedule_id` to view a single version and pass the returned `next_after_id` as `after_id` for the next page. Each event includes its UTC time, action, source and retention cutoff when applicable. Events start when the lifecycle migration is applied. The shared administrator token means events record the action source but cannot identify the individual administrator.
 - `POST /api/schedule/optimize` compares baseline and optimized schedules and persists both runs.
 - `POST /api/schedule/simulate` evaluates a downtime, rush-order, or demand scenario without persisting it.
@@ -132,7 +133,9 @@ See [.env.example](.env.example) for local settings. Production requires:
 - `APP_ENV=production`
 - PostgreSQL `DATABASE_URL`
 - `INDOFLOW_API_TOKEN` for read/scheduling API access
-- `INDOFLOW_ADMIN_TOKEN` for administrative seed access (seed remains disabled unless separately enabled)
+- `INDOFLOW_ADMIN_TOKEN` for administrative API access
+- `INDOFLOW_RETENTION_DAYS` sets the minimum age in days for automatic archival (1–36,500)
+- `INDOFLOW_RETENTION_INTERVAL_HOURS` sets the time between automatic archival passes (1–8,760)
 - `CORS_ORIGINS` set to known frontend origins only
 
 Do not commit `.env` files, database credentials, or API tokens.
