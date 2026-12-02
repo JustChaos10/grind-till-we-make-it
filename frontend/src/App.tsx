@@ -156,6 +156,7 @@ function App() {
   const [orders, setOrders] = useState<WorkOrder[]>([])
   const [optimization, setOptimization] = useState<Optimization | null>(null)
   const [scenarioRun, setScenarioRun] = useState<ScenarioRun | null>(null)
+  const [scenarioName, setScenarioName] = useState('')
   const [scenarioAnnouncement, setScenarioAnnouncement] = useState('')
   const [optimizationAnnouncement, setOptimizationAnnouncement] = useState('')
   const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | null>(null)
@@ -215,6 +216,7 @@ function App() {
   const scheduleRequestInFlight = useRef(false)
   // Keep a run's key after an uncertain outcome so a retry cannot create another schedule.
   const pendingOptimizationKey = useRef<string | null>(null)
+  const pendingScenarioSave = useRef<{ body: string; key: string } | null>(null)
   const pendingOptimizationRevision = useRef<number | null>(null)
   const scenarioFieldRevisions = useRef<Record<string, number>>({})
   const simulation = scenarioRun?.result ?? null
@@ -335,6 +337,13 @@ function App() {
     downId && !activeResources.some((item) => item.id === downId),
   )
   const missingRushSelection = Boolean(rushId && !orders.some((item) => item.id === rushId))
+  const canRunScenario =
+    busy === null &&
+    orders.length > 0 &&
+    !missingDownSelection &&
+    !missingRushSelection &&
+    !invalidOutage &&
+    !invalidOrderChange
   const bottleneckQueue = board?.queues.reduce<Queue | null>(
     (top, queue) => (!top || queue.queue_depth > top.queue_depth ? queue : top),
     null,
@@ -405,16 +414,8 @@ function App() {
     }
   }
 
-  async function runScenario() {
-    if (
-      scheduleRequestInFlight.current ||
-      orders.length === 0 ||
-      missingDownSelection ||
-      missingRushSelection ||
-      invalidOutage ||
-      invalidOrderChange
-    )
-      return
+  async function runScenario(saveName?: string) {
+    if (scheduleRequestInFlight.current || !canRunScenario) return
     scheduleRequestInFlight.current = true
     const submittedSnapshot = snapshotRevision.current
     const submittedInputs = { ...scenarioInputs }
@@ -429,30 +430,47 @@ function App() {
     setError('')
     setFieldErrors({})
     try {
+      const body = JSON.stringify({
+        down_resource_ids:
+          submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
+        ...(submittedInputs.outage && {
+          resource_outages: [
+            { resource_id: submittedInputs.downId, start_hour: outageStart, end_hour: outageEnd },
+          ],
+        }),
+        rush_order_ids:
+          submittedInputs.rushId && !submittedInputs.orderChange ? [submittedInputs.rushId] : [],
+        ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
+        demand_spike_pct: submittedInputs.demand,
+        time_limit_seconds: 3,
+        ...(submittedInputs.objectiveProfile !== 'balanced' && {
+          objective_profile: submittedInputs.objectiveProfile,
+        }),
+        ...(saveName && { save_name: saveName }),
+      })
+      let headers: Record<string, string> | undefined
+      if (saveName) {
+        const key =
+          pendingScenarioSave.current?.body === body
+            ? pendingScenarioSave.current.key
+            : crypto.randomUUID()
+        pendingScenarioSave.current = { body, key }
+        headers = { 'Idempotency-Key': key }
+      }
       const result = await api<Simulation>('/api/schedule/simulate', {
         method: 'POST',
-        body: JSON.stringify({
-          down_resource_ids:
-            submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
-          ...(submittedInputs.outage && {
-            resource_outages: [
-              { resource_id: submittedInputs.downId, start_hour: outageStart, end_hour: outageEnd },
-            ],
-          }),
-          rush_order_ids:
-            submittedInputs.rushId && !submittedInputs.orderChange ? [submittedInputs.rushId] : [],
-          ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
-          demand_spike_pct: submittedInputs.demand,
-          time_limit_seconds: 3,
-          ...(submittedInputs.objectiveProfile !== 'balanced' && {
-            objective_profile: submittedInputs.objectiveProfile,
-          }),
-        }),
+        body,
+        ...(headers && { headers }),
       })
+      if (result.saved_scenario) pendingScenarioSave.current = null
       setScenarioRun({ inputs: submittedInputs, result })
       setScenarioSnapshotStale(snapshotRevision.current !== submittedSnapshot)
       setScenarioFailed(false)
-      setScenarioAnnouncement('Simulation complete. Results are available below.')
+      setScenarioAnnouncement(
+        result.saved_scenario
+          ? 'Simulation complete and saved. Results are available below.'
+          : 'Simulation complete. Results are available below.',
+      )
     } catch (e) {
       setScenarioAnnouncement('')
       setScenarioFailed(true)
@@ -1515,19 +1533,33 @@ function App() {
                     </button>
                     <button
                       className="primary-button run-scenario"
-                      onClick={runScenario}
-                      disabled={
-                        busy !== null ||
-                        orders.length === 0 ||
-                        missingDownSelection ||
-                        missingRushSelection ||
-                        invalidOutage ||
-                        invalidOrderChange
-                      }
+                      onClick={() => void runScenario()}
+                      disabled={!canRunScenario}
                     >
                       <Zap size={15} fill="currentColor" />
                       {busy === 'simulate' ? 'Simulating scenario…' : 'Run scenario'}
                       <ArrowRight size={15} />
+                    </button>
+                  </div>
+                  <div className="scenario-actions scenario-save">
+                    <label className="field-label" htmlFor="scenario-name">
+                      Scenario name
+                      <input
+                        id="scenario-name"
+                        type="text"
+                        maxLength={80}
+                        value={scenarioName}
+                        onChange={(event) => setScenarioName(event.target.value)}
+                        disabled={busy !== null}
+                      />
+                    </label>
+                    <button
+                      className="secondary-button"
+                      type="button"
+                      onClick={() => void runScenario(scenarioName.trim())}
+                      disabled={!canRunScenario || !scenarioName.trim()}
+                    >
+                      Run and save scenario
                     </button>
                   </div>
                   <p
@@ -1571,6 +1603,13 @@ function App() {
                       <div className="scenario-result-top">
                         <div>
                           <h2>Simulation results</h2>
+                          {simulation.saved_scenario && (
+                            <a
+                              href={`?schedule=${encodeURIComponent(simulation.saved_scenario.id)}#board`}
+                            >
+                              Open saved scenario {simulation.saved_scenario.name}
+                            </a>
+                          )}
                         </div>
                       </div>
                       <div className="scenario-insight">

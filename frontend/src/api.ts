@@ -229,6 +229,8 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     paired(value.why_late, lateOrder),
   '/api/schedule/simulate': (value) =>
     record(value) &&
+    (value.saved_scenario === undefined ||
+      fields(value.saved_scenario, ['id', 'name', 'reference_id'], string)) &&
     record(value.scenario_inputs) &&
     strings(value.scenario_inputs.down_resource_ids) &&
     (value.scenario_inputs.resource_outages === undefined ||

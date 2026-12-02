@@ -27,7 +27,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/schedules` and `GET /api/schedules/{id}` | `limit` and `offset` for the list | Saved schedule versions and per-version modeled operation detail | Shows provenance when it was stored |
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
-| `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Does **not** persist scenario; uses synthetic/loaded data |
+| `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |
 | `POST /api/seed?only_safe=true` | no body | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
 | `POST /api/import/resources` and `POST /api/import/calendar` | JSON rows | Row-level results for machine capability and calendar imports | Admin authentication. Production imports require `X-Source-Timestamp`. |
@@ -171,6 +171,7 @@ type ScenarioRequest = {
   rush_order_ids: string[]
   demand_spike_pct: number      // 0 to 300
   time_limit_seconds: number    // 0.1 to 5
+  save_name?: string           // 1 to 80 characters after trimming
 }
 ```
 
@@ -232,10 +233,13 @@ type ScenarioResponse = {
   due_date_impact: DueDateImpact[]
   why_late: LateOrder[]
   gantt: ScheduledOperation[]
+  saved_scenario?: { id: string; name: string; reference_id: string }
 }
 ```
 
-This endpoint does **not** persist a new schedule version. Its `gantt` is a scenario timeline, not the saved optimization timeline. Display its own input summary. If users edit draft inputs after running, label output as belonging to the **last submitted scenario** until rerun.
+An unnamed simulation returns a temporary timeline. Display its own input summary. If users edit draft inputs after running, label output as belonging to the **last submitted scenario** until rerun.
+
+Send `save_name` with an `Idempotency-Key` header to record both timelines in schedule history. Reusing the key with the same request returns the same pair of IDs. The scenario version contains the submitted modifiers and the paired reference ID. The link opens that recorded result for a user who has schedule access. Saving records the result and its fingerprint. An exact rerun would also need the plant inputs as they existed at the time.
 
 ## F. `POST /api/seed` and CSV import
 

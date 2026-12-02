@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { api, fmt, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
-import type { InputProvenance, SolverProvenance } from './types'
+import type { InputProvenance, ScenarioModifiers, SolverProvenance } from './types'
 
 type Order = {
   id: string
@@ -21,7 +21,14 @@ type Version = {
   created_at: string
   mode: string
   input_snapshot_id: string | null
-  provenance: (InputProvenance & SolverProvenance) | null
+  provenance:
+    | (InputProvenance &
+        SolverProvenance & {
+          scenario_name?: string
+          scenario_inputs?: ScenarioModifiers
+          reference_schedule_version_id?: string
+        })
+    | null
   provenance_note: string
 }
 type Operation = {
@@ -52,17 +59,74 @@ type Definitions = {
   comparison: string
 }
 
+type ScheduleDetail = Version & { operations: Operation[]; time_origin: string }
+
+function SavedScenarioInputs({ inputs }: { inputs: ScenarioModifiers }) {
+  return (
+    <div>
+      <h4>Saved scenario inputs</h4>
+      <ul>
+        <li>Demand increase {fmt(inputs.demand_spike_pct)}%</li>
+        {inputs.down_resource_ids.map((id) => (
+          <li key={id}>Unavailable machine {id}</li>
+        ))}
+        {inputs.rush_order_ids.map((id) => (
+          <li key={id}>Rush order {id}</li>
+        ))}
+        {inputs.resource_outages?.map((outage) => (
+          <li key={`${outage.resource_id}/${outage.start_hour}`}>
+            Machine {outage.resource_id} outage from hour {fmt(outage.start_hour)} to{' '}
+            {fmt(outage.end_hour)}
+          </li>
+        ))}
+        {inputs.order_overrides?.map((change) => (
+          <li key={change.work_order_id}>
+            Work order {change.work_order_id}
+            {change.quantity !== undefined && ` · Quantity ${change.quantity}`}
+            {change.due_date_hours !== undefined && ` · Due hour ${fmt(change.due_date_hours)}`}
+            {change.priority !== undefined && ` · Priority ${change.priority}`}
+          </li>
+        ))}
+      </ul>
+    </div>
+  )
+}
+
 export function DataDetails() {
+  const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
   const [versions, setVersions] = useState<Page<Version> | null>(null)
-  const [detail, setDetail] = useState<
-    (Version & { operations: Operation[]; time_origin: string }) | null
-  >(null)
+  const [detail, setDetail] = useState<ScheduleDetail | null>(null)
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
   const [batches, setBatches] = useState<Batch[] | null>(null)
   const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [busy, setBusy] = useState(Boolean(linkedId))
+  const linkedHeading = useRef<HTMLHeadingElement>(null)
+  useEffect(() => {
+    if (!linkedId) return
+    const controller = new AbortController()
+    void api<ScheduleDetail>(`/api/schedules/${encodeURIComponent(linkedId)}`, {
+      signal: controller.signal,
+      cache: 'no-store',
+    })
+      .then((value) => {
+        if (controller.signal.aborted) return
+        setDetail(value)
+        setReferenceId(value.provenance?.reference_schedule_version_id ?? '')
+      })
+      .catch((e: unknown) => {
+        if (!controller.signal.aborted)
+          setError(e instanceof Error ? e.message : 'Could not open the linked schedule.')
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setBusy(false)
+      })
+    return () => controller.abort()
+  }, [linkedId])
+  useEffect(() => {
+    if (detail && detail.id === linkedId) linkedHeading.current?.focus()
+  }, [detail, linkedId])
   async function load<T>(path: string, apply: (value: T) => void) {
     setBusy(true)
     setError('')
@@ -175,13 +239,17 @@ export function DataDetails() {
                 className="link-button"
                 disabled={busy}
                 onClick={() =>
-                  void load<Version & { operations: Operation[]; time_origin: string }>(
+                  void load<ScheduleDetail>(
                     `/api/schedules/${encodeURIComponent(v.id)}`,
-                    setDetail,
+                    (value) => {
+                      setDetail(value)
+                      if (value.provenance?.reference_schedule_version_id)
+                        setReferenceId(value.provenance.reference_schedule_version_id)
+                    },
                   )
                 }
               >
-                {v.mode} · {v.created_at} · {v.id}
+                {v.provenance?.scenario_name ?? v.mode} · {v.created_at} · {v.id}
               </button>
             </p>
           ))}
@@ -201,11 +269,18 @@ export function DataDetails() {
       )}
       {detail && (
         <div>
-          <h3>Schedule {detail.id}</h3>
+          <h3 ref={linkedHeading} tabIndex={-1}>
+            {detail.provenance?.scenario_name ?? `Schedule ${detail.id}`}
+          </h3>
           <div className="scenario-actions">
             <a href={`/api/schedules/${encodeURIComponent(detail.id)}/operations.csv`}>
               Download schedule operations CSV
             </a>
+            {detail.provenance?.scenario_name && (
+              <a href={`?schedule=${encodeURIComponent(detail.id)}#board`}>
+                Shareable scenario link
+              </a>
+            )}
             <button
               className="secondary-button"
               onClick={() => setReferenceId(referenceId === detail.id ? '' : detail.id)}
@@ -218,6 +293,9 @@ export function DataDetails() {
           </div>
           <p>{detail.provenance_note}</p>
           <p>{detail.time_origin}</p>
+          {detail.provenance?.scenario_inputs && (
+            <SavedScenarioInputs inputs={detail.provenance.scenario_inputs} />
+          )}
           {detail.provenance && (
             <dl>
               <dt>Solver</dt>

@@ -84,5 +84,5 @@ async def claim_request(session, key: str | None, payload: dict) -> SolveRequest
     ).on_conflict_do_nothing(index_elements=["key_hash"]))
     record = (await session.scalars(select(SolveRequest).where(SolveRequest.key_hash == key_hash))).one()
     if record.payload_hash != payload_hash:
-        raise HTTPException(409, "Idempotency-Key was already used for a different optimize request")
+        raise HTTPException(409, "Idempotency-Key was already used for a different scheduling request")
     return record

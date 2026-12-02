@@ -146,18 +146,21 @@ export type DueDateImpact = {
   delay_delta_hours: number
 }
 
+export type ScenarioModifiers = {
+  down_resource_ids: string[]
+  resource_outages?: ResourceOutage[]
+  rush_order_ids: string[]
+  order_overrides?: OrderOverride[]
+  demand_spike_pct: number
+}
+
 export type ScenarioResponse = {
   provenance?: InputProvenance & {
     reference: SolverProvenance
     scenario: SolverProvenance
   }
-  scenario_inputs: {
-    down_resource_ids: string[]
-    resource_outages?: ResourceOutage[]
-    rush_order_ids: string[]
-    order_overrides?: OrderOverride[]
-    demand_spike_pct: number
-  }
+  scenario_inputs: ScenarioModifiers
+  saved_scenario?: { id: string; name: string; reference_id: string }
   reference_metrics: Metrics
   scenario_metrics: Metrics
   delta: {

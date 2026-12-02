@@ -18,7 +18,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -130,6 +130,7 @@ class ScenarioRequest(StrictModel):
     demand_spike_pct: float = Field(default=0.0, ge=0.0, le=300.0)
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
     objective_profile: ObjectiveProfile = "balanced"
+    save_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
 
 
 app = FastAPI(
@@ -652,12 +653,12 @@ def _why_late(result, orders: list[WorkOrder]) -> list[dict]:
     } for order_id in result.late_order_ids]
 
 
-async def _persist_schedule(session: AsyncSession, result, provenance: dict) -> str:
+async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, mode: str | None = None) -> str:
     version_id = f"sv-{uuid.uuid4().hex}"
     version = ScheduleVersion(
         id=version_id,
         created_at=datetime.now(timezone.utc),
-        mode=result.mode,
+        mode=mode or result.mode,
         total_late_orders=result.metrics["late_orders"],
         avg_wip_age_hours=result.metrics["avg_wip_age_hours"],
         bottleneck_resource_id=result.metrics.get("bottleneck_resource_id"),
@@ -811,14 +812,28 @@ def _solver_provenance(result, elapsed_ms, *, baseline=False):
 async def simulate(
     request: ScenarioRequest,
     session: AsyncSession = Depends(get_session),
+    idempotency_key: Annotated[str | None, Header(alias="Idempotency-Key")] = None,
 ) -> dict:
-    async with request_deadline(session):
-        await factory_import.lock_factory(session)
-        return await _simulate_run(request, session)
+    saving = request.save_name is not None
+    if saving and idempotency_key is None:
+        raise HTTPException(422, "Idempotency-Key is required when saving a scenario")
+    async with request_deadline(session) as deadline:
+        await factory_import.lock_factory(session, write=saving and session.get_bind().dialect.name == "sqlite")
+        if not saving:
+            return await _simulate_run(request, session)
+        record = await claim_request(session, idempotency_key, {"saved_scenario": request.model_dump()})
+        if record is not None and record.response is not None:
+            return record.response
+        response = await _simulate_run(request, session)
+        if record is not None:
+            record.response = response
+        check_deadline(deadline)
+        await session.commit()
+        return response
 
 
 async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict:
-    """Run a non-persistent what-if scenario and report its impact."""
+    """Report the what-if impact and stage a schedule pair when saving."""
     resources, parts, work_orders = await _load_factory(session)
     input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
     captured_at = datetime.now(timezone.utc).isoformat()
@@ -932,23 +947,43 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
                 "late_scenario": delay_after > 0,
                 "delay_delta_hours": round(delay_after - delay_before, 2),
             })
+    scenario_inputs = {
+        "down_resource_ids": request.down_resource_ids,
+        **({"resource_outages": [outage.model_dump() for outage in request.resource_outages]}
+           if request.resource_outages else {}),
+        "rush_order_ids": request.rush_order_ids,
+        **({"order_overrides": [override.model_dump(exclude_none=True) for override in request.order_overrides]}
+           if request.order_overrides else {}),
+        "demand_spike_pct": request.demand_spike_pct,
+    }
+    input_provenance = _input_provenance(input_snapshot_id, captured_at)
+    reference_provenance = _solver_provenance(reference, reference_ms)
+    scenario_provenance = _solver_provenance(scenario, scenario_ms)
+    saved_scenario = None
+    if request.save_name is not None:
+        reference_id = await _persist_schedule(
+            session, reference, {**input_provenance, **reference_provenance}, mode="SCENARIO_REFERENCE",
+        )
+        scenario_id = await _persist_schedule(
+            session, scenario, {
+                **input_provenance,
+                **scenario_provenance,
+                "scenario_name": request.save_name,
+                "scenario_inputs": scenario_inputs,
+                "reference_schedule_version_id": reference_id,
+            }, mode="SCENARIO",
+        )
+        saved_scenario = {"id": scenario_id, "name": request.save_name, "reference_id": reference_id}
     return {
-        "provenance": {**_input_provenance(input_snapshot_id, captured_at), "persisted": False,
-                       "reference": _solver_provenance(reference, reference_ms),
-                       "scenario": _solver_provenance(scenario, scenario_ms),
+        "provenance": {**input_provenance, "persisted": saved_scenario is not None,
+                       "reference": reference_provenance,
+                       "scenario": scenario_provenance,
                        "reference_solver_status": reference.metrics["solver_status"],
                        "scenario_solver_status": scenario.metrics["solver_status"],
                        "reference_cp_sat_status": reference.metrics["cp_sat_status"],
                        "scenario_cp_sat_status": scenario.metrics["cp_sat_status"]},
-        "scenario_inputs": {
-            "down_resource_ids": request.down_resource_ids,
-            **({"resource_outages": [outage.model_dump() for outage in request.resource_outages]}
-               if request.resource_outages else {}),
-            "rush_order_ids": request.rush_order_ids,
-            **({"order_overrides": [override.model_dump(exclude_none=True) for override in request.order_overrides]}
-               if request.order_overrides else {}),
-            "demand_spike_pct": request.demand_spike_pct,
-        },
+        "scenario_inputs": scenario_inputs,
+        **({"saved_scenario": saved_scenario} if saved_scenario is not None else {}),
         "reference_metrics": reference.metrics,
         "scenario_metrics": scenario.metrics,
         "delta": {

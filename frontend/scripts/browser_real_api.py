@@ -336,6 +336,40 @@ def check_order_override(page):
     expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4')).to_be_visible()
 
 
+def check_named_scenario(page, allowed):
+    page.get_by_role('button', name='Scenario lab').click()
+    page.get_by_role('button', name='Reset inputs').click()
+    name = 'Shift outage review'
+    save = page.get_by_role('button', name='Run and save scenario')
+    expect(save).to_be_disabled()
+    page.get_by_label('Scenario name').fill(name)
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/simulate'),
+                              timeout=120000) as submitted:
+        save.click()
+    response = submitted.value
+    assert response.ok, response.text()
+    assert response.request.headers['idempotency-key']
+    saved = response.json()['saved_scenario']
+    selected, reference = saved['id'], saved['reference_id']
+    allowed.update({
+        ('GET', f'/api/schedules/{selected}'),
+        ('GET', f'/api/schedules/{selected}/compare?reference_id={reference}&offset=0'),
+    })
+    page.get_by_role('link', name=f'Open saved scenario {name}').click()
+    heading = page.get_by_role('heading', name=name)
+    expect(heading).to_be_focused()
+    expect(page.get_by_role('heading', name='Saved scenario inputs')).to_be_visible()
+    expect(page.get_by_role('link', name='Shareable scenario link')).to_have_attribute(
+        'href', f'?schedule={selected}#board',
+    )
+    page.reload()
+    expect(heading).to_be_focused()
+    page.get_by_role('button', name='Compare with reference schedule').click()
+    region = page.get_by_role('region', name='Saved schedule comparison')
+    expect(region.get_by_role('status')).to_contain_text('Matching stages')
+    print('PASS: named scenario save, direct reopening after reload and paired comparison')
+
+
 def check_schedule_requests(seen, outage_resource_id):
     optimize = [data for method, path, data in seen if method == 'POST' and path == '/api/schedule/optimize']
     simulate = [data for method, path, data in seen if method == 'POST' and path == '/api/schedule/simulate']
@@ -765,6 +799,7 @@ def main():
                     check_order_override(page)
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
+                    check_named_scenario(page, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'

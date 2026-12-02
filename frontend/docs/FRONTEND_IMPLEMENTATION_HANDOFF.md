@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Scenario Lab saves named scenarios with a paired reference. Planners can reopen saved results from history or share a link within the planner workspace. An exact rerun requires the original factory inputs. The [API contract](API_CONTRACT_AND_METRICS.md) covers save and retry behavior. Verified with 60 backend tests, 77 frontend tests, lint, and the production-build Edge check with temporary synthetic data.
+
 - Scenario Lab can change the quantity, due hour, or priority of an individual active work order. The reference run retains the original inputs, and the result shows the applied values and due-hour change. Verified with 59 backend tests, 77 frontend tests, and a populated Edge run against the real API with temporary synthetic data.
 - Scenario Lab can simulate a timed outage on an active machine in 15-minute steps. The modified run respects the outage, existing machine calendar, and resource locks. The reference run uses the original snapshot. Verified with 58 backend tests, 77 frontend tests, and a production build exercised in Edge against the API and temporary synthetic data.
 - Optimize and Scenario Lab offer three solver objectives. Run details and saved history show the objective weights, CP-SAT score and best bound, and the relative gap when the solver produced a schedule. Scenario reference and modified runs use the same objective. The populated Edge check passed with an alternate objective, along with 58 backend and 77 frontend tests.

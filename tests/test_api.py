@@ -48,6 +48,38 @@ def test_scenario_changes_an_order_without_changing_the_reference_or_database(cl
         assert rejected.json()['detail'][0]['loc'][:2] == ['body', 'order_overrides']
 
 
+def test_named_scenario_saves_both_runs_and_reopens_after_retry(client):
+    assert client.post('/api/seed').status_code == 200
+    payload = {'save_name': '  Shift outage review  ', 'demand_spike_pct': 5, 'time_limit_seconds': 0.1}
+    headers = {'Idempotency-Key': 'save-scenario-test'}
+    endpoint = '/api/schedule/simulate'
+    assert client.post(endpoint, json=payload).status_code == 422
+    assert client.post(endpoint, json={**payload, 'save_name': ' '}, headers=headers).status_code == 422
+
+    response = client.post(endpoint, json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['provenance']['persisted'] is True
+    assert client.post(endpoint, json=payload, headers=headers).json() == result
+    assert client.post(endpoint, json={**payload, 'demand_spike_pct': 10}, headers=headers).status_code == 409
+
+    saved = result['saved_scenario']
+    assert saved['name'] == 'Shift outage review'
+    detail = client.get(f"/api/schedules/{saved['id']}").json()
+    reference = client.get(f"/api/schedules/{saved['reference_id']}").json()
+    assert detail['mode'] == 'SCENARIO'
+    assert detail['provenance']['scenario_name'] == saved['name']
+    assert detail['provenance']['scenario_inputs'] == result['scenario_inputs']
+    assert detail['provenance']['reference_schedule_version_id'] == reference['id']
+    assert detail['operations']
+    assert reference['mode'] == 'SCENARIO_REFERENCE'
+    compare = client.get(f"/api/schedules/{saved['id']}/compare", params={'reference_id': reference['id']})
+    assert compare.status_code == 200, compare.text
+    assert compare.json()['comparable'] is True
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 2
+
+
 def test_health_and_seed_are_repeatable(client):
     assert client.get("/health").status_code == 200
     assert client.get("/health/live").json()["status"] == "alive"
