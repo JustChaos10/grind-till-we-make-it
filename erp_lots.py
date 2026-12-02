@@ -7,9 +7,9 @@ from domain import eligible_resources
 MAX_LOTS_PER_ORDER = 100
 
 
-def split_lots(wo_number, quantity, part, route, plant, resources):
+def split_lots(wo_number, quantity, part, plants, resources):
     capacities = []
-    for stage in route:
+    for stage, plant in plants.items():
         if stage not in {"Debinding", "Sintering"}:
             continue
         candidates = eligible_resources(resources, part, stage, plant=plant)

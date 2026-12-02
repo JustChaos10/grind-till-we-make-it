@@ -37,6 +37,7 @@ class OrderSpec:
     locked_resource_id: str | None = None
     locked_until_hour: float = 0.0
     plant: str | None = None
+    stage_transfers: dict[str, dict] | None = None
 
 
 @dataclass
@@ -85,6 +86,21 @@ def hours_to_ticks(hours: float) -> int:
 
 def ticks_to_hours(ticks: int) -> float:
     return round(ticks / TICKS_PER_HOUR, 2)
+
+
+def stage_plants(plant, route, transfers):
+    locations = {}
+    for stage in route:
+        transfer = (transfers or {}).get(stage)
+        if transfer:
+            plant = transfer["plant"]
+        locations[stage] = plant
+    return locations
+
+
+def transfer_ticks(order, stage: str) -> int:
+    transfer = (getattr(order, "stage_transfers", None) or {}).get(stage)
+    return hours_to_ticks(transfer["hours"]) if transfer else 0
 
 
 def duration_ticks(order: OrderSpec, part, stage: str) -> int:

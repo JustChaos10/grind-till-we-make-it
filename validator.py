@@ -13,7 +13,7 @@ import math
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for
+from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, route_for, stage_plants, ticks_to_hours, transfer_ticks
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
 
 
@@ -66,6 +66,8 @@ def validate_schedule_rows(
     ops_by_resource: dict[str, list] = defaultdict(list)
     tool_ops: dict[str, list] = defaultdict(list)
     furnace_batches: dict[tuple[str, str], list] = defaultdict(list)
+    routes = {}
+    locations = {}
 
     for op in operations:
         if op.work_order_id not in order_by_id:
@@ -87,7 +89,12 @@ def validate_schedule_rows(
             raise ScheduleValidationError(
                 f"Operation {_operation_id(op)} uses {resource.id} ({resource.stage}) for {op.stage}"
             )
-        order_plant = getattr(order, "plant", None)
+        if order.id not in routes:
+            routes[order.id] = _route_for(order, part)
+            locations[order.id] = stage_plants(
+                getattr(order, "plant", None), routes[order.id], getattr(order, "stage_transfers", None)
+            )
+        order_plant = locations[order.id].get(op.stage)
         if order_plant and resource.plant != order_plant:
             raise ScheduleValidationError(
                 f"Operation {_operation_id(op)} crosses from work-order plant {order_plant} to {resource.plant}"
@@ -144,7 +151,7 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(f"Excluded work order {order.id} has scheduled operations")
             continue
         part = part_by_id[order.part_id]
-        expected_route = list(_route_for(order, part))
+        expected_route = list(routes[order.id] if order.id in routes else _route_for(order, part))
         ordered = sorted(scheduled, key=lambda op: STAGES.index(op.stage))
         actual_route = [op.stage for op in ordered]
         if actual_route != expected_route:
@@ -156,6 +163,11 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(
                     f"Work order {order.id} stage order violation: "
                     f"{previous.stage} ends at {previous.end_hour}, {following.stage} starts at {following.start_hour}"
+                )
+            transfer = ticks_to_hours(transfer_ticks(order, following.stage))
+            if previous.end_hour + transfer > following.start_hour + 1e-9:
+                raise ScheduleValidationError(
+                    f"Work order {order.id} needs {transfer} hours to transfer to {following.stage}"
                 )
         if order.locked_resource_id:
             current_operations = [op for op in scheduled if op.stage == order.current_stage]

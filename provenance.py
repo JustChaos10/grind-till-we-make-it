@@ -30,7 +30,7 @@ def factory_snapshot_payload(resources, parts, orders):
         return [
             {column.key: getattr(item, column.key) for column in item.__table__.columns
              if column.key != 'queue_entered_at'
-             and (column.key not in {'calendar_coverage', 'source_order_number'}
+             and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers'}
                   or getattr(item, column.key) is not None)}
             for item in items
         ]
@@ -116,6 +116,7 @@ async def work_order_list(
             'source_order_number': order.source_order_number,
             'sku_code': part.sku_code, 'plant': order.plant, 'quantity': order.quantity,
             'status': order.status, 'current_stage': order.current_stage, 'route_stages': route,
+            'stage_transfers': order.stage_transfers,
             'due_date_hours': order.due_date_hours, 'wip_age_hours': order.wip_age_hours,
             'queue_entered_at': utc_timestamp(order.queue_entered_at) if order.queue_entered_at else None,
         })

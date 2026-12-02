@@ -1,3 +1,6 @@
+import csv
+import io
+import json
 import sqlite3
 
 import httpx
@@ -364,6 +367,52 @@ def test_custom_factory_alloy_and_recipe_are_qualified_by_imported_resources(cli
             "SELECT alloy_family, sintering_recipe_id FROM parts WHERE sku_code = 'CUSTOM-SKU'"
         ).fetchone()
     assert codes == ("COCRMO", "VACUUM.COBALT-1")
+
+
+def test_erp_previews_persists_and_advances_cross_plant_routes(client):
+    assert client.post("/api/seed").status_code == 200
+    transfer_plan = {
+        "Sintering": {"plant": "Doddaballapura", "hours": 1.1},
+        "Finishing": {"plant": "Hoskote", "hours": 0.5},
+    }
+
+    def upload(day, stage, plant, plan, *, preview=False):
+        content = io.StringIO()
+        writer = csv.writer(content)
+        writer.writerow([
+            "wo_number", "sku_code", "plant", "segment", "alloy_family", "quantity", "due_date_hours",
+            "current_stage", "process_route", "molding_cycle_mins", "sintering_cycle_mins",
+            "finishing_cycle_mins", "stage_transfers",
+        ])
+        writer.writerow([
+            "TRANSFER-01", "TRANSFER-SKU", plant, "Aerospace", "MIM-4605", 12, 100, stage,
+            "Molding>Sintering>Finishing", 3, 120, 2, json.dumps(plan) if plan is not None else "",
+        ])
+        suffix = "/preview" if preview else ""
+        response = client.post(f"/api/import/erp-csv{suffix}", content=content.getvalue(),
+                               headers={"X-Source-Timestamp": f"2026-01-{day:02}T00:00:00Z"})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def work_order():
+        orders = client.get("/api/work-orders", params={"q": "TRANSFER-01"}).json()["items"]
+        return next((order for order in orders if order["wo_number"] == "TRANSFER-01"), None)
+
+    preview = upload(2, "Molding", "Hoskote", transfer_plan, preview=True)
+    assert preview["created"] == 1, preview
+    assert work_order() is None
+    invalid = {**transfer_plan, "Sintering": {"plant": "Unknown", "hours": 1}}
+    assert upload(2, "Molding", "Hoskote", invalid, preview=True)["rejected"] == 1
+    assert upload(2, "Molding", "Hoskote", transfer_plan)["created"] == 1
+    assert work_order()["stage_transfers"] == transfer_plan
+    wrong_plant = upload(3, "Sintering", "Hoskote", None, preview=True)
+    assert wrong_plant["rejected"] == 1
+    assert "must be reported at Doddaballapura" in wrong_plant["rejected_rows"][0]["errors"][0]
+    assert upload(3, "Sintering", "Doddaballapura", None)["updated"] == 1
+    assert work_order()["plant"] == "Doddaballapura"
+    assert work_order()["stage_transfers"] == {"Finishing": transfer_plan["Finishing"]}
+    assert upload(4, "Sintering", "Doddaballapura", {})["updated"] == 1
+    assert work_order()["stage_transfers"] is None
 
 
 def test_erp_splits_new_order_by_smallest_batch_capacity_without_resetting_lots(client):

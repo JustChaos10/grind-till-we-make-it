@@ -77,6 +77,7 @@ class WorkOrder(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
     wo_number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     source_order_number: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    stage_transfers: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     part_id: Mapped[str] = mapped_column(ForeignKey("parts.id", ondelete="RESTRICT"), index=True)
     # Plant selected by ERP/planning; NULL is retained for legacy records until backfilled.
     plant: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)

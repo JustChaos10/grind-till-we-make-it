@@ -4,17 +4,19 @@ import csv
 import io
 import random
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 
+from baseline import schedule as run_baseline
 from domain import ALLOYS, STAGES, OrderSpec
 from factory_validation import FactoryDataError, validate_factory_data
 from main import app
 from seed import RECIPES, make_parts, make_resources
-from solver import solve
+from solver import _solve_scale_fallback, solve
 from validator import ScheduleValidationError, validate_schedule, validate_schedule_rows
 
 
@@ -131,6 +133,59 @@ def test_order_plant_prevents_cross_plant_stage_assignments():
     plants = {next(resource for resource in resources if resource.id == op.resource_id).plant for op in result.operations}
     assert plants == {"Hoskote"}
     _assert_independently_feasible(result, [order], parts, resources)
+
+
+def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit():
+    parts, resources = _parts_and_resources()
+    part = next(part for part in parts.values() if part.alloy_family == "MIM-4605")
+    order = replace(_order(part, 703, due=500, plant="Hoskote"), stage_transfers={
+        "Sintering": {"plant": "Doddaballapura", "hours": 1.1},
+        "Finishing": {"plant": "Hoskote", "hours": 0.5},
+    })
+    result_set = (
+        run_baseline([order], resources, parts),
+        solve([order], resources, parts, time_limit_seconds=1.0),
+        _solve_scale_fallback([order], resources, parts, time_limit_seconds=1.0, objective_profile="balanced"),
+    )
+    plant_by_resource = {resource.id: resource.plant for resource in resources}
+    for result in result_set:
+        _assert_independently_feasible(result, [order], parts, resources)
+        operations = {op.stage: op for op in result.operations}
+        assert plant_by_resource[operations["Debinding"].resource_id] == "Hoskote"
+        assert plant_by_resource[operations["Sintering"].resource_id] == "Doddaballapura"
+        assert operations["Sintering"].start_hour - operations["Debinding"].end_hour >= 1.25
+        assert plant_by_resource[operations["Finishing"].resource_id] == "Hoskote"
+        preceding = operations.get("CNC Machining", operations["Sintering"])
+        assert plant_by_resource[preceding.resource_id] == "Doddaballapura"
+        assert operations["Finishing"].start_hour - preceding.end_hour >= 0.5
+
+    rows = _persisted_rows(result_set[0])
+    finishing = next(row for row in rows if row.stage == "Finishing")
+    duration = finishing.end_hour - finishing.start_hour
+    finishing.start_hour = max(row.end_hour for row in rows if row is not finishing)
+    finishing.end_hour = finishing.start_hour + duration
+    with pytest.raises(ScheduleValidationError, match="transfer to Finishing"):
+        validate_schedule_rows(rows, [order], list(parts.values()), resources)
+
+
+def test_solver_keeps_shared_recipe_on_separately_qualified_furnaces():
+    parts, resources = _parts_and_resources()
+    furnaces = [resource for resource in resources if resource.stage == "Sintering"][:2]
+    orders = []
+    for index, alloy in enumerate(ALLOYS[:2]):
+        part = next(part for part in parts.values() if part.alloy_family == alloy)
+        part.sintering_recipe_id = "SHARED-RECIPE"
+        furnaces[index].plant = "Test plant"
+        furnaces[index].alloy_compatibility = [alloy]
+        furnaces[index].recipe_compatibility = [part.sintering_recipe_id]
+        orders.append(_order(part, 801 + index, stage="Sintering", plant="Test plant"))
+        part.process_route = ["Sintering"]
+
+    result = solve(orders, furnaces, parts, time_limit_seconds=1.0)
+    _assert_independently_feasible(result, orders, parts, furnaces)
+    assert {operation.work_order_id: operation.resource_id for operation in result.operations} == {
+        order.id: furnace.id for order, furnace in zip(orders, furnaces, strict=True)
+    }
 
 
 def test_oversized_lot_is_rejected_before_debinding_capacity_is_violated():

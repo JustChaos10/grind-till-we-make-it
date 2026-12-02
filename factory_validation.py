@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import math
 
-from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, eligible_resources, route_for
+from domain import STAGES, UNSCHEDULABLE_ORDER_STATUSES, eligible_resources, route_for, stage_plants
+from plant_transfers import normalize_transfers
 
 
 class FactoryDataError(ValueError):
@@ -14,6 +15,7 @@ class FactoryDataError(ValueError):
 def validate_factory_data(resources, parts, work_orders) -> None:
     resource_by_id = {resource.id: resource for resource in resources}
     part_by_id = {part.id: part for part in parts}
+    known_plants = {resource.plant for resource in resources}
     if len(resource_by_id) != len(resources):
         raise FactoryDataError("Resource IDs must be unique")
     if len(part_by_id) != len(parts):
@@ -77,24 +79,31 @@ def validate_factory_data(resources, parts, work_orders) -> None:
                 )
         if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
             continue
-        if not order.plant or order.plant not in {resource.plant for resource in resources}:
+        if not order.plant or order.plant not in known_plants:
             raise FactoryDataError(f"Work order {order.wo_number} needs a valid plant assignment")
         part = part_by_id[order.part_id]
         try:
             remaining_route = route_for(
                 order, part.requires_machining, getattr(part, "process_route", None)
             )
+            stored_transfers = getattr(order, "stage_transfers", None)
+            transfers = normalize_transfers(
+                {} if stored_transfers is None else stored_transfers, remaining_route, order.plant, known_plants
+            )
+            if transfers and transfers != stored_transfers:
+                raise ValueError("Stage transfers must use registered stage and plant names")
         except (TypeError, ValueError) as exc:
             raise FactoryDataError(f"Work order {order.wo_number} has an invalid route: {exc}") from exc
-        for stage in remaining_route:
+        locations = stage_plants(order.plant, remaining_route, transfers)
+        for stage, plant in locations.items():
             cycle = (part.cycle_times_mins or {}).get(stage)
             cycle_value = _finite(cycle, f"Part {part.sku_code} {stage} cycle time")
             if cycle_value <= 0:
                 raise FactoryDataError(f"Part {part.sku_code} {stage} cycle time must be positive")
-            candidates = eligible_resources(resources, part, stage, plant=order.plant)
+            candidates = eligible_resources(resources, part, stage, plant=plant)
             if not candidates:
                 raise FactoryDataError(
-                    f"No active compatible {stage} resource at {order.plant} for {order.wo_number}"
+                    f"No active compatible {stage} resource at {plant} for {order.wo_number}"
                 )
             if stage in {"Debinding", "Sintering"} and max(
                 resource.capacity_units for resource in candidates
@@ -102,7 +111,7 @@ def validate_factory_data(resources, parts, work_orders) -> None:
                 resource_kind = "debinding vessel" if stage == "Debinding" else "sintering furnace"
                 raise FactoryDataError(
                     f"{order.wo_number} quantity {order.quantity} exceeds the largest compatible {resource_kind} "
-                    f"at {order.plant}; split this work order into smaller lots"
+                    f"at {plant}; split this work order into smaller lots"
                 )
 
 

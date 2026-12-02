@@ -29,13 +29,14 @@ from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, ORDER_STATUSES, SEGMENTS, STAGES, TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, factory_code,
-    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
+    UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, stage_plants,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
+from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
@@ -741,13 +742,8 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
         full_route = process_route or tuple(
             item for item in STAGES if requires_machining or item != "CNC Machining"
         )
-        if existing_part is None:
-            if not recipe_input:
-                recipe = RECIPES.get(alloy) or ("NONE" if "Sintering" not in full_route else None)
-            if "Sintering" in full_route and (
-                not recipe or (recipe != RECIPES.get(alloy) and recipe not in furnace_recipes.get((plant, alloy), ()))
-            ):
-                errors.append("sintering_recipe_id must be qualified for the alloy at the selected plant")
+        if existing_part is None and not recipe_input:
+            recipe = RECIPES.get(alloy) or ("NONE" if "Sintering" not in full_route else None)
         cycle_times: dict[str, float] = {}
         for cycle_stage, column in CYCLE_TIME_COLUMNS.items():
             cycle_text = row.get(column, "")
@@ -802,8 +798,33 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
                     queue_entered_at = existing_order.queue_entered_at
         if existing_order and existing_part and existing_order.part_id != existing_part.id:
             errors.append("existing work order belongs to a different SKU")
-        if stage and stage not in (process_route or (existing_part.process_route if existing_part else None) or full_route):
+        selected_route = registered_route if existing_part else full_route
+        if stage and stage not in selected_route:
             errors.append("current_stage must be present in the registered route")
+        transfers = None
+        locations = {}
+        if plant and stage in selected_route:
+            remaining_route = selected_route[selected_route.index(stage):]
+            try:
+                if existing_order and existing_order.stage_transfers and existing_order.current_stage in selected_route:
+                    previous_route = selected_route[selected_route.index(existing_order.current_stage):]
+                    expected_plant = stage_plants(
+                        existing_order.plant, previous_route, existing_order.stage_transfers
+                    ).get(stage)
+                    if expected_plant and expected_plant != plant:
+                        raise ValueError(f"Work order must be reported at {expected_plant} for {stage}")
+                transfers = erp_transfers(row.get("stage_transfers"), remaining_route, plant, known_plants, existing_order)
+                locations = stage_plants(plant, remaining_route, transfers)
+            except ValueError as exc:
+                errors.append(str(exc))
+        if existing_part is None and "Sintering" in full_route:
+            sintering_plant = locations.get("Sintering")
+            qualified_recipes = furnace_recipes.get((sintering_plant, alloy), ()) if sintering_plant else {
+                item for (_, qualified_alloy), recipes in furnace_recipes.items()
+                if qualified_alloy == alloy for item in recipes
+            }
+            if not recipe or (recipe != RECIPES.get(alloy) and recipe not in qualified_recipes):
+                errors.append("sintering_recipe_id must be qualified for the alloy at the selected plant")
         status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
         if status == "CANCELED":
             status = "CANCELLED"
@@ -827,9 +848,7 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
             else:
                 try:
                     part_for_capacity = existing_part or Part(alloy_family=alloy, sintering_recipe_id=recipe)
-                    split_route = registered_route if existing_part else full_route
-                    remaining_route = split_route[split_route.index(stage):]
-                    lot_values = split_lots(wo_number, quantity, part_for_capacity, remaining_route, plant, resources)
+                    lot_values = split_lots(wo_number, quantity, part_for_capacity, locations, resources)
                     if lot_values and existing_order:
                         errors.append("An existing work order cannot be split through ERP import")
                     elif len(generated_lot_ids) + len(lot_values) > MAX_ERP_CSV_ROWS:
@@ -875,7 +894,8 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
             existing_parts[sku_code.casefold()] = part
         values = dict(part_id=part.id, plant=plant, quantity=quantity,
                       due_date_hours=due, priority=priority, current_stage=stage,
-                      status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at)
+                      status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at,
+                      stage_transfers=transfers)
         if lot_values:
             for number, lot_quantity in lot_values:
                 generated_lot_ids.add(number.casefold())
@@ -1039,6 +1059,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
             "id": order.id,
             "wo_number": order.wo_number,
             "source_order_number": order.source_order_number,
+            "stage_transfers": order.stage_transfers,
             "sku_code": parts[order.part_id].sku_code,
             "plant": order.plant,
             "stage": order.current_stage,
@@ -1076,6 +1097,7 @@ def _order_specs(work_orders: list[WorkOrder]) -> list[OrderSpec]:
         locked_resource_id=order.locked_resource_id,
         locked_until_hour=order.locked_until_hour,
         plant=order.plant,
+        stage_transfers=order.stage_transfers,
     ) for order in work_orders]
 
 

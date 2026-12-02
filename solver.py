@@ -11,7 +11,7 @@ from ortools.sat.python import cp_model
 
 from domain import (
     UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks,
-    route_for, ticks_to_hours,
+    route_for, stage_plants, ticks_to_hours, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -62,12 +62,12 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     order_map = {order.id: order for order in orders}
     order_nodes = {}
     node_orders: dict[tuple, set[str]] = {}
-    predecessors: dict[tuple, set[tuple]] = {}
+    predecessors: dict[tuple, dict[tuple, int]] = {}
 
     for key, batch in batch_records.items():
         node = ("batch", key[0], key[1])
         node_orders[node] = set(batch["orders"])
-        predecessors[node] = set()
+        predecessors[node] = {}
         for order_id in batch["orders"]:
             order_nodes[(order_id, "Sintering")] = node
     for order in orders:
@@ -77,11 +77,13 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
             node = ("order", order.id, stage)
             order_nodes[(order.id, stage)] = node
             node_orders[node] = {order.id}
-            predecessors[node] = set()
+            predecessors[node] = {}
     for order in orders:
         route = routes[order.id]
         for previous, following in zip(route, route[1:]):
-            predecessors[order_nodes[(order.id, following)]].add(order_nodes[(order.id, previous)])
+            edges = predecessors[order_nodes[(order.id, following)]]
+            source = order_nodes[(order.id, previous)]
+            edges[source] = max(edges.get(source, 0), transfer_ticks(order, following))
 
     # Include every resource used by any operation, then initialize CNC setup state.
     resource_ids = set()
@@ -102,7 +104,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                 free_at.get(order.locked_resource_id, 0), hours_to_ticks(order.locked_until_hour)
             )
     while len(completed) < len(node_orders):
-        ready = [node for node in node_orders if node not in completed and predecessors[node] <= completed]
+        ready = [node for node in node_orders if node not in completed and predecessors[node].keys() <= completed]
         if not ready:
             raise SchedulingError("The work-order stage graph contains a cycle")
 
@@ -129,7 +131,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
                 if stage == order.current_stage and order.locked_resource_id:
                     candidates = [item for item in candidates if item == order.locked_resource_id]
             predecessor_end = max(
-                (times[pred][1] for pred in predecessors[candidate_node]), default=0
+                (times[pred][1] + lag for pred, lag in predecessors[candidate_node].items()), default=0
             )
             for resource_id in candidates:
                 resource = resource_by_id[resource_id]
@@ -190,16 +192,17 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
     for order in ordered_orders:
         part = parts_by_id[order.part_id]
         ready = 0
-        for stage, duration in durations[order.id]:
+        for stage, duration, plant in durations[order.id]:
+            ready += transfer_ticks(order, stage)
             candidates = eligible_resources(
-                available, part, stage, plant=order.plant, quantity=order.quantity
+                available, part, stage, plant=plant, quantity=order.quantity
             )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
             if not candidates:
                 compatible_but_undersized = (
                     stage == "Debinding"
-                    and eligible_resources(available, part, stage, plant=order.plant)
+                    and eligible_resources(available, part, stage, plant=plant)
                 )
                 if compatible_but_undersized:
                     raise SchedulingError(
@@ -252,8 +255,12 @@ def _solve_scale_fallback(
     for order in orders:
         part = parts_by_id[order.part_id]
         route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
-        durations[order.id] = [(stage, duration_ticks(order, part, stage)) for stage in route]
-    work = {order.id: sum(duration for _, duration in durations[order.id]) for order in orders}
+        plants = stage_plants(order.plant, route, order.stage_transfers)
+        durations[order.id] = [(stage, duration_ticks(order, part, stage), plants[stage]) for stage in route]
+    work = {
+        order.id: sum(duration + transfer_ticks(order, stage) for stage, duration, _ in durations[order.id])
+        for order in orders
+    }
     weights = OBJECTIVE_WEIGHTS[objective_profile]
     due_ticks = {order.id: math.ceil(order.due_date_hours * 4 - 1e-9) for order in orders}
     rankings = {
@@ -352,6 +359,7 @@ def solve(
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}
+    plants_by_order: dict[str, dict[str, str | None]] = {}
     order_map = {order.id: order for order in orders}
     resource_map = {resource.id: resource for resource in resources}
     intervals_by_resource: dict[str, list] = {resource.id: [] for resource in available}
@@ -374,6 +382,7 @@ def solve(
         part = parts_by_id[order.part_id]
         route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
         routes[order.id] = route
+        plants_by_order[order.id] = stage_plants(order.plant, route, order.stage_transfers)
         for stage in route:
             start = model.NewIntVar(0, MAX_TIME_TICKS, f"s_{order.id}_{_safe_name(stage)}")
             end = model.NewIntVar(0, MAX_TIME_TICKS, f"e_{order.id}_{_safe_name(stage)}")
@@ -397,12 +406,12 @@ def solve(
     # intervals enforce exclusive use of each press, oven, CNC, or station.
     for order in orders:
         part = parts_by_id[order.part_id]
-        for stage in routes[order.id]:
+        for stage, plant in plants_by_order[order.id].items():
             if stage == "Sintering":
                 continue
             task = task_vars[(order.id, stage)]
             candidates = eligible_resources(
-                available, part, stage, plant=order.plant, quantity=order.quantity
+                available, part, stage, plant=plant, quantity=order.quantity
             )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
@@ -411,7 +420,7 @@ def solve(
             if not candidates:
                 compatible_but_undersized = (
                     stage == "Debinding"
-                    and eligible_resources(available, part, stage, plant=order.plant)
+                    and eligible_resources(available, part, stage, plant=plant)
                 )
                 reason = (
                     f"locked resource {order.locked_resource_id} is unavailable"
@@ -460,7 +469,7 @@ def solve(
     for order in orders:
         if "Sintering" in routes[order.id]:
             part = parts_by_id[order.part_id]
-            group = f"{part.sintering_recipe_id}@@{order.plant or ''}"
+            group = f"{part.sintering_recipe_id}@@{plants_by_order[order.id]['Sintering'] or ''}"
             sinter_ids_by_recipe.setdefault(group, []).append(order.id)
             pin = pins.get((order.id, "Sintering"))
             if pin is not None and pin.batch_id is not None:
@@ -477,23 +486,33 @@ def solve(
         recipe_id, plant = recipe_and_plant.split("@@", 1)
         plant = plant or None
         order_ids.sort(key=lambda oid: (order_map[oid].due_date_hours, -order_map[oid].priority, order_map[oid].wo_number))
-        first_part = parts_by_id[order_map[order_ids[0]].part_id]
-        candidates = [r for r in eligible_resources(available, first_part, "Sintering", plant=plant)
-                      if not (r.recipe_compatibility or []) or recipe_id in r.recipe_compatibility]
-        if not candidates:
-            raise SchedulingError(f"No active compatible furnace for recipe {recipe_id}")
-        max_capacity = max(resource.capacity_units for resource in candidates)
         packed: list[dict] = []
         for order_id in order_ids:
             if (order_id, "Sintering") in pins:
                 continue
-            quantity = order_map[order_id].quantity
-            batch = next((item for item in packed if item["load"] + quantity <= max_capacity), None)
-            if batch is None:
-                batch = {"orders": [], "load": 0}
-                packed.append(batch)
-            batch["orders"].append(order_id)
-            batch["load"] += quantity
+            order = order_map[order_id]
+            part = parts_by_id[order.part_id]
+            candidates = {
+                resource.id: resource for resource in eligible_resources(available, part, "Sintering", plant=plant)
+                if resource.capacity_units >= order.quantity and (
+                    order.current_stage != "Sintering"
+                    or not order.locked_resource_id or resource.id == order.locked_resource_id
+                )
+            }
+            if not candidates:
+                raise SchedulingError(f"No compatible furnace has capacity for {order.quantity} parts of recipe {recipe_id}")
+            for batch in packed:
+                load = batch["load"] + order.quantity
+                shared = [
+                    resource for resource in batch["candidates"]
+                    if resource.id in candidates and resource.capacity_units >= load
+                ]
+                if shared:
+                    batch.update(load=load, candidates=shared)
+                    batch["orders"].append(order_id)
+                    break
+            else:
+                packed.append({"orders": [order_id], "load": order.quantity, "candidates": list(candidates.values())})
         for members in pinned_cycles_by_recipe.get(recipe_and_plant, {}).values():
             packed.append({
                 "orders": members,
@@ -506,7 +525,7 @@ def solve(
             safe_recipe = _safe_name(recipe_and_plant)
             pin = batch.get("pin")
             if pin is None:
-                batch_candidates = [resource for resource in candidates if resource.capacity_units >= batch["load"]]
+                batch_candidates = batch["candidates"]
             else:
                 batch_candidates = [
                     resource for resource in available
@@ -572,7 +591,10 @@ def solve(
     for order in orders:
         route = routes[order.id]
         for previous, following in zip(route, route[1:]):
-            model.Add(task_vars[(order.id, following)]["start"] >= task_vars[(order.id, previous)]["end"])
+            model.Add(
+                task_vars[(order.id, following)]["start"]
+                >= task_vars[(order.id, previous)]["end"] + transfer_ticks(order, following)
+            )
 
     # Resource exclusivity and transition setup. Circuits encode immediate
     # predecessor/successor setup gaps on each discrete press, CNC, or finisher.

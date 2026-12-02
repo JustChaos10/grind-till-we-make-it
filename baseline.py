@@ -6,7 +6,7 @@ import math
 
 from domain import (
     UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, duration_ticks, eligible_resources, hours_to_ticks,
-    route_for, ticks_to_hours,
+    route_for, stage_plants, ticks_to_hours, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -36,16 +36,18 @@ def schedule(orders: list[OrderSpec], resources, parts_by_id: dict, *, down_reso
         part = parts_by_id[order.part_id]
         ready = 0
         order_stage_ops[order.id] = []
-        for stage in route_for(order, part.requires_machining, getattr(part, "process_route", None)):
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
+        for stage, plant in stage_plants(order.plant, route, order.stage_transfers).items():
+            ready += transfer_ticks(order, stage)
             candidates = eligible_resources(
-                usable_resources, part, stage, plant=order.plant, quantity=order.quantity
+                usable_resources, part, stage, plant=plant, quantity=order.quantity
             )
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
             if not candidates:
                 compatible_but_undersized = (
                     stage == "Debinding"
-                    and eligible_resources(usable_resources, part, stage, plant=order.plant)
+                    and eligible_resources(usable_resources, part, stage, plant=plant)
                 )
                 reason = (
                     f"locked resource {order.locked_resource_id} is unavailable"
