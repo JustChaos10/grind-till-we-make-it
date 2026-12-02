@@ -18,7 +18,7 @@ from schedule_utils import ScheduleResult, calculate_metrics
 
 MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
-SCALE_ORDER_THRESHOLD = 300
+CP_SAT_MODEL_UNIT_BUDGET = 30_000
 CP_SAT_SEARCH_WORKERS = 4
 CP_SAT_RANDOM_SEED = 29
 ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
@@ -408,6 +408,62 @@ def _solve_scale_fallback(
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
 
 
+def exceeds_cp_sat_model_budget(
+    orders: list[OrderSpec], resources, parts_by_id: dict, *, down_resource_ids: set[str] | None = None,
+) -> bool:
+    """Bound model construction by eligible assignments, calendar windows and setup arcs."""
+    down = down_resource_ids or set()
+    stage_resources: dict[tuple[str, str | None], list] = {}
+    for resource in resources:
+        if resource.status == "ACTIVE" and resource.id not in down:
+            stage_resources.setdefault((resource.stage, None), []).append(resource)
+            if resource.plant is not None:
+                stage_resources.setdefault((resource.stage, resource.plant), []).append(resource)
+
+    units = 0
+    setup_counts: dict[str, int] = {}
+    setup_parts: dict[str, str] = {}
+    mixed_setup_resources: set[str] = set()
+    furnace_group_counts: dict[tuple[str, str | None], int] = {}
+    for order in orders:
+        if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
+            continue
+        part = parts_by_id[order.part_id]
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
+        locations = stage_plants(order.plant, route, order.stage_transfers)
+        units += 1 + len(locations)
+        for stage, plant in locations.items():
+            if stage == "Sintering":
+                group = (part.sintering_recipe_id, plant)
+                # First-fit packing may scan every earlier order in this group.
+                previous = furnace_group_counts.get(group, 0)
+                furnace_group_counts[group] = previous + 1
+                units += previous
+            candidates = eligible_resources(
+                stage_resources.get((stage, plant), ()), part, stage, plant=plant, quantity=order.quantity,
+            )
+            for resource in candidates:
+                if stage == order.current_stage and order.locked_resource_id and order.locked_resource_id != resource.id:
+                    continue
+                if stage == "Sintering" and resource.capacity_units < order.quantity:
+                    continue
+                # A furnace candidate is counted per order, before compatible batches are packed.
+                units += 1 + len(getattr(resource, "blackout_windows", None) or [])
+                if is_discrete_stage(stage) and resource.setup_changeover_mins > 0:
+                    count = setup_counts.get(resource.id, 0) + 1
+                    setup_counts[resource.id] = count
+                    if resource.id in mixed_setup_resources:
+                        units += 2 * count
+                    elif setup_parts.setdefault(resource.id, part.id) != part.id:
+                        mixed_setup_resources.add(resource.id)
+                        units += count * (count + 1)
+                if units > CP_SAT_MODEL_UNIT_BUDGET:
+                    return True
+        if units > CP_SAT_MODEL_UNIT_BUDGET:
+            return True
+    return False
+
+
 def solve(
     orders: list[OrderSpec],
     resources,
@@ -438,7 +494,7 @@ def solve(
             raise SchedulingError("A sintering pin must identify its saved furnace batch")
         if any(ticks_to_hours(hours_to_ticks(hour)) != hour for hour in (pin.start_hour, pin.end_hour)):
             raise SchedulingError("Pinned hours must match the 15-minute planning grid")
-    if len(orders) >= SCALE_ORDER_THRESHOLD or pin_source_operations:
+    if pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
         return _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
             pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
@@ -690,7 +746,7 @@ def solve(
         resource = resource_map[resource_id]
         if intervals:
             model.AddNoOverlap(intervals)
-        if not is_discrete_stage(resource.stage):
+        if not is_discrete_stage(resource.stage) or resource.setup_changeover_mins <= 0:
             continue
         stage = resource.stage
         sequence_orders = [
@@ -698,7 +754,7 @@ def solve(
             if (order.id, stage) in task_vars
             and resource_id in task_vars[(order.id, stage)]["assign"]
         ]
-        if not sequence_orders:
+        if len({order_map[order_id].part_id for order_id in sequence_orders}) < 2:
             continue
         empty = model.NewBoolVar(f"seq_empty_{_safe_name(resource_id)}")
         sequence_uses = [task_vars[(order_id, stage)]["assign"][resource_id] for order_id in sequence_orders]
@@ -741,7 +797,7 @@ def solve(
         }
 
     weights = OBJECTIVE_WEIGHTS[objective_profile]
-    late_vars = []
+    late_vars = {}
     end_vars = []
     objective_terms = []
     for order in orders:
@@ -752,7 +808,7 @@ def solve(
         due_ticks = math.ceil(order.due_date_hours * 4 - 1e-9)
         late = model.NewIntVar(0, MAX_TIME_TICKS + max(0, -due_ticks), f"late_{order.id}")
         model.AddMaxEquality(late, [completion - due_ticks, model.NewConstant(0)])
-        late_vars.append(late)
+        late_vars[order.id] = late
         end_vars.append(completion)
         objective_terms.append(late * order.priority * weights["weighted_tardiness"])
         objective_terms.append(completion * weights["total_completion"])
@@ -803,7 +859,7 @@ def solve(
         completion = hint_times[hint_order_nodes[(order.id, route[-1])]][1]
         hinted_makespan = max(hinted_makespan, completion)
         due_ticks = math.ceil(order.due_date_hours * 4 - 1e-9)
-        model.AddHint(late_vars[orders.index(order)], max(0, completion - due_ticks))
+        model.AddHint(late_vars[order.id], max(0, completion - due_ticks))
     model.AddHint(makespan, hinted_makespan)
 
     cp_solver = cp_model.CpSolver()

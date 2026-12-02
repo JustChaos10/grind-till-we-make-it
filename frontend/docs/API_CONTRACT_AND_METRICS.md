@@ -170,7 +170,7 @@ type OptimizeResponse = {
 }
 ```
 
-The baseline is an illustrative `NAIVE_ERP` FIFO reference that sends orders through sintering separately. The proposed solve reports its actual method and status. At 300 or more active orders, the solver uses a dispatch heuristic. Use `Proposed schedule` for the result and keep solver status scoped to the model that produced it.
+The baseline is an illustrative `NAIVE_ERP` FIFO reference that sends orders through sintering separately. The proposed solve reports its actual method and status. If the estimated CP-SAT model exceeds its construction budget, the solver uses a dispatch heuristic. The estimate covers routes, compatible assignments, blackout windows, furnace packing, and changeover sequencing. Use `Proposed schedule` for the result and keep solver status scoped to the model that produced it.
 
 ## E. `POST /api/schedule/simulate`
 
@@ -322,7 +322,7 @@ The same input fingerprint requirement applies. Send either `freeze_window` or a
 nonempty `pin_operation_ids` array. Saved proposed schedules also record the cutoff
 as `operation_pins.freeze_before_hour`.
 
-With at least 300 active orders or more than 20 frozen operations, a run uses
+If the estimated model exceeds the CP-SAT budget or the request freezes more than 20 operations, a run uses
 bounded dispatch. It reserves the requested placements, their route predecessors,
 and any furnace cycles they depend on. The optimizer validates the saved source
 against the current inputs and scores it alongside new dispatch candidates. The
@@ -369,7 +369,7 @@ response reports the number of scored candidates and reserved operations in
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.
 - Solver granularity: 15-minute ticks; API timeline rounds to decimal hours.
 - Scenario calculations represent a planning counterfactual on simulated assumptions, not an industrial digital twin that has been calibrated to plant logs.
-- For large active order sets (>=300 in inspected code), solver switches to a heuristic dispatch path; results need not be mathematically optimal.
+- For workloads that exceed the model construction budget, the solver uses heuristic dispatch. A dispatch result gives no proof of optimality.
 
 ## I. Example safe explanatory UI copy
 

@@ -437,17 +437,42 @@ def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule()
     resource = next(r for r in make_resources() if r.stage == "Finishing")
     resource.alloy_compatibility = [ALLOYS[0]]
     resource.blackout_windows = []
-    parts = {part.id: part}
+    resource.setup_changeover_mins = 15
+    alternate = SimpleNamespace(**{**vars(part), "id": "alternate"})
+    parts = {item.id: item for item in (part, alternate)}
     orders = [_order(part, 4, stage="Finishing", due=10, quantity=120)]
-    orders.extend(_order(part, index, stage="Finishing", due=500, quantity=1) for index in range(5, 304))
+    orders.extend(_order(alternate, index, stage="Finishing", due=500, quantity=1) for index in range(5, 204))
 
     due = solve(orders, [resource], parts, objective_profile="due_dates")
     early = solve(orders, [resource], parts, objective_profile="earlier_completion")
 
     for result in (due, early):
         _assert_independently_feasible(result, orders, parts, [resource])
+        assert result.metrics["cp_sat_status"] == "NOT_RUN_SCALE_FALLBACK"
         assert result.metrics["dispatch_candidates"] >= 2
     assert due.operations[0].work_order_id == orders[0].id
     assert early.operations[-1].work_order_id == orders[0].id
     assert due.metrics["weighted_tardiness_hours"] < early.metrics["weighted_tardiness_hours"]
     assert early.metrics["avg_wip_age_hours"] < due.metrics["avg_wip_age_hours"]
+
+
+@pytest.mark.parametrize(("distinct_parts", "setup_minutes"), [(False, 15), (True, 0)])
+def test_simple_schedule_above_300_orders_enters_cp_sat(distinct_parts, setup_minutes):
+    part = SimpleNamespace(id="part", tool_id=None, requires_machining=False,
+                           process_route=["Finishing"], alloy_family=ALLOYS[0],
+                           cycle_times_mins={"Finishing": 15})
+    alternate = SimpleNamespace(**{**vars(part), "id": "alternate"})
+    parts = {item.id: item for item in (part, alternate)}
+    resource = next(r for r in make_resources() if r.stage == "Finishing")
+    resource.alloy_compatibility = [ALLOYS[0]]
+    resource.blackout_windows = []
+    resource.setup_changeover_mins = setup_minutes
+    orders = [
+        _order(alternate if distinct_parts and index % 2 else part, index, stage="Finishing", quantity=1)
+        for index in range(301)
+    ]
+
+    result = solve(orders, [resource], parts, time_limit_seconds=0.5)
+
+    assert result.metrics["cp_sat_status"] in {"UNKNOWN", "FEASIBLE", "OPTIMAL"}
+    _assert_independently_feasible(result, orders, parts, [resource])

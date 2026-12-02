@@ -31,6 +31,7 @@ def create_fixture(archive_path, database):
     from sqlalchemy.orm import Session
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    import factory_import  # noqa: F401 - register the quality release foreign key target.
     from models import Base, Part, Resource, WorkOrder
 
     archive = verified(archive_path.resolve(), ARCHIVE_MD5)

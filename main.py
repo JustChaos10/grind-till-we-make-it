@@ -44,8 +44,8 @@ from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS, SCALE_ORDER_THRESHOLD,
-    ObjectiveProfile, SchedulingError, solve as run_solver,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
+    ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, solve as run_solver,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
@@ -1356,8 +1356,13 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     coverage_hours = calendar_coverage["coverage_hours"] if calendar_coverage else None
     if request.pin_operation_ids or request.freeze_window is not None:
         pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id)
-        active_count = sum(order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES for order in specs)
-        if active_count >= SCALE_ORDER_THRESHOLD or len(pins) > MAX_OPERATION_PINS:
+        try:
+            use_dispatch = len(pins) > MAX_OPERATION_PINS or await solve_pool.run(
+                lambda: exceeds_cp_sat_model_budget(specs, resources, part_map),
+            )
+        except (SchedulingError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        if use_dispatch:
             rows = (await session.scalars(select(ScheduledOperation).where(
                 ScheduledOperation.schedule_version_id == pin_provenance["source_schedule_id"],
             ).order_by(ScheduledOperation.id))).all()
