@@ -1,6 +1,9 @@
 import sqlite3
 
+import httpx
 import pytest
+
+import erp_feed
 
 
 @pytest.fixture(autouse=True)
@@ -83,6 +86,73 @@ def test_erp_csv_preview_matches_import_and_keeps_factory_revision(client, monke
     assert committed.json() == {"imported": 3, "batch_id": new_batch, **expected}
     assert client.get(history_url, headers=planner).json()["batches"][0]["id"] == new_batch
     assert client.post(preview_url, headers=headers, content=body).status_code == 409
+
+
+def test_erp_feed_import_uses_admin_access_and_shared_watermark(client, monkeypatch):
+    assert client.post("/api/seed").status_code == 200
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "test-planner")
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin")
+    url = "/api/import/erp-feed"
+    admin = {"Authorization": "Bearer test-admin"}
+    preview_url = f"{url}/preview"
+    assert client.post(preview_url, headers=admin).status_code == 404
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_URL", "https://erp.example.test/export")
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_TOKEN", "feed-credential")
+    body = (
+        "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+        "DIRECT-EXPORT,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+    )
+    timestamp = "2026-01-02T00:00:00Z"
+    headers = {"Content-Type": "text/csv; charset=utf-8", "X-Source-Timestamp": timestamp}
+    calls = []
+    outcome = 200
+
+    def feed(request):
+        calls.append(request.url)
+        assert request.method == "GET" and str(request.url) == "https://erp.example.test/export"
+        assert request.headers["Authorization"] == "Bearer feed-credential"
+        assert request.headers["Accept-Encoding"] == "identity"
+        return httpx.Response(outcome, headers=headers, stream=httpx.ByteStream(body.encode()))
+
+    async_client = httpx.AsyncClient
+
+    def mock_client(**options):
+        assert not options["trust_env"] and not options["follow_redirects"]
+        return async_client(transport=httpx.MockTransport(feed), **options)
+
+    monkeypatch.setattr(erp_feed.httpx, "AsyncClient", mock_client)
+    assert client.post(preview_url, headers={"Authorization": "Bearer test-planner"}).status_code == 403
+    assert not calls
+    headers["Location"] = "https://other.example.test/"
+    outcome = 302
+    assert client.post(url, headers=admin).status_code == 502
+    assert len(calls) == 1
+    outcome = 200
+    headers.pop("X-Source-Timestamp")
+    assert client.post(url, headers=admin).status_code == 502
+    headers["X-Source-Timestamp"] = timestamp
+    monkeypatch.setattr(erp_feed, "MAX_ERP_CSV_BYTES", 10)
+    assert client.post(url, headers=admin).status_code == 502
+    monkeypatch.setattr(erp_feed, "MAX_ERP_CSV_BYTES", 5 * 1024 * 1024)
+    preview = client.post(preview_url, headers=admin)
+    assert preview.status_code == 200, preview.text
+    assert preview.json()["created"] == 1
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute("SELECT id FROM work_orders WHERE wo_number = 'DIRECT-EXPORT'").fetchone() is None
+    applied = client.post(url, headers=admin)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()["created"] == 1
+    assert client.post(url, headers=admin).status_code == 409
+    assert client.post("/api/import/erp-csv", headers={**admin, "X-Source-Timestamp": timestamp}, content=body).status_code == 409
+
+
+@pytest.mark.parametrize("url", ["http://erp.test/export", "https://user:pass@erp.test/", "https://erp.test/?key=secret"])
+def test_erp_feed_rejects_insecure_configuration(monkeypatch, url):
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_URL", url)
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_TOKEN", "feed-credential")
+    with pytest.raises(RuntimeError, match="requires an HTTPS URL and a bearer credential"):
+        erp_feed.configured_erp_feed()
 
 
 def test_erp_queue_entry_timestamp_follows_the_current_stage(client):

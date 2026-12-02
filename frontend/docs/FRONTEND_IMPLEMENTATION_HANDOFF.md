@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can preview and import a configured ERP HTTPS CSV feed from the trusted API. The feed uses a separate read-only bearer credential and the same row rules, history and freshness watermark as CSV uploads. The plant ERP must supply a matching endpoint, credential and export timestamp. The integration check uses a simulated ERP endpoint.
+
 - New saved scenarios replay against the original factory inputs, planning time and solve budget even after an import changes live data. Older scenarios replay against the current inputs. Saved detail labels show which source will be used. Reopen a saved schedule to see the exact stored result. Migration `0016_factory_snapshots` adds the input store. The API, migration, provenance and frontend checks passed.
 
 - The trusted API accepts separate administrator bearer credentials through `INDOFLOW_ADMIN_USERS_FILE`. Schedule archive, restore and on-demand retention events record the verified operator ID. Automatic retention records a system actor. Shared credentials remain available for the transition. The named accounts, retention, history and startup tests passed.

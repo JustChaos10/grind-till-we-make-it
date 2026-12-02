@@ -32,6 +32,7 @@ from domain import (
     UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
+from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
@@ -51,7 +52,6 @@ logger = logging.getLogger("indoflow.import")
 retention_logger = logging.getLogger("indoflow.retention")
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
-MAX_ERP_CSV_BYTES = 5 * 1024 * 1024
 MAX_ERP_CSV_ROWS = 10_000
 MAX_OPERATION_PINS = 20
 CYCLE_TIME_COLUMNS = {
@@ -67,6 +67,7 @@ CYCLE_TIME_COLUMNS = {
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
     admin_accounts = configured_accounts()
+    configured_erp_feed()
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
         if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
@@ -538,17 +539,30 @@ async def import_published_schedule(request: Request, session: AsyncSession = De
 @app.post("/api/import/erp-csv", dependencies=[Depends(require_admin)])
 async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     """Commit valid ERP rows and report the reasons for rejected rows."""
-    return await _reconcile_erp_csv(request, session, preview=False)
+    body = await _read_import_body(request, "CSV")
+    return await _reconcile_erp_csv(body, request.headers.get("x-source-timestamp"), session, preview=False)
 
 
 @app.post("/api/import/erp-csv/preview", dependencies=[Depends(require_admin)])
 async def preview_erp_csv(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
     """Check an ERP CSV against the current factory revision without importing it."""
-    return await _reconcile_erp_csv(request, session, preview=True)
-
-
-async def _reconcile_erp_csv(request: Request, session: AsyncSession, *, preview: bool) -> dict:
     body = await _read_import_body(request, "CSV")
+    return await _reconcile_erp_csv(body, request.headers.get("x-source-timestamp"), session, preview=True)
+
+
+@app.post("/api/import/erp-feed", dependencies=[Depends(require_admin)])
+async def import_erp_feed(session: AsyncSession = Depends(get_session)) -> dict:
+    body, timestamp = await fetch_erp_csv()
+    return await _reconcile_erp_csv(body, timestamp, session, preview=False)
+
+
+@app.post("/api/import/erp-feed/preview", dependencies=[Depends(require_admin)])
+async def preview_erp_feed(session: AsyncSession = Depends(get_session)) -> dict:
+    body, timestamp = await fetch_erp_csv()
+    return await _reconcile_erp_csv(body, timestamp, session, preview=True)
+
+
+async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncSession, *, preview: bool) -> dict:
     try:
         text_body = body.decode("utf-8-sig")
         if "\x00" in text_body:
@@ -581,7 +595,6 @@ async def _reconcile_erp_csv(request: Request, session: AsyncSession, *, preview
     recipe_aliases = {recipe.casefold(): recipe for recipe in RECIPES.values()}
     from factory_import import begin_batch, finish_batch, parse_timestamp, require_fresh_import_timestamp
 
-    timestamp = request.headers.get("x-source-timestamp")
     batch = None
     if preview:
         source_timestamp = await require_fresh_import_timestamp(session, "erp", timestamp)

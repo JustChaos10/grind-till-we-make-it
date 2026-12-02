@@ -189,6 +189,10 @@ To cancel an order, send its row in a newer ERP CSV with `status=CANCELLED` or `
 
 Use the admin preview endpoint before submitting an unfamiliar file. A successful preview returns `preview: true`, `accepted`, `created`, `updated`, `unchanged`, `rejected` and `rejected_rows`. The import checks the data and timestamp again at submission. A newer source batch can change the outcome between preview and import.
 
+To connect an ERP that provides a CSV export, set `INDOFLOW_ERP_FEED_URL` to its HTTPS URL and set `INDOFLOW_ERP_FEED_TOKEN` to its read-only bearer credential. The URL accepts a host and path without embedded credentials, query parameters or fragments. Keep the token in the backend environment. The feed must respond to `GET` with status `200`, an uncompressed UTF-8 `text/csv` body of at most 5 MiB, and an `X-Source-Timestamp` header with the actual export time. IndoFlow verifies TLS certificates and disables redirects.
+
+Use the administrator API to call `POST /api/import/erp-feed/preview` and `POST /api/import/erp-feed` without a body. Each call fetches the available export again. Feed imports and uploaded ERP files share one freshness watermark and the same row processing. The normal batch history and rejection endpoints also cover the feed.
+
 `GET /api/import/freshness` shows batch IDs, source and receipt times, and counts. It returns the latest 100 batches by default. Use `source=erp`, `source=calendar`, or `source=resources` to filter, and `limit` and `offset` to page through results. Administrators can use `GET /api/import/batches/{batch_id}/rejections` with `limit` and `offset` to retrieve up to 100 row errors per page. Import timestamps are source watermarks. Check them against the expected delivery time for each source.
 
 ### Shift calendar preview
