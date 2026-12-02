@@ -30,7 +30,10 @@ from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrde
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
-from solver import CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, SchedulingError, solve as run_solver
+from solver import (
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
+    ObjectiveProfile, SchedulingError, solve as run_solver,
+)
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from validator import ScheduleValidationError, validate_schedule_rows
 
@@ -87,6 +90,7 @@ class FlowBoardResponse(StrictModel):
 
 class OptimizeRequest(StrictModel):
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
+    objective_profile: ObjectiveProfile = "balanced"
 
 
 class ScenarioRequest(StrictModel):
@@ -94,6 +98,7 @@ class ScenarioRequest(StrictModel):
     rush_order_ids: list[str] = Field(default_factory=list)
     demand_spike_pct: float = Field(default=0.0, ge=0.0, le=300.0)
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
+    objective_profile: ObjectiveProfile = "balanced"
 
 
 app = FastAPI(
@@ -690,7 +695,10 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     try:
         baseline_run, optimized_run = await solve_pool.run(lambda: (
             _timed_schedule(run_baseline, specs, resources, part_map),
-            _timed_schedule(run_solver, specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
+            _timed_schedule(
+                run_solver, specs, resources, part_map,
+                time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
+            ),
         ))
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -748,16 +756,22 @@ def _solver_provenance(result, elapsed_ms, *, baseline=False):
     cp_status = None if baseline else result.metrics["cp_sat_status"]
     solver_status = "HEURISTIC" if baseline else result.metrics["solver_status"]
     method = "HEURISTIC" if "FALLBACK" in solver_status else "CP_SAT"
+    profile = None if baseline else result.metrics.get("objective_profile")
     return {
         "method": "FIFO_BASELINE" if baseline else method,
         "solver_status": solver_status,
         "cp_sat_status": cp_status,
         "feasible": True,
         "solve_elapsed_ms": elapsed_ms,
+        "objective_profile": profile,
+        "objective_value": None if baseline else result.metrics.get("objective_value"),
+        "objective_lower_bound": None if baseline else result.metrics.get("objective_lower_bound"),
+        "optimality_gap_pct": None if baseline else result.metrics.get("optimality_gap_pct"),
         "solver_config": None if cp_status in (None, "NOT_RUN_SCALE_FALLBACK") else {
             "time_limit_seconds": result.metrics["solver_time_limit_seconds"],
             "random_seed": CP_SAT_RANDOM_SEED,
             "search_workers": CP_SAT_SEARCH_WORKERS,
+            "objective_weights": OBJECTIVE_WEIGHTS.get(profile),
         },
     }
 
@@ -811,11 +825,15 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
     part_map = {part.id: part for part in parts}
     try:
         reference_run, scenario_run = await solve_pool.run(lambda: (
-            _timed_schedule(run_solver, original_specs, resources, part_map, time_limit_seconds=request.time_limit_seconds),
+            _timed_schedule(
+                run_solver, original_specs, resources, part_map,
+                time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
+            ),
             _timed_schedule(
                 run_solver, scenario_specs, resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
+                objective_profile=request.objective_profile,
             ),
         ))
     except (SchedulingError, ValueError) as exc:

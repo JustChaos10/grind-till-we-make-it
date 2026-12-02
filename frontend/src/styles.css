@@ -1352,6 +1352,13 @@ a {
 .select-wrap select:invalid {
   color: var(--text-secondary);
 }
+.solver-objective {
+  max-width: 20rem;
+  margin: 0 0 16px;
+}
+.solver-objective .select-wrap {
+  margin-top: 8px;
+}
 .field-help {
   font-size: var(--font-size-secondary);
   color: var(--muted);

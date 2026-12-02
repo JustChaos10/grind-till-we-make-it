@@ -65,12 +65,18 @@ export type InputProvenance = {
   time_origin: string
 }
 
+export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion'
+
 export type SolverProvenance = {
   method: string
   solver_status: string
   cp_sat_status: string | null
   feasible: boolean
   solve_elapsed_ms: number
+  objective_profile?: ObjectiveProfile | null
+  objective_value?: number | null
+  objective_lower_bound?: number | null
+  optimality_gap_pct?: number | null
   solver_config: {
     time_limit_seconds: number
     random_seed: number

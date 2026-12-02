@@ -57,16 +57,26 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
+    invalid = client.post("/api/schedule/optimize", json={"objective_profile": "custom"})
+    assert invalid.status_code == 422
     before = sqlite3.connect(client.app.state.database_path).execute(
         "SELECT current_stage, status, quantity, due_date_hours, wip_age_hours FROM work_orders ORDER BY id"
     ).fetchall()
-    response = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
+    response = client.post("/api/schedule/optimize", json={
+        "time_limit_seconds": 0.1,
+        "objective_profile": "earlier_completion",
+    })
     assert response.status_code == 200, response.text
     data = response.json()
     assert len(data["gantt"]["baseline"]) > 0
     assert len(data["gantt"]["optimized"]) > 0
     assert data["comparison"]["baseline"]["schedule_version_id"]
     assert data["comparison"]["optimized"]["schedule_version_id"]
+    optimized = data["comparison"]["optimized"]
+    assert optimized["provenance"]["objective_profile"] == "earlier_completion"
+    detail = client.get(f"/api/schedules/{optimized['schedule_version_id']}")
+    assert detail.status_code == 200
+    assert detail.json()["provenance"] == optimized["provenance"]
     assert len(data["why_late"]["optimized"]) == data["comparison"]["optimized"]["late_orders"]
     after = sqlite3.connect(client.app.state.database_path).execute(
         "SELECT current_stage, status, quantity, due_date_hours, wip_age_hours FROM work_orders ORDER BY id"
@@ -88,11 +98,17 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
         "rush_order_ids": ["wo-0001"],
         "demand_spike_pct": 10,
         "time_limit_seconds": 0.1,
+        "objective_profile": "due_dates",
     })
     assert response.status_code == 200, response.text
     result = response.json()
     assert len(result["gantt"]) > 0
     assert result["scenario_inputs"]["rush_order_ids"] == ["wo-0001"]
+    for provenance in (result["provenance"]["reference"], result["provenance"]["scenario"]):
+        assert provenance["objective_profile"] == "due_dates"
+        if provenance["method"] == "HEURISTIC":
+            assert provenance["objective_lower_bound"] is None
+            assert provenance["optimality_gap_pct"] is None
     assert client.post("/api/schedule/simulate", json={"down_resource_ids": ["missing"]}).status_code == 422
     assert client.post("/api/schedule/simulate", json={"demand_spike_pct": 400}).status_code == 422
     after_versions = sqlite3.connect(client.app.state.database_path).execute(

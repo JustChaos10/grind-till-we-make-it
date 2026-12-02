@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from typing import Literal
 
 from ortools.sat.python import cp_model
 
@@ -15,6 +16,12 @@ MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
 CP_SAT_SEARCH_WORKERS = 4
 CP_SAT_RANDOM_SEED = 29
+ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
+OBJECTIVE_WEIGHTS: dict[ObjectiveProfile, dict[str, int]] = {
+    "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80},
+    "due_dates": {"weighted_tardiness": 4000, "total_completion": 6, "makespan": 40},
+    "earlier_completion": {"weighted_tardiness": 250, "total_completion": 30, "makespan": 160},
+}
 
 
 class SchedulingError(RuntimeError):
@@ -284,6 +291,7 @@ def solve(
     *,
     down_resource_ids: set[str] | None = None,
     time_limit_seconds: float = 5.0,
+    objective_profile: ObjectiveProfile = "balanced",
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -296,9 +304,11 @@ def solve(
         if resource.status == "ACTIVE" and resource.id not in down
     ]
     if len(orders) >= 300:
-        return _solve_scale_fallback(
+        result = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds
         )
+        result.metrics["objective_profile"] = objective_profile
+        return result
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}
@@ -529,8 +539,7 @@ def solve(
             "arc_vars": arc_vars,
         }
 
-    # Weighted tardiness dominates completion-time cost. A smaller batch-slot
-    # penalty rewards consolidating recipe-compatible demand.
+    weights = OBJECTIVE_WEIGHTS[objective_profile]
     late_vars = []
     end_vars = []
     objective_terms = []
@@ -544,12 +553,12 @@ def solve(
         model.AddMaxEquality(late, [completion - due_ticks, model.NewConstant(0)])
         late_vars.append(late)
         end_vars.append(completion)
-        objective_terms.append(late * order.priority * 1000)
-        objective_terms.append(completion * 6)
+        objective_terms.append(late * order.priority * weights["weighted_tardiness"])
+        objective_terms.append(completion * weights["total_completion"])
     makespan = model.NewIntVar(0, MAX_TIME_TICKS, "makespan")
     if end_vars:
         model.AddMaxEquality(makespan, end_vars)
-    objective_terms.append(makespan * 80)
+    objective_terms.append(makespan * weights["makespan"])
     model.Minimize(sum(objective_terms))
 
     hint_times, hint_order_nodes = _greedy_schedule_hints(
@@ -683,5 +692,11 @@ def solve(
     metrics["cp_sat_status"] = cp_solver.StatusName(status)
     metrics["solver_time_limit_seconds"] = effective_time_limit
     metrics["solver_wall_time_seconds"] = round(cp_solver.WallTime(), 3)
-    metrics["objective_value"] = None if use_greedy else round(cp_solver.ObjectiveValue(), 2)
+    metrics["objective_profile"] = objective_profile
+    metrics["objective_value"] = None if use_greedy else cp_solver.ObjectiveValue()
+    if not use_greedy:
+        lower_bound = cp_solver.BestObjectiveBound()
+        achieved = metrics["objective_value"]
+        metrics["objective_lower_bound"] = lower_bound
+        metrics["optimality_gap_pct"] = 100 * max(0, achieved - lower_bound) / max(1, abs(achieved))
     return ScheduleResult("INDOFLOW_OPTIMIZED", all_ops, metrics, late_ids, completions, explanations)

@@ -32,16 +32,24 @@ def _small_factory():
     return resources, part_map, specs, full_route_index
 
 
-def test_cp_sat_schedules_a_full_route_order():
+@pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])
+def test_cp_sat_schedules_a_full_route_order(profile):
     resources, part_map, specs, index = _small_factory()
     order = specs[index]
-    result = solve([order], resources, part_map, time_limit_seconds=1.0)
+    result = solve([order], resources, part_map, time_limit_seconds=1.0, objective_profile=profile)
     operations = sorted(result.operations, key=lambda item: item.start_hour)
     assert [operation.stage for operation in operations] == [
         "Molding", "Debinding", "Sintering", "CNC Machining", "Finishing"
     ]
     assert all(right.start_hour >= left.end_hour for left, right in zip(operations, operations[1:]))
     assert result.metrics["cp_sat_status"] in {"OPTIMAL", "FEASIBLE"}
+    assert result.metrics["objective_profile"] == profile
+    value = result.metrics["objective_value"]
+    bound = result.metrics["objective_lower_bound"]
+    assert 0 <= bound <= value
+    assert result.metrics["optimality_gap_pct"] == pytest.approx(100 * (value - bound) / value)
+    if result.metrics["cp_sat_status"] == "OPTIMAL":
+        assert value == bound
 
 
 def test_cnc_downtime_is_reported_when_no_compatible_machine_remains():

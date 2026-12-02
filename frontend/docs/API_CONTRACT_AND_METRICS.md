@@ -249,6 +249,19 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 - `GET /api/published-schedules?schedule_id=…` lists plans for the run’s input fingerprint. `GET /api/published-schedules/{plan_id}/compare?schedule_id=…` returns coverage counts and paginated order results. Both routes accept `offset` and `limit`.
 - Completion is the last operation end per order. The delta subtracts the published completion hour from the optimized completion hour. A delta is available only when the stage counts match for the order. Orders with missing or mismatched coverage have separate statuses.
 
+### Solver objective and optimality gap
+
+Both solver requests accept `objective_profile`. The default `balanced` preserves
+the previous objective. `due_dates` gives priority-weighted tardiness more
+weight. `earlier_completion` gives total completion time and makespan more
+weight. The reference and modified scenario use the same profile.
+
+Run provenance includes the requested profile and the CP-SAT objective weights.
+When CP-SAT finds a solution, provenance includes the weighted model score,
+its lower bound, and the percentage gap. Compare model scores only under the
+same objective and input set. The FIFO baseline and heuristic fallbacks have no
+gap. Saved schedules retain the original solver provenance.
+
 ### Saved schedule comparison and export
 
 - `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.

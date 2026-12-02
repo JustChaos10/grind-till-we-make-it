@@ -1,4 +1,10 @@
-import type { SolverProvenance } from './types'
+import type { ObjectiveProfile, SolverProvenance } from './types'
+
+export const objectiveLabels: Record<ObjectiveProfile, string> = {
+  balanced: 'Balanced',
+  due_dates: 'Prioritize due dates',
+  earlier_completion: 'Prioritize earlier completion',
+}
 
 export const fmt = (value: number | null | undefined, digits = 1) =>
   value == null || !Number.isFinite(value)
@@ -9,7 +15,26 @@ export function solverSummary(run: SolverProvenance) {
   const method =
     { FIFO_BASELINE: 'FIFO baseline', CP_SAT: 'CP-SAT', HEURISTIC: 'Heuristic' }[run.method] ??
     run.method
-  return `${method} · ${run.solver_status.replaceAll('_', ' ').toLowerCase()} · ${fmt(run.solve_elapsed_ms, 2)} ms`
+  const summary = [
+    method,
+    run.solver_status.replaceAll('_', ' ').toLowerCase(),
+    `${fmt(run.solve_elapsed_ms, 2)} ms`,
+  ]
+  if (run.method === 'CP_SAT' && run.objective_profile) {
+    summary.push(objectiveLabels[run.objective_profile])
+    if (run.objective_value != null && run.objective_lower_bound != null) {
+      summary.push(
+        `Model score ${fmt(run.objective_value, 2)}, lower bound ${fmt(run.objective_lower_bound, 2)}`,
+      )
+    }
+    if (run.optimality_gap_pct != null) {
+      const gap = run.optimality_gap_pct
+      summary.push(`Optimality gap ${gap > 0 && gap < 0.01 ? '<0.01' : fmt(gap, 2)}%`)
+    }
+  } else if (run.objective_profile) {
+    summary.push(`${objectiveLabels[run.objective_profile]} requested`)
+  }
+  return summary.join(' · ')
 }
 
 export class ApiError extends Error {

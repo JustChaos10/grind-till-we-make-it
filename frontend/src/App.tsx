@@ -22,7 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api, ApiError, fmt, solverSummary } from './api'
+import { api, ApiError, fmt, objectiveLabels, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails } from './DataDetails'
@@ -33,6 +33,7 @@ export { Gantt } from './Gantt'
 import type {
   Board,
   CatalogResponse,
+  ObjectiveProfile,
   OptimizeResponse,
   Queue,
   Resource,
@@ -44,7 +45,12 @@ import type {
 export type Operation = ScheduledOperation
 type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
-type ScenarioInputs = { downId: string; rushId: string; demand: number }
+type ScenarioInputs = {
+  downId: string
+  rushId: string
+  demand: number
+  objectiveProfile: ObjectiveProfile
+}
 type ScenarioRun = { inputs: ScenarioInputs; result: Simulation }
 type FactoryMetadata = {
   dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
@@ -57,6 +63,37 @@ const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = 
 }
 type Page = 'board' | 'optimizer' | 'scenario'
 const FACTORY_READ_TIMEOUT_MS = 20_000
+
+function ObjectiveSelect({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: ObjectiveProfile
+  onChange: (profile: ObjectiveProfile) => void
+  disabled: boolean
+}) {
+  return (
+    <label className="solver-objective field-label">
+      Solver objective
+      <span className="select-wrap">
+        <select
+          value={value}
+          onChange={(event) => onChange(event.target.value as ObjectiveProfile)}
+          disabled={disabled}
+        >
+          {Object.entries(objectiveLabels).map(([profile, label]) => (
+            <option key={profile} value={profile}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <ChevronDown size={15} aria-hidden="true" />
+      </span>
+    </label>
+  )
+}
+
 const pageFromHash = (): Page => {
   const hash = window.location.hash
   return hash === '#optimizer' ? 'optimizer' : hash === '#scenario' ? 'scenario' : 'board'
@@ -122,6 +159,8 @@ function App() {
   const [downId, setDownId] = useState('')
   const [rushId, setRushId] = useState('')
   const [demand, setDemand] = useState(0)
+  const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
+  const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
   const [optimizationSnapshotStale, setOptimizationSnapshotStale] = useState(false)
   const [scenarioSnapshotStale, setScenarioSnapshotStale] = useState(false)
   const snapshotRevision = useRef(0)
@@ -182,12 +221,13 @@ function App() {
         return order ? `${order.wo_number} (${id})` : id
       })
       .join(', ') || 'none'
-  const scenarioInputs = { downId, rushId, demand }
+  const scenarioInputs = { downId, rushId, demand, objectiveProfile: scenarioProfile }
   const scenarioIsStale = Boolean(
     scenarioRun &&
     (scenarioRun.inputs.downId !== downId ||
       scenarioRun.inputs.rushId !== rushId ||
-      scenarioRun.inputs.demand !== demand),
+      scenarioRun.inputs.demand !== demand ||
+      scenarioRun.inputs.objectiveProfile !== scenarioProfile),
   )
 
   const refresh = useCallback(async () => {
@@ -301,7 +341,10 @@ function App() {
         await api<Optimization>('/api/schedule/optimize', {
           method: 'POST',
           headers: { 'Idempotency-Key': key },
-          body: JSON.stringify({ time_limit_seconds: 3 }),
+          body: JSON.stringify({
+            time_limit_seconds: 3,
+            ...(optimizationProfile !== 'balanced' && { objective_profile: optimizationProfile }),
+          }),
         }),
       )
       pendingOptimizationKey.current = null
@@ -343,6 +386,9 @@ function App() {
           rush_order_ids: submittedInputs.rushId ? [submittedInputs.rushId] : [],
           demand_spike_pct: submittedInputs.demand,
           time_limit_seconds: 3,
+          ...(submittedInputs.objectiveProfile !== 'balanced' && {
+            objective_profile: submittedInputs.objectiveProfile,
+          }),
         }),
       })
       setScenarioRun({ inputs: submittedInputs, result })
@@ -407,6 +453,7 @@ function App() {
     setDownId('')
     setRushId('')
     setDemand(0)
+    setScenarioProfile('balanced')
     setFieldErrors({})
   }
 
@@ -798,6 +845,11 @@ function App() {
                       : 'Run optimization'}
                 </button>
               </div>
+              <ObjectiveSelect
+                value={optimizationProfile}
+                onChange={setOptimizationProfile}
+                disabled={busy !== null || optimizationFailed || orders.length === 0}
+              />
               <p
                 className="sr-only"
                 role="status"
@@ -874,6 +926,13 @@ function App() {
                       refreshing.
                     </p>
                   )}
+                  {optimization.comparison.optimized.provenance?.objective_profile &&
+                    optimization.comparison.optimized.provenance.objective_profile !==
+                      optimizationProfile && (
+                      <p className="optimizer-progress" role="status">
+                        Run optimization again to apply the selected solver objective.
+                      </p>
+                    )}
                   <div className="result-banner">
                     <span className="result-icon">
                       <GitBranch size={18} />
@@ -1097,6 +1156,11 @@ function App() {
                       <p>Choose one or more events to simulate</p>
                     </div>
                   </div>
+                  <ObjectiveSelect
+                    value={scenarioProfile}
+                    onChange={setScenarioProfile}
+                    disabled={busy !== null || orders.length === 0}
+                  />
                   <label className="field-label" htmlFor="machine-down">
                     Machine unavailable
                   </label>
@@ -1261,7 +1325,10 @@ function App() {
                     <button
                       className="secondary-button"
                       onClick={resetScenarioInputs}
-                      disabled={busy !== null || (!downId && !rushId && demand === 0)}
+                      disabled={
+                        busy !== null ||
+                        (!downId && !rushId && demand === 0 && scenarioProfile === 'balanced')
+                      }
                     >
                       Reset inputs
                     </button>

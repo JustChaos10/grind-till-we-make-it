@@ -932,7 +932,10 @@ describe('frontend data states', () => {
     expect(
       ((calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
     ).toBe(key['Idempotency-Key'])
+    const profile = screen.getByLabelText('Solver objective')
+    expect(profile).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'start a new optimization' }))
+    fireEvent.change(profile, { target: { value: 'due_dates' } })
     fireEvent.click(screen.getByRole('button', { name: 'Run optimization' }))
     await waitFor(() =>
       expect(
@@ -945,6 +948,10 @@ describe('frontend data states', () => {
     expect(
       ((latest[1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
     ).not.toBe(key['Idempotency-Key'])
+    expect(JSON.parse(String(latest[1]?.body))).toEqual({
+      time_limit_seconds: 3,
+      objective_profile: 'due_dates',
+    })
   })
 
   it('posts one optimizer request and labels the API result as a proposed schedule', async () => {

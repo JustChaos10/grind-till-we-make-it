@@ -44,7 +44,7 @@ def capture_screen(page, screenshots, name):
         page.screenshot(path=str(screenshots / f'{name}.png'), full_page=True)
 
 
-def run_scenario(page, down_resource_ids):
+def run_scenario(page, down_resource_ids, *, objective="balanced"):
     with page.expect_response(
         lambda response: response.url.endswith('/api/schedule/simulate') and response.request.method == 'POST',
         timeout=120000,
@@ -60,6 +60,8 @@ def run_scenario(page, down_resource_ids):
         'demand_spike_pct': 0,
     }, 'The API returned different inputs from those submitted.'
     assert scenario['gantt'], 'The API returned no scenario operations.'
+    for run in ('reference', 'scenario'):
+        assert scenario['provenance'][run]['objective_profile'] == objective
     assert all(operation['resource_id'] not in down_resource_ids for operation in scenario['gantt']), (
         'The scenario assigned an operation to an unavailable resource.'
     )
@@ -69,7 +71,7 @@ def run_scenario(page, down_resource_ids):
     return scenario
 
 
-def check_populated(page, screenshots, outage_resource_id, axe_script, *, public_orders=None):
+def check_populated(page, screenshots, outage_resource_id, axe_script, *, public_orders=None, select_objective=False):
     check_public_timeline = public_orders is not None
     expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
     expect(page.get_by_role('heading', name='No open work orders')).to_have_count(0)
@@ -124,7 +126,12 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         outage_resource_id = machine.input_value()
     else:
         machine.select_option(value=outage_resource_id)
-    outage = run_scenario(page, [outage_resource_id])
+    if select_objective:
+        page.get_by_label('Solver objective').select_option('due_dates')
+    outage = run_scenario(page, [outage_resource_id], objective='due_dates' if select_objective else 'balanced')
+    if select_objective:
+        page.get_by_text('Scenario solver details', exact=True).click()
+        expect(page.locator('p', has_text='Scenario solver ·')).to_contain_text('Prioritize due dates')
     expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
     expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
@@ -708,6 +715,7 @@ def main():
                     screenshots = SCREENSHOTS
                 comparison = check_populated(
                     page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders,
+                    select_objective=args.synthetic,
                 )
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:

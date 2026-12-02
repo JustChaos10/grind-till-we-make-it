@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Optimize and Scenario Lab offer three solver objectives. Run details and saved history show the objective weights, CP-SAT score and best bound, and the relative gap when the solver produced a schedule. Scenario reference and modified runs use the same objective. The populated Edge check passed with an alternate objective, along with 58 backend and 77 frontend tests.
+
 - A planner can select a saved run as the comparison reference and download a run’s operations as CSV. The comparison shows order and stage coverage across both runs. It reports completion differences for matching stages on the same verified snapshot and time origin. Older runs can still be downloaded. The populated Edge check passed for selecting two versions and downloading the selected run’s CSV.
 
 - The saved schedule panel can compare a proposed IndoFlow run with an imported factory-published plan for the same input fingerprint. The comparison shows the source revision, time origin, order coverage, and completion differences. Administrators import plans through the API. The populated Edge check passed against a temporary synthetic dataset, along with 55 backend tests and 77 frontend tests. Production acceptance needs a factory-published plan with a known model hour-zero timestamp. See the [API contract](API_CONTRACT_AND_METRICS.md#factory-published-plan-comparison).
