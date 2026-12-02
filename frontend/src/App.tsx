@@ -25,7 +25,7 @@ import {
 import { api, ApiError, fmt, objectiveLabels, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
-import { DataDetails, type OperationPin } from './DataDetails'
+import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { PlanningClock } from './PlanningClock'
 import { scheduleEndHour } from './scheduleRange'
 import './Optimizer.css'
@@ -174,6 +174,7 @@ function App() {
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
   const [operationPins, setOperationPins] = useState<OperationPin[]>([])
+  const [freezeWindow, setFreezeWindow] = useState<FreezeWindow | null>(null)
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
   const [optimizationSnapshotStale, setOptimizationSnapshotStale] = useState(false)
   const [scenarioSnapshotStale, setScenarioSnapshotStale] = useState(false)
@@ -401,6 +402,12 @@ function App() {
             ...(optimizationProfile !== 'balanced' && { objective_profile: optimizationProfile }),
             ...(operationPins.length > 0 && {
               pin_operation_ids: operationPins.map((pin) => pin.id),
+            }),
+            ...(freezeWindow && {
+              freeze_window: {
+                source_schedule_id: freezeWindow.scheduleId,
+                before_hour: freezeWindow.beforeHour,
+              },
             }),
           }),
         }),
@@ -990,6 +997,22 @@ function App() {
                     onClick={() => setOperationPins([])}
                   >
                     Clear pins
+                  </button>
+                </div>
+              )}
+              {freezeWindow && (
+                <div className="panel" aria-label="Operation freeze window">
+                  <h2>Operation freeze window</h2>
+                  <p>
+                    Preserve operations starting before model hour {fmt(freezeWindow.beforeHour)}.
+                  </p>
+                  <button
+                    type="button"
+                    className="link-button"
+                    disabled={busy !== null || optimizationFailed}
+                    onClick={() => setFreezeWindow(null)}
+                  >
+                    Clear freeze window
                   </button>
                 </div>
               )}
@@ -1970,7 +1993,9 @@ function App() {
               onReplay={(id) => void runScenario(undefined, id)}
               canReplay={!busy && !loading && !refreshFailed}
               pins={operationPins}
+              freezeWindow={freezeWindow}
               canEditPins={!busy && !optimizationFailed}
+              onSetFreezeWindow={setFreezeWindow}
               onTogglePin={(pin) =>
                 setOperationPins((current) =>
                   current.some((item) => item.id === pin.id)

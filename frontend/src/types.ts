@@ -80,7 +80,11 @@ export type SolverProvenance = {
   objective_value?: number | null
   objective_lower_bound?: number | null
   optimality_gap_pct?: number | null
-  operation_pins?: { source_schedule_id: string; source_operation_ids: string[] }
+  operation_pins?: {
+    source_schedule_id: string
+    source_operation_ids: string[]
+    freeze_before_hour?: number
+  }
   solver_config: {
     time_limit_seconds: number
     random_seed: number

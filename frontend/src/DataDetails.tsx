@@ -41,9 +41,11 @@ type Operation = {
   stage: string
   start_hour: number
   end_hour: number
+  batch_id: string | null
   modeled_wait_hours: number
 }
 export type OperationPin = Operation & { scheduleId: string }
+export type FreezeWindow = { scheduleId: string; beforeHour: number }
 type Page<T> = { items: T[]; total: number; offset: number; limit: number }
 type ScheduleHistory = Page<Version> & { status: 'active' | 'archived' }
 type Batch = {
@@ -101,24 +103,43 @@ export function DataDetails({
   canReplay,
   onReplay,
   pins,
+  freezeWindow,
   canEditPins,
   onTogglePin,
+  onSetFreezeWindow,
   onOpenOptimizer,
 }: {
   canReplay: boolean
   onReplay: (id: string) => void
   pins: OperationPin[]
+  freezeWindow: FreezeWindow | null
   canEditPins: boolean
   onTogglePin: (pin: OperationPin) => void
+  onSetFreezeWindow: (window: FreezeWindow) => void
   onOpenOptimizer: () => void
 }) {
   const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
   const [versions, setVersions] = useState<ScheduleHistory | null>(null)
   const [detail, setDetail] = useState<ScheduleDetail | null>(null)
+  const [freezeCutoff, setFreezeCutoff] = useState('')
   const canPinSchedule = Boolean(
     detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
   )
+  const beforeHour = Number(freezeCutoff)
+  const validCutoff = beforeHour > 0 && beforeHour <= 1000 && Number.isInteger(beforeHour * 4)
+  const freezeOperations = validCutoff
+    ? (detail?.operations.filter((operation) => operation.start_hour < beforeHour) ?? [])
+    : []
+  const freezeIncludesBatch = freezeOperations.some(
+    (operation) => operation.batch_id != null || operation.stage === 'Sintering',
+  )
+  const canSetFreeze =
+    canEditPins &&
+    pins.length === 0 &&
+    freezeOperations.length > 0 &&
+    freezeOperations.length <= 20 &&
+    !freezeIncludesBatch
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
   const [batches, setBatches] = useState<Batch[] | null>(null)
@@ -410,6 +431,9 @@ export function DataDetails({
             <p>
               Pins preserved in this run{' '}
               {detail.provenance.operation_pins.source_operation_ids.length} ·{' '}
+              {detail.provenance.operation_pins.freeze_before_hour != null && (
+                <>Cutoff hour {fmt(detail.provenance.operation_pins.freeze_before_hour)} · </>
+              )}
               <a
                 href={`?schedule=${encodeURIComponent(detail.provenance.operation_pins.source_schedule_id)}`}
               >
@@ -418,14 +442,53 @@ export function DataDetails({
             </p>
           )}
           {canPinSchedule && (
-            <p>
-              Pin up to 20 operations from one schedule. The next optimization will preserve each
-              operation’s machine and hours. Sintering batches are excluded.{' '}
-              <span role="status">{pins.length} selected.</span>{' '}
-              <button type="button" className="link-button" onClick={onOpenOptimizer}>
-                Go to optimizer
-              </button>
-            </p>
+            <>
+              <p>
+                Pin up to 20 operations from one schedule. The next optimization will preserve each
+                operation’s machine and hours. Sintering batches are excluded.{' '}
+                <span role="status">
+                  {freezeWindow
+                    ? `A freeze before hour ${fmt(freezeWindow.beforeHour)} is selected.`
+                    : `${pins.length} selected.`}
+                </span>{' '}
+                <button type="button" className="link-button" onClick={onOpenOptimizer}>
+                  Go to optimizer
+                </button>
+              </p>
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  if (canSetFreeze) onSetFreezeWindow({ scheduleId: detail.id, beforeHour })
+                }}
+              >
+                <label>
+                  Freeze before model hour{' '}
+                  <input
+                    type="number"
+                    min={0.25}
+                    max={1000}
+                    step={0.25}
+                    value={freezeCutoff}
+                    onChange={(event) => setFreezeCutoff(event.target.value)}
+                    required
+                  />
+                </label>{' '}
+                <button type="submit" className="link-button" disabled={!canSetFreeze}>
+                  Set freeze window
+                </button>
+                <p role="status">
+                  {pins.length > 0
+                    ? 'Clear individual pins in the optimizer to set a freeze window.'
+                    : validCutoff
+                      ? `${freezeOperations.length} operations start before the cutoff.${
+                          freezeOperations.length > 20
+                            ? ' Select an earlier cutoff to include at most 20.'
+                            : ''
+                        }${freezeIncludesBatch ? ' Choose a cutoff that excludes sintering batches.' : ''}`
+                      : 'Enter a cutoff in 15-minute increments. Only operations starting before it are included.'}
+                </p>
+              </form>
+            </>
           )}
           <div
             className="late-table"
@@ -462,7 +525,7 @@ export function DataDetails({
                     <td>{fmt(o.modeled_wait_hours)}</td>
                     {canPinSchedule && (
                       <td>
-                        {o.stage !== 'Sintering' && (
+                        {o.stage !== 'Sintering' && o.batch_id == null && (
                           <button
                             type="button"
                             className="link-button"
@@ -470,6 +533,7 @@ export function DataDetails({
                             aria-pressed={pins.some((pin) => pin.id === o.id)}
                             disabled={
                               !canEditPins ||
+                              freezeWindow !== null ||
                               (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
                               (pins.length >= 20 && !pins.some((pin) => pin.id === o.id))
                             }

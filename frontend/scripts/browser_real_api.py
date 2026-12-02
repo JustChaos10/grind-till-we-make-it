@@ -361,10 +361,13 @@ def check_saved_comparison(page, allowed, comparison):
         ('GET', f'/api/schedules/{selected}/operations.csv'),
     })
     page.get_by_role('button', name=reference, exact=False).click()
+    expect(page.get_by_role('heading', name=f'Schedule {reference}', exact=True)).to_be_visible()
     page.get_by_role('button', name='Use as comparison reference').click()
     page.get_by_role('button', name=selected, exact=False).click()
-    page.get_by_role('button', name='Compare with reference schedule').click()
+    expect(page.get_by_role('heading', name=f'Schedule {selected}', exact=True)).to_be_visible()
     region = page.get_by_role('region', name='Saved schedule comparison')
+    expect(region.get_by_text(f'Reference schedule {reference}', exact=True)).to_be_visible()
+    region.get_by_role('button', name='Compare with reference schedule').click()
     expect(region.get_by_role('table')).to_be_visible()
     expect(region.get_by_role('status')).to_contain_text('Matching stages')
     with page.expect_download() as saved:
@@ -524,7 +527,9 @@ def check_operation_pins(page, database, web_url, allowed):
     assert response.ok, response.text()
     selected = response.json()['comparison']['optimized']['schedule_version_id']
     allowed.add(('GET', f'/api/schedules/{selected}'))
-    page.goto(f'{web_url}?schedule={selected}#board')
+    with page.expect_response(lambda result: result.url.endswith(f'/api/schedules/{selected}')) as loaded:
+        page.goto(f'{web_url}?schedule={selected}#board')
+    saved_operations = loaded.value.json()['operations']
     operations = page.get_by_role('region', name='Saved schedule operations')
     pin = operations.get_by_role('button', name=re.compile('^Pin ')).first
     expect(pin).to_have_attribute('aria-pressed', 'false')
@@ -543,6 +548,32 @@ def check_operation_pins(page, database, web_url, allowed):
     }
     expect(page.get_by_text('Pins preserved in this run 1')).to_be_visible()
     print('PASS: pin a saved operation in Edge and confirm its provenance in the new optimization')
+
+    page.get_by_role('button', name='Clear pins').click()
+    page.goto(f'{web_url}?schedule={selected}#board')
+    cutoff = max(operation['start_hour'] for operation in saved_operations) + 0.25
+    control = page.get_by_role('button', name='Set freeze window')
+    expect(control).to_be_disabled()
+    page.get_by_role('spinbutton', name='Freeze before model hour').fill(str(cutoff))
+    expect(page.get_by_text(f'{len(saved_operations)} operations start before the cutoff.')).to_be_visible()
+    control.click()
+    expect(pin).to_be_disabled()
+    page.get_by_role('button', name='Go to optimizer').click()
+    expect(page.get_by_role('heading', name='Operation freeze window')).to_be_visible()
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Run optimization').click()
+    response = submitted.value
+    assert response.ok, response.text()
+    assert response.request.post_data_json['freeze_window'] == {'source_schedule_id': selected, 'before_hour': cutoff}
+    assert response.json()['comparison']['optimized']['provenance']['operation_pins'] == {
+        'source_schedule_id': selected,
+        'source_operation_ids': [row['id'] for row in sorted(saved_operations, key=lambda op: (op['start_hour'], op['id']))],
+        'freeze_before_hour': cutoff,
+    }
+    page.get_by_role('button', name='Clear freeze window').click()
+    expect(page.get_by_role('heading', name='Operation freeze window')).to_have_count(0)
+    print('PASS: preserve all operations before a planner-selected cutoff in Edge')
 
 
 def check_schedule_requests(seen, outage_resource_id):

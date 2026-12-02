@@ -62,7 +62,7 @@ Actual stage list from `domain.py`:
 4. `CNC Machining`
 5. `Finishing`
 
-**Important:** `flow_board()` counts all work orders not marked `COMPLETED`; the queue array uses the same exclusion. This may include `QUALITY_HOLD` orders even though the solver excludes `QUALITY_HOLD`. Hence the KPI is **open WIP orders** rather than strictly schedulable orders. If any inconsistency arises, don't silently reconcile in the frontend; request backend clarification.
+`flow_board()` excludes `COMPLETED` and `CANCELLED` work orders from the WIP count and queues. The **open WIP orders** KPI can include `QUALITY_HOLD` orders. The solver excludes those orders.
 
 Queue alerts are rules on static data; e.g. queue depths >=20, machine status `DOWN`, and a remembered schedule's `bottleneck_resource_id`. They are **not** telemetry-verified root cause analysis. A valid zero-order flow-board object is possible: don't rely only on `board === null` to show an empty factory state.
 
@@ -93,7 +93,7 @@ type CatalogResponse = {
 }
 ```
 
-The catalog excludes orders with status `COMPLETED` or `QUALITY_HOLD` from `work_orders`. It does **not** currently include quantities, exact process route, full part metadata, real plant time zones, calendars, customer identity, order stage timestamps or actual ERP schedule.
+The catalog excludes orders with status `COMPLETED`, `CANCELLED` or `QUALITY_HOLD` from `work_orders`. It does **not** currently include quantities, exact process route, full part metadata, real plant time zones, calendars, customer identity, order stage timestamps or actual ERP schedule.
 
 Some demo `resource.id` values include `F-1`, `F-2`, `F-3`, `F-4` (sintering) and `CNC-1` through `CNC-4`; always read real ID options from the current catalog rather than hardcoding them.
 
@@ -296,6 +296,15 @@ uses its regular rules. Sintering batches and runs with 300 or more active
 orders cannot use pins. A rejected run saves neither schedule. Saved proposed
 schedules record the source run and operation IDs under `operation_pins`.
 
+The same endpoint accepts `freeze_window` with `source_schedule_id` and
+`before_hour`. The cutoff uses the source schedule's model clock, in positive
+15-minute increments of up to 1,000 hours. The optimizer pins every operation
+whose start hour is strictly below the cutoff. The window must contain 1 to 20
+operations and cannot include a sintering batch. The same input fingerprint and
+solver size limits apply. Send either `freeze_window` or a nonempty
+`pin_operation_ids` array. Saved proposed schedules also record the cutoff as
+`operation_pins.freeze_before_hour`.
+
 ### Saved schedule comparison and export
 
 - `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.
@@ -305,7 +314,7 @@ schedules record the source run and operation IDs under `operation_pins`.
 
 | Backend field | Actual definition in code | Recommended UI title | Common misinterpretation to prevent |
 |---|---|---|---|
-| Flow `total_wip_orders` | Count of orders status != `COMPLETED` | `Open work orders` | Not part count; may include quality holds |
+| Flow `total_wip_orders` | Count of orders with statuses other than `COMPLETED` or `CANCELLED` | `Open work orders` | Not part count; may include quality holds |
 | Flow `avg_wip_age_hours` | Mean `WorkOrder.wip_age_hours` over open orders | `Average current WIP age` | Not lead time, not days of inventory |
 | Flow `queue_depth` | Number of open orders whose `current_stage` matches | `Orders at this stage` | Largest queue ≠ proven bottleneck |
 | Metrics `late_orders` | Count with modeled completion hour > relative due hour | `Projected late work orders` | Not historically missed customer orders |

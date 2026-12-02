@@ -243,6 +243,69 @@ def test_optimize_preserves_a_pinned_operation_and_rejects_a_changed_snapshot(cl
         assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 4
 
 
+def test_optimize_freezes_complete_cutoff_and_rejects_invalid_windows(client):
+    assert client.post('/api/seed').status_code == 200
+    database = client.app.state.database_path
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN ("
+            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND status != 'COMPLETED' "
+            "ORDER BY id LIMIT 3)"
+        )
+    endpoint = '/api/schedule/optimize'
+    source_run = client.post(endpoint, json={'time_limit_seconds': 3})
+    assert source_run.status_code == 200, source_run.text
+    source_id = source_run.json()['comparison']['optimized']['schedule_version_id']
+    operations = client.get(f'/api/schedules/{source_id}').json()['operations']
+    operations.sort(key=lambda op: (op['start_hour'], op['id']))
+    assert len(operations) == 3
+    before_hour = max(op['end_hour'] for op in operations) + 1
+    boundary_op = operations.pop()
+    duration = boundary_op['end_hour'] - boundary_op['start_hour']
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            'UPDATE scheduled_operations SET start_hour = ?, end_hour = ? WHERE id = ?',
+            (before_hour, before_hour + duration, boundary_op['id']),
+        )
+    payload = {'freeze_window': {'source_schedule_id': source_id, 'before_hour': before_hour}}
+    headers = {'Idempotency-Key': 'freeze-window-test'}
+    response = client.post(endpoint, json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    optimized = response.json()['comparison']['optimized']
+    assert optimized['provenance']['operation_pins'] == {
+        'source_schedule_id': source_id,
+        'source_operation_ids': [op['id'] for op in operations],
+        'freeze_before_hour': before_hour,
+    }
+    result = client.get(f"/api/schedules/{optimized['schedule_version_id']}").json()
+    actual = {op['work_order_id']: op for op in result['operations']}
+    for operation in operations:
+        for field in ('resource_id', 'start_hour', 'end_hour'):
+            assert actual[operation['work_order_id']][field] == operation[field]
+    assert client.post(endpoint, json=payload, headers=headers).json() == response.json()
+    assert client.post(endpoint, json={**payload, 'pin_operation_ids': [operations[0]['id']]}).status_code == 422
+    with sqlite3.connect(database) as connection:
+        connection.execute('UPDATE scheduled_operations SET batch_id = ? WHERE id = ?', ('batch', operations[0]['id']))
+    batch = client.post(endpoint, json=payload)
+    assert batch.status_code == 422 and 'batch' in batch.json()['detail']
+    with sqlite3.connect(database) as connection:
+        connection.execute('UPDATE scheduled_operations SET batch_id = NULL WHERE id = ?', (operations[0]['id'],))
+        connection.executemany(
+            'INSERT INTO scheduled_operations (id, schedule_version_id, work_order_id, resource_id, '
+            'stage, start_hour, end_hour, is_late) SELECT ?, schedule_version_id, work_order_id, '
+            'resource_id, stage, start_hour, end_hour, is_late FROM scheduled_operations WHERE id = ?',
+            [(f'overflow-{index}', operations[0]['id']) for index in range(19)],
+        )
+    overflow = client.post(endpoint, json=payload)
+    assert overflow.status_code == 422 and 'more than 20' in overflow.json()['detail']
+    with sqlite3.connect(database) as connection:
+        connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1 WHERE id = ?',
+                           (operations[0]['work_order_id'],))
+    assert client.post(endpoint, json=payload).status_code == 409
+    with sqlite3.connect(database) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 4
+
+
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
