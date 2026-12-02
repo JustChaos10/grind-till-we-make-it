@@ -2,6 +2,8 @@
 
 ## Current state
 
+- A planner can select a saved run as the comparison reference and download a run’s operations as CSV. The comparison shows order and stage coverage across both runs. It reports completion differences for matching stages on the same verified snapshot and time origin. Older runs can still be downloaded. The populated Edge check passed for selecting two versions and downloading the selected run’s CSV.
+
 - The saved schedule panel can compare a proposed IndoFlow run with an imported factory-published plan for the same input fingerprint. The comparison shows the source revision, time origin, order coverage, and completion differences. Administrators import plans through the API. The populated Edge check passed against a temporary synthetic dataset, along with 55 backend tests and 77 frontend tests. Production acceptance needs a factory-published plan with a known model hour-zero timestamp. See the [API contract](API_CONTRACT_AND_METRICS.md#factory-published-plan-comparison).
 
 - The populated Edge check passed against the real local API and 100 public textile orders in a temporary SQLite database. FIFO, the proposed schedule, the outage and reset each covered all orders. Reset restored the proposed timeline. Edge exposed the scenario error and the completion message after a successful retry. The timeline filters now expose a named group. The follow-up contrast check passed for all 944 nodes that axe flagged across the optimizer and outage views. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).

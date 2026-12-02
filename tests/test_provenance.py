@@ -1,4 +1,11 @@
+import csv
+from io import StringIO
 import re
+
+from sqlalchemy import select
+
+from database import get_session
+from models import ScheduledOperation, ScheduleVersion
 
 def test_drill_down_and_schedule_history(client, monkeypatch):
     monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
@@ -33,3 +40,61 @@ def test_drill_down_requires_normal_api_token(client, monkeypatch):
     for path in ('/api/work-orders', '/api/schedules', '/api/provenance/metrics', '/api/factory/metadata'):
         assert client.get(path).status_code == 401
         assert client.get(path, headers={'Authorization': 'Bearer secret'}).status_code == 200
+
+
+def test_saved_schedule_comparison_and_csv(client, monkeypatch):
+    monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
+    monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
+    assert client.post('/api/seed').status_code == 200
+    response = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
+    assert response.status_code == 200, response.text
+    versions = response.json()['comparison']
+    selected = versions['optimized']['schedule_version_id']
+    reference = versions['baseline']['schedule_version_id']
+    compare_url = f'/api/schedules/{selected}/compare'
+    csv_url = f'/api/schedules/{selected}/operations.csv'
+    expected_operations = client.get(f'/api/schedules/{selected}').json()['operations']
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'secret')
+    headers = {'Authorization': 'Bearer secret'}
+    assert client.get(compare_url, params={'reference_id': reference}).status_code == 401
+    assert client.get(csv_url).status_code == 401
+
+    response = client.get(compare_url, params={'reference_id': reference, 'limit': 1}, headers=headers)
+    assert response.status_code == 200, response.text
+    comparison = response.json()
+    assert comparison['comparable'] is True
+    assert comparison['total'] == sum(comparison['coverage'].values()) > 1
+    first, = comparison['items']
+    assert first['coverage'] == 'matched_stages'
+    assert first['completion_delta_hours'] == round(first['selected_end_hour'] - first['reference_end_hour'], 4)
+    response = client.get(compare_url, params={'reference_id': reference, 'limit': 1, 'offset': 1}, headers=headers)
+    assert response.json()['items'][0]['work_order_id'] != first['work_order_id']
+    assert client.get(compare_url, params={'reference_id': selected}, headers=headers).status_code == 422
+    assert client.get(compare_url, params={'reference_id': 'unknown'}, headers=headers).status_code == 404
+    assert client.get('/api/schedules/unknown/operations.csv', headers=headers).status_code == 404
+
+    async def change_saved_record():
+        async for session in get_session():
+            baseline = await session.get(ScheduleVersion, reference)
+            baseline.provenance = None
+            operation = await session.scalar(select(ScheduledOperation).where(
+                ScheduledOperation.id == expected_operations[0]['id'],
+            ))
+            operation.delay_reason = ' =1+1'
+            await session.commit()
+
+    client.portal.call(change_saved_record)
+    legacy = client.get(compare_url, params={'reference_id': reference}, headers=headers).json()
+    assert legacy['comparable'] is False
+    assert legacy['items'][0]['coverage'] == 'matched_stages'
+    assert all(item['completion_delta_hours'] is None for item in legacy['items'])
+    download = client.get(csv_url, headers=headers)
+    assert download.status_code == 200, download.text
+    assert download.headers['content-type'].startswith('text/csv')
+    assert download.headers['content-disposition'] == f'attachment; filename="indoflow-schedule-{selected}.csv"'
+    rows = list(csv.DictReader(StringIO(download.text)))
+    assert len(rows) == len(expected_operations)
+    assert rows[0]['delay_reason'] == "' =1+1"
+    assert rows[0]['schedule_id'] == selected
+    assert rows[0]['time_origin'] == 'planning_snapshot_relative_hours'
+    assert [row['id'] for row in rows] == [op['id'] for op in expected_operations]

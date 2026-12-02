@@ -204,6 +204,31 @@ def check_published_comparison(page, api_url, allowed, comparison):
     print('PASS: imported published plan source, order coverage and completion delta in saved schedule UI')
 
 
+def check_saved_comparison(page, allowed, comparison):
+    versions = comparison['comparison']
+    selected = versions['optimized']['schedule_version_id']
+    reference = versions['baseline']['schedule_version_id']
+    allowed.update({
+        ('GET', f'/api/schedules/{reference}'),
+        ('GET', f'/api/schedules/{selected}/compare?reference_id={reference}&offset=0'),
+        ('GET', f'/api/schedules/{selected}/operations.csv'),
+    })
+    page.get_by_role('button', name=reference, exact=False).click()
+    page.get_by_role('button', name='Use as comparison reference').click()
+    page.get_by_role('button', name=selected, exact=False).click()
+    page.get_by_role('button', name='Compare with reference schedule').click()
+    region = page.get_by_role('region', name='Saved schedule comparison')
+    expect(region.get_by_role('table')).to_be_visible()
+    expect(region.get_by_role('status')).to_contain_text('Matching stages')
+    with page.expect_download() as saved:
+        page.get_by_role('link', name='Download schedule operations CSV').click()
+    assert saved.value.suggested_filename == f'indoflow-schedule-{selected}.csv'
+    with saved.value.path().open(encoding='utf-8') as operations:
+        assert 'modeled_wait_hours' in operations.readline()
+        assert selected in operations.readline()
+    print('PASS: saved schedule selection, comparison and operations CSV download')
+
+
 def check_operation_list(page, order_number):
     order_filter = page.get_by_role('group', name='Timeline filters').get_by_label('Work order')
     order_filter.select_option(order_number)
@@ -687,6 +712,7 @@ def main():
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:
                     check_published_comparison(page, api_url, allowed, comparison)
+                    check_saved_comparison(page, allowed, comparison)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'

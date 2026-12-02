@@ -175,7 +175,7 @@ class PlannerWeb:
         method, path = scope["method"], scope["path"]
         if path.startswith("/api/"):
             schedule_detail = method == "GET" and re.fullmatch(
-                r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
+                r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}(?:/compare|/operations\.csv)?|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
                 path,
             )
             if (method, path) not in PLANNER_ROUTES and not schedule_detail:

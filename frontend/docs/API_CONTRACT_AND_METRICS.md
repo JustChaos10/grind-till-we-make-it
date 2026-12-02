@@ -249,6 +249,11 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 - `GET /api/published-schedules?schedule_id=…` lists plans for the run’s input fingerprint. `GET /api/published-schedules/{plan_id}/compare?schedule_id=…` returns coverage counts and paginated order results. Both routes accept `offset` and `limit`.
 - Completion is the last operation end per order. The delta subtracts the published completion hour from the optimized completion hour. A delta is available only when the stage counts match for the order. Orders with missing or mismatched coverage have separate statuses.
 
+### Saved schedule comparison and export
+
+- `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.
+- `GET /api/schedules/{schedule_id}/operations.csv` downloads the selected run’s operations. The export includes the run ID, creation timestamp, mode, saved input fingerprint and time origin when available, and modeled operation hours and wait times. Both routes require planner access.
+
 ## G. Metrics: precise definitions and recommended copy
 
 | Backend field | Actual definition in code | Recommended UI title | Common misinterpretation to prevent |

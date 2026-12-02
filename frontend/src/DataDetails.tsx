@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api, fmt, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
+import { SavedScheduleComparison } from './SavedScheduleComparison'
 import type { InputProvenance, SolverProvenance } from './types'
 
 type Order = {
@@ -57,6 +58,7 @@ export function DataDetails() {
   const [detail, setDetail] = useState<
     (Version & { operations: Operation[]; time_origin: string }) | null
   >(null)
+  const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
   const [batches, setBatches] = useState<Batch[] | null>(null)
   const [error, setError] = useState('')
@@ -166,6 +168,7 @@ export function DataDetails() {
         <div>
           <h3>Saved schedules ({versions.total})</h3>
           <p>Open a saved schedule to inspect its operations and recorded solver details.</p>
+          {referenceId && <p role="status">Comparison reference: {referenceId}</p>}
           {versions.items.map((v) => (
             <p key={v.id}>
               <button
@@ -199,6 +202,20 @@ export function DataDetails() {
       {detail && (
         <div>
           <h3>Schedule {detail.id}</h3>
+          <div className="scenario-actions">
+            <a href={`/api/schedules/${encodeURIComponent(detail.id)}/operations.csv`}>
+              Download schedule operations CSV
+            </a>
+            <button
+              className="secondary-button"
+              onClick={() => setReferenceId(referenceId === detail.id ? '' : detail.id)}
+              type="button"
+            >
+              {referenceId === detail.id
+                ? 'Clear comparison reference'
+                : 'Use as comparison reference'}
+            </button>
+          </div>
           <p>{detail.provenance_note}</p>
           <p>{detail.time_origin}</p>
           {detail.provenance && (
@@ -231,6 +248,13 @@ export function DataDetails() {
           )}
           {detail.mode === 'INDOFLOW_OPTIMIZED' && detail.input_snapshot_id && (
             <PublishedComparison key={detail.id} scheduleId={detail.id} />
+          )}
+          {referenceId && referenceId !== detail.id && (
+            <SavedScheduleComparison
+              key={`${referenceId}/${detail.id}`}
+              referenceId={referenceId}
+              scheduleId={detail.id}
+            />
           )}
           <div
             className="late-table"

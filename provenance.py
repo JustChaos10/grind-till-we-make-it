@@ -1,9 +1,14 @@
 """Read-only explanations and drill-down for persisted factory data."""
+from collections import defaultdict
+import csv
 from datetime import timezone
 import hashlib
+from io import StringIO
 import json
+import re
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -81,18 +86,127 @@ async def schedule_history(offset: int = Query(0, ge=0), limit: int = Query(50, 
 
 @router.get('/api/schedules/{schedule_id}')
 async def schedule_detail(schedule_id: str, session: AsyncSession = Depends(get_session)):
+    version = await _get_schedule(session, schedule_id)
+    rows = (await session.scalars(_schedule_operations(schedule_id))).all()
+    previous = {}
+    return {**_version(version), 'operations': [_operation(op, previous) for op in rows],
+            'time_origin': 'Model planning origin, hour 0; waits are modeled gaps from hour 0 or the previous operation, not observed queue times.'}
+
+
+async def _get_schedule(session, schedule_id):
     version = await session.get(ScheduleVersion, schedule_id)
     if version is None:
         raise HTTPException(status_code=404, detail='Schedule not found')
-    rows = (await session.scalars(select(ScheduledOperation).where(ScheduledOperation.schedule_version_id == schedule_id).order_by(ScheduledOperation.work_order_id, ScheduledOperation.start_hour, ScheduledOperation.end_hour, ScheduledOperation.id))).all()
-    previous = {}
-    operations = []
-    for op in rows:
-        prior = previous.get(op.work_order_id, 0.0)
-        operations.append({'id': op.id, 'work_order_id': op.work_order_id, 'resource_id': op.resource_id,
-                           'stage': op.stage, 'start_hour': op.start_hour, 'end_hour': op.end_hour,
-                           'batch_id': op.batch_id, 'is_late': op.is_late, 'delay_reason': op.delay_reason,
-                           'modeled_wait_hours': round(max(0.0, op.start_hour - prior), 2)})
-        previous[op.work_order_id] = max(prior, op.end_hour)
-    return {**_version(version), 'operations': operations,
-            'time_origin': 'Model planning origin, hour 0; waits are modeled gaps from hour 0 or the previous operation, not observed queue times.'}
+    return version
+
+
+def _schedule_operations(schedule_id):
+    op = ScheduledOperation
+    return select(op).where(op.schedule_version_id == schedule_id).order_by(
+        op.work_order_id, op.start_hour, op.end_hour, op.id,
+    )
+
+
+def _operation(op, previous):
+    prior = previous.get(op.work_order_id, 0.0)
+    previous[op.work_order_id] = max(prior, op.end_hour)
+    return {'id': op.id, 'work_order_id': op.work_order_id, 'resource_id': op.resource_id,
+            'stage': op.stage, 'start_hour': op.start_hour, 'end_hour': op.end_hour,
+            'batch_id': op.batch_id, 'is_late': op.is_late, 'delay_reason': op.delay_reason,
+            'modeled_wait_hours': round(max(0.0, op.start_hour - prior), 2)}
+
+
+@router.get('/api/schedules/{schedule_id}/compare')
+async def compare_saved_schedules(
+    schedule_id: str,
+    reference_id: str = Query(min_length=1, max_length=128),
+    offset: int = Query(0, ge=0),
+    limit: int = Query(50, ge=1, le=200),
+    session: AsyncSession = Depends(get_session),
+):
+    if schedule_id == reference_id:
+        raise HTTPException(status_code=422, detail='Choose two different saved schedules.')
+    selected = _version(await _get_schedule(session, schedule_id))
+    reference = _version(await _get_schedule(session, reference_id))
+    fingerprint = selected['input_snapshot_id'] or ''
+    time_origin = (selected['provenance'] or {}).get('time_origin')
+    comparable = (
+        isinstance(fingerprint, str) and re.fullmatch(r'sha256:[0-9a-f]{64}', fingerprint) is not None
+        and fingerprint == reference['input_snapshot_id']
+        and time_origin == 'planning_snapshot_relative_hours'
+        and time_origin == (reference['provenance'] or {}).get('time_origin')
+    )
+    stages = {schedule_id: defaultdict(dict), reference_id: defaultdict(dict)}
+    op = ScheduledOperation
+    rows = await session.execute(
+        select(op.schedule_version_id, op.work_order_id, op.stage, func.count(), func.max(op.end_hour))
+        .where(op.schedule_version_id.in_(stages))
+        .group_by(op.schedule_version_id, op.work_order_id, op.stage)
+    )
+    for version_id, order_id, stage, count, end in rows:
+        stages[version_id][order_id][stage] = (count, end)
+    selected_orders, reference_orders = stages[schedule_id], stages[reference_id]
+    counts = dict(selected_only=0, reference_only=0, stages_differ=0, matched_stages=0)
+    orders = sorted(selected_orders.keys() | reference_orders.keys())
+    items = []
+    for index, order_id in enumerate(orders):
+        selected_stages = selected_orders.get(order_id, {})
+        reference_stages = reference_orders.get(order_id, {})
+        if not reference_stages:
+            coverage = 'selected_only'
+        elif not selected_stages:
+            coverage = 'reference_only'
+        elif ({stage: count for stage, (count, _) in selected_stages.items()}
+              != {stage: count for stage, (count, _) in reference_stages.items()}):
+            coverage = 'stages_differ'
+        else:
+            coverage = 'matched_stages'
+        counts[coverage] += 1
+        if offset <= index < offset + limit:
+            selected_end = max((end for _, end in selected_stages.values()), default=None)
+            reference_end = max((end for _, end in reference_stages.values()), default=None)
+            items.append({'work_order_id': order_id, 'coverage': coverage,
+                          'selected_end_hour': selected_end, 'reference_end_hour': reference_end,
+                          'completion_delta_hours': round(selected_end - reference_end, 4)
+                          if comparable and coverage == 'matched_stages' else None})
+    return {'selected': selected, 'reference': reference, 'comparable': comparable,
+            'coverage': counts, 'items': items, 'total': len(orders), 'offset': offset, 'limit': limit}
+
+
+def _spreadsheet_cell(value):
+    if isinstance(value, str) and (value.startswith(('\t', '\r', '\n'))
+                                  or value.lstrip().startswith(('=', '+', '-', '@', '＝', '＋', '－', '＠'))):
+        return "'" + value
+    return value
+
+
+@router.get('/api/schedules/{schedule_id}/operations.csv')
+async def export_schedule_operations(schedule_id: str, session: AsyncSession = Depends(get_session)):
+    version = _version(await _get_schedule(session, schedule_id))
+    prefix = ['schedule_id', 'created_at', 'mode', 'input_snapshot_id', 'time_origin']
+    time_origin = (version['provenance'] or {}).get('time_origin')
+    metadata = [version['id'], version['created_at'], version['mode'], version['input_snapshot_id'], time_origin]
+    fields = ['id', 'work_order_id', 'resource_id', 'stage', 'start_hour', 'end_hour',
+              'batch_id', 'is_late', 'delay_reason', 'modeled_wait_hours']
+
+    async def lines():
+        output = StringIO(newline='')
+        writer = csv.writer(output)
+        writer.writerow(prefix + fields)
+        yield output.getvalue()
+        previous = {}
+        operations = await session.stream_scalars(_schedule_operations(schedule_id))
+        async for batch in operations.partitions(500):
+            output.seek(0)
+            output.truncate()
+            for operation in batch:
+                row = _operation(operation, previous)
+                values = metadata + [row[field] for field in fields]
+                writer.writerow(_spreadsheet_cell(value) for value in values)
+            yield output.getvalue()
+
+    safe_id = re.sub(r'[^a-zA-Z0-9_-]', '_', schedule_id)[:128]
+    return StreamingResponse(lines(), media_type='text/csv', headers={
+        'Content-Disposition': f'attachment; filename="indoflow-schedule-{safe_id}.csv"',
+        'Cache-Control': 'no-store',
+    })
