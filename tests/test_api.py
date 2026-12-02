@@ -342,10 +342,10 @@ def test_optimize_freezes_complete_cutoff_and_rejects_invalid_windows(client):
             'INSERT INTO scheduled_operations (id, schedule_version_id, work_order_id, resource_id, '
             'stage, start_hour, end_hour, is_late) SELECT ?, schedule_version_id, work_order_id, '
             'resource_id, stage, start_hour, end_hour, is_late FROM scheduled_operations WHERE id = ?',
-            [(f'overflow-{index}', operations[0]['id']) for index in range(19)],
+            [(f'overflow-{index}', operations[0]['id']) for index in range(999)],
         )
     overflow = client.post(endpoint, json=payload)
-    assert overflow.status_code == 422 and 'more than 20' in overflow.json()['detail']
+    assert overflow.status_code == 422 and 'more than 1000' in overflow.json()['detail']
     with sqlite3.connect(database) as connection:
         connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1 WHERE id = ?',
                            (operations[0]['work_order_id'],))
@@ -427,6 +427,57 @@ def test_optimize_preserves_a_saved_furnace_cohort_and_enforces_its_limit(client
         )
     overflow = client.post(endpoint, json={'pin_operation_ids': [first['id']]})
     assert overflow.status_code == 422 and 'more than 20' in overflow.json()['detail']
+
+
+def test_large_schedule_keeps_pins_and_expanded_freeze_windows(client):
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute(
+            "INSERT INTO work_orders (id, wo_number, part_id, plant, quantity, due_date_hours, priority, "
+            "current_stage, status, wip_age_hours, locked_until_hour, stage_transfers) "
+            "SELECT 'extra-' || id, 'extra-' || wo_number, part_id, plant, quantity, due_date_hours, priority, "
+            "current_stage, status, wip_age_hours, locked_until_hour, stage_transfers FROM work_orders"
+        )
+    endpoint = '/api/schedule/optimize'
+    initial = client.post(endpoint, json={})
+    assert initial.status_code == 200, initial.text
+    baseline = initial.json()['comparison']['baseline']
+    source_id = baseline['schedule_version_id']
+    source = client.get(f'/api/schedules/{source_id}').json()['operations']
+    molding_orders = {row['work_order_id'] for row in source if row['stage'] == 'Molding'}
+    kiln = next(row for row in source if row['stage'] == 'Sintering' and row['work_order_id'] in molding_orders)
+    cycle = [row for row in source if row['batch_id'] == kiln['batch_id']]
+    predecessors = [row for row in source if row['work_order_id'] == kiln['work_order_id']
+                    and row['end_hour'] <= kiln['start_hour']]
+    cutoff = sorted(row['start_hour'] for row in source)[30] + 0.25
+    frozen = [row for row in source if row['start_hour'] < cutoff]
+    assert 20 < len(frozen) < 1000
+
+    for payload, requested, retained in (
+        ({'pin_operation_ids': [kiln['id']]}, cycle, cycle + predecessors),
+        ({'freeze_window': {'source_schedule_id': source_id, 'before_hour': cutoff}}, frozen, frozen),
+    ):
+        response = client.post(endpoint, json=payload)
+        assert response.status_code == 200, response.text
+        run = response.json()['comparison']['optimized']
+        assert run['solver_status'] == 'HEURISTIC_SCALE_FALLBACK'
+        assert run['dispatch_candidates'] >= 2
+        assert run['dispatch_retained_operations'] >= len(retained)
+        assert set(run['provenance']['operation_pins']['source_operation_ids']) == {row['id'] for row in requested}
+        operations = client.get(f"/api/schedules/{run['schedule_version_id']}").json()['operations']
+        actual = {(row['work_order_id'], row['stage']): row for row in operations}
+        assert len(operations) == len(source)
+        for row in retained:
+            placement = actual[row['work_order_id'], row['stage']]
+            for field in ('resource_id', 'start_hour', 'end_hour', 'batch_id'):
+                assert placement[field] == row[field]
+
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        unrelated = next(row for row in reversed(source) if row['work_order_id'] != kiln['work_order_id'])
+        connection.execute('DELETE FROM scheduled_operations WHERE id = ?', (unrelated['id'],))
+    invalid = client.post(endpoint, json={'pin_operation_ids': [kiln['id']]})
+    assert invalid.status_code == 422
+    assert invalid.json()['detail'] == 'The saved pin source failed schedule validation'
 
 
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):

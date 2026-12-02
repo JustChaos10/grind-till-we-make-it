@@ -160,7 +160,7 @@ export function DataDetails({
     canEditPins &&
     pins.length === 0 &&
     freezeOperations.length > 0 &&
-    freezeOperations.length <= 20 &&
+    freezeOperations.length <= 1000 &&
     !freezeHasInvalidBatch
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
@@ -562,8 +562,8 @@ export function DataDetails({
                     ? 'Clear individual pins in the optimizer to set a freeze window.'
                     : validCutoff
                       ? `${freezeOperations.length} operations start before the cutoff.${
-                          freezeOperations.length > 20
-                            ? ' Select an earlier cutoff to include at most 20.'
+                          freezeOperations.length > 1000
+                            ? ' Select an earlier cutoff to include at most 1,000.'
                             : ''
                         }${
                           freezeHasInvalidBatch

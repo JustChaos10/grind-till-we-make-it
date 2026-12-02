@@ -42,7 +42,7 @@ from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS, SCALE_ORDER_THRESHOLD,
     ObjectiveProfile, SchedulingError, solve as run_solver,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
@@ -56,6 +56,7 @@ RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
 MAX_OPERATION_PINS = 20
+MAX_FREEZE_OPERATIONS = 1_000
 CYCLE_TIME_COLUMNS = {
     "Molding": "molding_cycle_mins",
     "Debinding": "debinding_cycle_mins",
@@ -1249,12 +1250,12 @@ async def _load_operation_pins(
             select(ScheduledOperation)
             .where(ScheduledOperation.schedule_version_id == version_id, ScheduledOperation.start_hour < freeze.before_hour)
             .order_by(ScheduledOperation.start_hour, ScheduledOperation.id)
-            .limit(MAX_OPERATION_PINS + 1)
+            .limit(MAX_FREEZE_OPERATIONS + 1)
         )).all()
         if not rows:
             raise HTTPException(status_code=422, detail="No operations start before the freeze cutoff")
-        if len(rows) > MAX_OPERATION_PINS:
-            raise HTTPException(status_code=422, detail=f"The freeze window includes more than {MAX_OPERATION_PINS} operations")
+        if len(rows) > MAX_FREEZE_OPERATIONS:
+            raise HTTPException(status_code=422, detail=f"The freeze window includes more than {MAX_FREEZE_OPERATIONS} operations")
         operation_ids = [row.id for row in rows]
     if any((row.batch_id is not None) != (row.stage == "Sintering") for row in rows):
         raise HTTPException(status_code=422, detail="The saved operation has incomplete or invalid furnace batch data")
@@ -1284,10 +1285,22 @@ async def _load_operation_pins(
     provenance = {"source_schedule_id": version_id, "source_operation_ids": operation_ids}
     if freeze is not None:
         provenance["freeze_before_hour"] = freeze.before_hour
-    return provenance, tuple(
-        OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour, row.batch_id)
-        for row in rows
-    )
+    return provenance, tuple(_saved_operation(row) for row in rows)
+
+
+def _saved_operation(row: ScheduledOperation) -> OperationResult:
+    return OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour, row.batch_id)
+
+
+def _validate_pin_source(operations, specs, parts, resources, coverage_hours):
+    try:
+        validate_schedule_rows(operations, specs, parts, resources)
+    except (ScheduleValidationError, ValueError, TypeError, KeyError) as exc:
+        raise HTTPException(status_code=422, detail="The saved pin source failed schedule validation") from exc
+    if any(hour * TICKS_PER_HOUR % 1 for op in operations for hour in (op.start_hour, op.end_hour)):
+        raise HTTPException(status_code=422, detail="The saved pin source has times outside the scheduling grid")
+    if coverage_hours is not None and any(op.end_hour > coverage_hours for op in operations):
+        raise HTTPException(status_code=422, detail="The saved pin source extends past the current calendar coverage")
 
 
 async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
@@ -1300,19 +1313,31 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     part_map = {part.id: part for part in parts}
     pin_provenance = None
     pins: tuple[OperationResult, ...] = ()
-    pin_args: dict[str, tuple[OperationResult, ...]] = {}
+    pin_source: tuple[OperationResult, ...] = ()
+    coverage_hours = calendar_coverage["coverage_hours"] if calendar_coverage else None
     if request.pin_operation_ids or request.freeze_window is not None:
         pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id)
-        pin_args["pinned_operations"] = pins
-    try:
-        baseline_run, optimized_run = await solve_pool.run(lambda: (
+        active_count = sum(order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES for order in specs)
+        if active_count >= SCALE_ORDER_THRESHOLD or len(pins) > MAX_OPERATION_PINS:
+            rows = (await session.scalars(select(ScheduledOperation).where(
+                ScheduledOperation.schedule_version_id == pin_provenance["source_schedule_id"],
+            ).order_by(ScheduledOperation.id))).all()
+            pin_source = tuple(_saved_operation(row) for row in rows)
+
+    def make_runs():
+        if pin_source:
+            _validate_pin_source(pin_source, specs, parts, resources, coverage_hours)
+        return (
             _timed_schedule(run_baseline, specs, resources, part_map),
             _timed_schedule(
                 run_solver, specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
-                **pin_args,
+                pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
             ),
-        ))
+        )
+
+    try:
+        baseline_run, optimized_run = await solve_pool.run(make_runs)
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     baseline_result, baseline_ms = baseline_run

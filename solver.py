@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 import time
+from dataclasses import replace
 from typing import Literal
 
 from ortools.sat.python import cp_model
@@ -17,6 +18,7 @@ from schedule_utils import ScheduleResult, calculate_metrics
 
 MAX_TIME_TICKS = 4000  # 1,000 hours at 15-minute resolution
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
+SCALE_ORDER_THRESHOLD = 300
 CP_SAT_SEARCH_WORKERS = 4
 CP_SAT_RANDOM_SEED = 29
 ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
@@ -177,7 +179,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     return times, order_nodes
 
 
-def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
+def _dispatch_orders(ordered_orders, available, parts_by_id, durations, retained=()):
     free_at = {resource.id: 0 for resource in available}
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
@@ -187,12 +189,28 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
                 free_at.get(order.locked_resource_id, 0), hours_to_ticks(order.locked_until_hour)
             )
 
+    orders_by_id = {order.id: order for order in ordered_orders}
+    retained_by_operation = {(op.work_order_id, op.stage): op for op in retained}
+    for op in sorted(retained, key=lambda op: op.end_hour):
+        end = hours_to_ticks(op.end_hour)
+        free_at[op.resource_id] = max(free_at[op.resource_id], end)
+        part = parts_by_id[orders_by_id[op.work_order_id].part_id]
+        if op.stage in DISCRETE_STAGES:
+            last_part[op.resource_id] = part.id
+        if op.stage == "Molding" and part.tool_id:
+            tool_free_at[part.tool_id] = end
+
     operations: list[OperationResult] = []
     completion_ticks: dict[str, int] = {}
     for order in ordered_orders:
         part = parts_by_id[order.part_id]
         ready = 0
         for stage, duration, plant in durations[order.id]:
+            retained_op = retained_by_operation.get((order.id, stage))
+            if retained_op is not None:
+                operations.append(retained_op)
+                ready = hours_to_ticks(retained_op.end_hour)
+                continue
             ready += transfer_ticks(order, stage)
             candidates = eligible_resources(
                 available, part, stage, plant=plant, quantity=order.quantity
@@ -246,8 +264,48 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations):
     return operations, completion_ticks
 
 
+def _pin_dependencies(durations, pins, source):
+    """Retain source placements required to reach a pin on time."""
+    by_operation = {(op.work_order_id, op.stage): op for op in source}
+    predecessors = {}
+    for order_id, route in durations.items():
+        for previous, following in zip(route, route[1:]):
+            predecessors[(order_id, following[0])] = (order_id, previous[0])
+    batches = {}
+    for op in source:
+        if op.batch_id is not None:
+            batches.setdefault((op.batch_id, op.resource_id), []).append((op.work_order_id, op.stage))
+
+    retain = {}
+    pending = []
+    for pin in pins:
+        key = (pin.work_order_id, pin.stage)
+        saved = by_operation.get(key)
+        if saved is None or (
+            pin.resource_id, pin.start_hour, pin.end_hour, pin.batch_id
+        ) != (saved.resource_id, saved.start_hour, saved.end_hour, saved.batch_id):
+            raise SchedulingError("A pin does not match the source schedule")
+        pending.append(key)
+    expanded_batches = set()
+    while pending:
+        key = pending.pop()
+        if key in retain:
+            continue
+        op = by_operation[key]
+        retain[key] = op
+        if key in predecessors:
+            pending.append(predecessors[key])
+        if op.batch_id is not None:
+            batch_key = (op.batch_id, op.resource_id)
+            if batch_key not in expanded_batches:
+                pending.extend(batches[batch_key])
+                expanded_batches.add(batch_key)
+    return tuple(retain.values())
+
+
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
+    pins=(), source=(), calendar_coverage_hours: float | None = None,
 ) -> ScheduleResult:
     """Score bounded dispatch candidates with the same objective as CP-SAT."""
     started = time.perf_counter()
@@ -268,28 +326,54 @@ def _solve_scale_fallback(
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
         "shortest_work": lambda order: (work[order.id], due_ticks[order.id], -order.priority),
     }
-    attempted = set()
+    def score_candidate(completed):
+        weighted_tardiness = sum(
+            max(0, completed[order.id] - due_ticks[order.id]) * order.priority
+            for order in orders if order.id in completed
+        )
+        return (
+            weighted_tardiness * weights["weighted_tardiness"]
+            + sum(completed.values()) * weights["total_completion"]
+            + max(completed.values(), default=0) * weights["makespan"]
+        )
+
     best = None
+    retained = ()
+    if pins:
+        if not source:
+            raise SchedulingError("Large pinned plans need a complete, validated source schedule")
+        retained = _pin_dependencies(durations, pins, source)
+        completed = {}
+        for op in source:
+            end = hours_to_ticks(op.end_hour)
+            completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), end)
+        best = (score_candidate(completed), source, "source_schedule")
+
+    attempted = set()
+    evaluated = int(bool(pins))
     for policy, key in rankings.items():
         ranked = sorted(orders, key=lambda order: (*key(order), order.wo_number, order.id))
         fingerprint = tuple(order.id for order in ranked)
         if fingerprint in attempted:
             continue
         attempted.add(fingerprint)
-        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations)
-        weighted_tardiness = sum(
-            max(0, completed[order.id] - due_ticks[order.id]) * order.priority
-            for order in ranked if order.id in completed
-        )
-        score = (
-            weighted_tardiness * weights["weighted_tardiness"]
-            + sum(completed.values()) * weights["total_completion"]
-            + max(completed.values(), default=0) * weights["makespan"]
-        )
+        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations, retained)
+        if (
+            pins and calendar_coverage_hours is not None
+            and ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours
+        ):
+            continue
+        score = score_candidate(completed)
+        evaluated += 1
         if best is None or score < best[0]:
             best = (score, operations, policy)
     assert best is not None
     score, operations, policy = best
+    if pins:
+        operations = sorted(
+            (replace(op, delay_reason=None) for op in operations),
+            key=lambda op: (op.work_order_id, op.start_hour),
+        )
 
     metrics, late_ids, completions = calculate_metrics(orders, available, operations)
     late_set = set(late_ids)
@@ -318,7 +402,9 @@ def _solve_scale_fallback(
     metrics["objective_value"] = score
     metrics["objective_profile"] = objective_profile
     metrics["dispatch_policy"] = policy
-    metrics["dispatch_candidates"] = len(attempted)
+    metrics["dispatch_candidates"] = evaluated
+    if pins:
+        metrics["dispatch_retained_operations"] = len(retained)
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
 
 
@@ -331,6 +417,8 @@ def solve(
     time_limit_seconds: float = 5.0,
     objective_profile: ObjectiveProfile = "balanced",
     pinned_operations: tuple[OperationResult, ...] = (),
+    pin_source_operations: tuple[OperationResult, ...] = (),
+    calendar_coverage_hours: float | None = None,
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -342,12 +430,6 @@ def solve(
         resource for resource in resources
         if resource.status == "ACTIVE" and resource.id not in down
     ]
-    if len(orders) >= 300:
-        if pinned_operations:
-            raise SchedulingError("Operation pins are available for plans with fewer than 300 active orders")
-        return _solve_scale_fallback(
-            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
-        )
     pins = {(pin.work_order_id, pin.stage): pin for pin in pinned_operations}
     if len(pins) != len(pinned_operations):
         raise SchedulingError("Pins must refer to distinct operations")
@@ -356,6 +438,11 @@ def solve(
             raise SchedulingError("A sintering pin must identify its saved furnace batch")
         if any(ticks_to_hours(hours_to_ticks(hour)) != hour for hour in (pin.start_hour, pin.end_hour)):
             raise SchedulingError("Pinned hours must match the 15-minute planning grid")
+    if len(orders) >= SCALE_ORDER_THRESHOLD or pin_source_operations:
+        return _solve_scale_fallback(
+            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
+            pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
+        )
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}

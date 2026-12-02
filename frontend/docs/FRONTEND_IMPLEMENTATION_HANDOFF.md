@@ -2,13 +2,16 @@
 
 ## Current state
 
+- Planners can pin saved operations on large workloads and freeze up to 1,000 operations. Bounded dispatch validates the source, reserves placements and their dependencies, and scores alternative plans. Explicit selections can still include up to 20 operations, including furnace cycle members.
+- The API regression preserved pinned predecessors and a freeze on a 300-order workload. All 122 backend and 84 frontend tests passed, along with Ruff, frontend lint, and the production build. The existing Edge flow passed with 100 adapted public textile orders.
+
 - Factory planners can schedule Quality Inspection as the last step in a SKU route. Import qualified inspection resources and provide the per-part cycle time. The flow board and timeline show the stage when the site uses it. The ERP import, schedule precedence, resource assignment, and stage help checks passed. Inspection completion and release status still come from the plant system.
 
 - Factory import history records the authenticated administrator for ERP CSV, ERP feed, resource, and calendar imports. Data Details shows the account ID, with older and shared-token batches marked unknown. Migration `0019_import_actor`, 26 backend tests, Ruff, frontend lint, and the production build passed.
 
 - ERP orders can specify future transfers between plants. FIFO, CP-SAT, and large-workload dispatch reserve the transit time and use qualified resources at the destination. Work order details show the plan. Migration `0018_stage_transfers` preserves existing orders and adds transfer data to new replay snapshots. Targeted routing, qualification, and import tests passed with frontend lint, build, and 83 frontend tests.
 
-- Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule. The dispatch threshold, pin restrictions and 15-minute resolution still apply.
+- Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule. The dispatch threshold and 15-minute resolution apply.
 
 - ERP imports can split a new queued order into capacity-bound lots when the CSV row opts in. Preview reports the number of lots, and work-order search exposes the shared source order. Repeat imports preserve the lot state. Schedule metrics count each lot as a work order. Migration `0017_erp_split_lots` adds the source reference. Twenty-six backend checks and the frontend lint and production build passed.
 
@@ -39,14 +42,14 @@
 - Work-order details now show completed stage queue visits with observed entry and exit times, elapsed duration, and import provenance. Administrators import visits through the API. Repeated imports preserve the original rows, and conflicting imports fail as a batch. The current queue observation remains available separately. Verified with 79 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and an isolated Edge run against the real API with synthetic data.
 
 - Timeline filter lists with more than 50 resources or work orders support search by name or ID. Each list shows up to 50 matches and keeps the active choice available. All 82 frontend tests, lint and the production build passed. The public Edge benchmark checked search, keyboard focus, selection and reset at four viewport sizes with 6,046 intervals. The populated real-API browser check exercised search and reset with 100 public work orders. See the [benchmark results](PUBLIC_DATA_VALIDATION.md#browser-measurement).
-- Planners can pin a saved furnace cycle by selecting one of its members. All members select and clear together and keep their furnace, start and end in the proposed run. A freeze preserves complete cycles that start before the cutoff. Each member counts toward the 20-operation cap. Pins require the current input snapshot and fewer than 300 active orders.
+- Planners can pin a saved furnace cycle by selecting one of its members. All members select and clear together and keep their furnace, start and end in the proposed run. A freeze preserves complete cycles that start before the cutoff. Each member counts toward the applicable operation cap. Pins require the current input snapshot.
 - Verified batch selection, removal, preservation, and freeze in Edge on an isolated database. All 76 backend and 81 frontend tests passed, along with lint and the frontend production build.
 - The optimizer keeps the selected operation open when it moves to a different machine or time in the comparison schedule. It clears details if the operation disappears or the match is ambiguous. Closing details restores focus to the operation in the current schedule. Lint, the production build, all 81 frontend tests, and the synthetic and public textile Edge checks passed.
 - Scenario Lab supports multiple machine outages and work order changes in one run or saved scenario. Planners can mix full and timed outages, rush orders, and manual quantity, due date, or priority changes. The input limit is 50 rows per section. The lab flags duplicates and shows which row needs attention. Lint, the production build, 79 frontend tests and the synthetic and public textile Edge flows passed. The public phone scan verified equivalent timeline targets and had zero unresolved axe violations. Solid-color text measurements covered all 803 flagged contrast targets in the combined view and passed at 5.33:1 or higher.
 
 - The PostgreSQL 18.6 recovery check upgraded a populated legacy database to `0013_resource_utilization` and verified an exact restore of all ten application tables and the schema revision, including completed queue visits and utilization evidence. See the [recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md).
 
-- Planners can freeze all operations that start before a cutoff in a saved schedule on the current input snapshot. The optimizer preserves the machine, start and end for up to 20 operations and records the cutoff and source on the saved run.
+- Planners can freeze all operations that start before a cutoff in a saved schedule on the current input snapshot. The optimizer preserves the machine, start and end for up to 1,000 operations and records the cutoff and source on the saved run.
 
 - Administrators can preview ERP CSV imports with the same validation and row outcomes as a live import. The preview leaves factory data and import history intact. Both endpoints enforce the same file and row limits. All 74 backend tests and Ruff passed.
 

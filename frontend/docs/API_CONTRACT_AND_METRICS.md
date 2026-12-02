@@ -307,18 +307,25 @@ for the selected operations in the proposed schedule. Selecting any sintering
 operation includes all members of its saved furnace cycle. The proposed run
 keeps the cycle's membership, furnace, start and end. Each member counts toward
 the 20-operation limit. The FIFO comparison run uses its regular rules.
-Pinning requires fewer than 300 active orders. A rejected run saves neither
-schedule. Saved proposed schedules record the source run and all preserved
-operation IDs under `operation_pins`.
+A rejected run saves neither schedule. Saved proposed schedules record the
+source run and the requested operation IDs, including expanded furnace cycles,
+under `operation_pins`.
 
 The same endpoint accepts `freeze_window` with `source_schedule_id` and
 `before_hour`. The cutoff uses the source schedule's model clock, in positive
 15-minute increments of up to 1,000 hours. The optimizer pins every operation
 whose start hour is strictly below the cutoff. A batch whose start falls before
-the cutoff is preserved in full. The window must contain 1 to 20 operations.
-The same input fingerprint and solver size limits apply. Send either `freeze_window` or a nonempty
-`pin_operation_ids` array. Saved proposed schedules also record the cutoff as
-`operation_pins.freeze_before_hour`.
+the cutoff is preserved in full. The window must contain 1 to 1,000 operations.
+The same input fingerprint requirement applies. Send either `freeze_window` or a
+nonempty `pin_operation_ids` array. Saved proposed schedules also record the cutoff
+as `operation_pins.freeze_before_hour`.
+
+With at least 300 active orders or more than 20 frozen operations, a run uses
+bounded dispatch. It reserves the requested placements, their route predecessors,
+and any furnace cycles they depend on. The optimizer validates the saved source
+against the current inputs and scores it alongside new dispatch candidates. The
+response reports the number of scored candidates and reserved operations in
+`dispatch_candidates` and `dispatch_retained_operations`.
 
 ### Saved schedule comparison and export
 
