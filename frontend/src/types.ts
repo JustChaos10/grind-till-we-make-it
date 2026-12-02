@@ -161,6 +161,7 @@ export type ScenarioResponse = {
   }
   scenario_inputs: ScenarioModifiers
   saved_scenario?: { id: string; name: string; reference_id: string }
+  replayed_scenario?: { id: string; name: string; same_snapshot: boolean }
   reference_metrics: Metrics
   scenario_metrics: Metrics
   delta: {

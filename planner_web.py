@@ -31,6 +31,7 @@ PLANNER_ROUTES = {
     ("GET", "/api/import/freshness"),
     ("POST", "/api/schedule/optimize"),
     ("POST", "/api/schedule/simulate"),
+    ("POST", "/api/schedule/replay"),
 }
 
 

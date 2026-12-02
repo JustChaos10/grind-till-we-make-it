@@ -258,6 +258,11 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     list(value.due_date_impact, impact) &&
     list(value.why_late, lateOrder) &&
     list(value.gantt, operation),
+  '/api/schedule/replay': (value) =>
+    responseValidators['/api/schedule/simulate'](value) &&
+    record(value) &&
+    fields(value.replayed_scenario, ['id', 'name'], string) &&
+    fields(value.replayed_scenario, ['same_snapshot'], (item) => typeof item === 'boolean'),
 }
 
 function invalidResponse(path: string) {

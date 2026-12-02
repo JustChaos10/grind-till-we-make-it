@@ -80,6 +80,41 @@ def test_named_scenario_saves_both_runs_and_reopens_after_retry(client):
         assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 2
 
 
+def test_replay_saved_scenario_against_current_snapshot(client):
+    assert client.post('/api/seed').status_code == 200
+    payload = {'save_name': 'Shift review', 'demand_spike_pct': 5,
+               'objective_profile': 'due_dates', 'time_limit_seconds': 0.1}
+    saved_response = client.post('/api/schedule/simulate', json=payload,
+                                 headers={'Idempotency-Key': 'replay-source'})
+    assert saved_response.status_code == 200, saved_response.text
+    original = saved_response.json()
+    saved = original['saved_scenario']
+    endpoint = '/api/schedule/replay'
+    replay = {'schedule_id': saved['id'], 'time_limit_seconds': 0.1}
+    assert client.post(endpoint, json={**replay, 'demand_spike_pct': 10}).status_code == 422
+    assert client.post(endpoint, json={**replay, 'schedule_id': saved['reference_id']}).status_code == 404
+
+    response = client.post(endpoint, json=replay)
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result['replayed_scenario'] == {'id': saved['id'], 'name': saved['name'], 'same_snapshot': True}
+    assert result['provenance']['scenario']['objective_profile'] == 'due_dates'
+    assert result['provenance']['persisted'] is False
+    assert result['scenario_inputs'] == original['scenario_inputs']
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute(
+            'UPDATE work_orders SET due_date_hours = due_date_hours + 1 '
+            'WHERE id = (SELECT MIN(id) FROM work_orders)'
+        )
+
+    response = client.post(endpoint, json=replay)
+    assert response.status_code == 200, response.text
+    assert response.json()['replayed_scenario']['same_snapshot'] is False
+    assert response.json()['scenario_inputs'] == original['scenario_inputs']
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 2
+
+
 def test_health_and_seed_are_repeatable(client):
     assert client.get("/health").status_code == 200
     assert client.get("/health/live").json()["status"] == "alive"

@@ -60,7 +60,7 @@ type ScenarioInputs = {
   demand: number
   objectiveProfile: ObjectiveProfile
 }
-type ScenarioRun = { inputs: ScenarioInputs; result: Simulation }
+type ScenarioRun = { inputs?: ScenarioInputs; result: Simulation }
 type FactoryMetadata = {
   dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
   seed_safe: boolean
@@ -262,17 +262,18 @@ function App() {
       outageEnd > 1000 ||
       outageEnd <= outageStart),
   )
+  const submittedScenarioInputs = scenarioRun?.inputs
   const scenarioIsStale = Boolean(
-    scenarioRun &&
-    (scenarioRun.inputs.downId !== downId ||
-      scenarioRun.inputs.outage?.start !== outage?.start ||
-      scenarioRun.inputs.outage?.end !== outage?.end ||
-      scenarioRun.inputs.rushId !== rushId ||
+    submittedScenarioInputs &&
+    (submittedScenarioInputs.downId !== downId ||
+      submittedScenarioInputs.outage?.start !== outage?.start ||
+      submittedScenarioInputs.outage?.end !== outage?.end ||
+      submittedScenarioInputs.rushId !== rushId ||
       orderChangeFields.some(
-        ({ key }) => scenarioRun.inputs.orderChange?.[key] !== orderChange?.[key],
+        ({ key }) => submittedScenarioInputs.orderChange?.[key] !== orderChange?.[key],
       ) ||
-      scenarioRun.inputs.demand !== demand ||
-      scenarioRun.inputs.objectiveProfile !== scenarioProfile),
+      submittedScenarioInputs.demand !== demand ||
+      submittedScenarioInputs.objectiveProfile !== scenarioProfile),
   )
 
   const refresh = useCallback(async () => {
@@ -414,8 +415,14 @@ function App() {
     }
   }
 
-  async function runScenario(saveName?: string) {
-    if (scheduleRequestInFlight.current || !canRunScenario) return
+  async function runScenario(saveName?: string, replayId?: string) {
+    if (
+      scheduleRequestInFlight.current ||
+      (replayId ? loading || refreshFailed : !canRunScenario)
+    ) {
+      return
+    }
+    if (replayId) navigateTo('scenario')
     scheduleRequestInFlight.current = true
     const submittedSnapshot = snapshotRevision.current
     const submittedInputs = { ...scenarioInputs }
@@ -430,24 +437,34 @@ function App() {
     setError('')
     setFieldErrors({})
     try {
-      const body = JSON.stringify({
-        down_resource_ids:
-          submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
-        ...(submittedInputs.outage && {
-          resource_outages: [
-            { resource_id: submittedInputs.downId, start_hour: outageStart, end_hour: outageEnd },
-          ],
-        }),
-        rush_order_ids:
-          submittedInputs.rushId && !submittedInputs.orderChange ? [submittedInputs.rushId] : [],
-        ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
-        demand_spike_pct: submittedInputs.demand,
-        time_limit_seconds: 3,
-        ...(submittedInputs.objectiveProfile !== 'balanced' && {
-          objective_profile: submittedInputs.objectiveProfile,
-        }),
-        ...(saveName && { save_name: saveName }),
-      })
+      const body = JSON.stringify(
+        replayId
+          ? { schedule_id: replayId }
+          : {
+              down_resource_ids:
+                submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
+              ...(submittedInputs.outage && {
+                resource_outages: [
+                  {
+                    resource_id: submittedInputs.downId,
+                    start_hour: outageStart,
+                    end_hour: outageEnd,
+                  },
+                ],
+              }),
+              rush_order_ids:
+                submittedInputs.rushId && !submittedInputs.orderChange
+                  ? [submittedInputs.rushId]
+                  : [],
+              ...(submittedInputs.orderChange && { order_overrides: [orderOverride] }),
+              demand_spike_pct: submittedInputs.demand,
+              time_limit_seconds: 3,
+              ...(submittedInputs.objectiveProfile !== 'balanced' && {
+                objective_profile: submittedInputs.objectiveProfile,
+              }),
+              ...(saveName && { save_name: saveName }),
+            },
+      )
       let headers: Record<string, string> | undefined
       if (saveName) {
         const key =
@@ -457,13 +474,16 @@ function App() {
         pendingScenarioSave.current = { body, key }
         headers = { 'Idempotency-Key': key }
       }
-      const result = await api<Simulation>('/api/schedule/simulate', {
-        method: 'POST',
-        body,
-        ...(headers && { headers }),
-      })
+      const result = await api<Simulation>(
+        replayId ? '/api/schedule/replay' : '/api/schedule/simulate',
+        {
+          method: 'POST',
+          body,
+          ...(headers && { headers }),
+        },
+      )
       if (result.saved_scenario) pendingScenarioSave.current = null
-      setScenarioRun({ inputs: submittedInputs, result })
+      setScenarioRun({ inputs: replayId ? undefined : submittedInputs, result })
       setScenarioSnapshotStale(snapshotRevision.current !== submittedSnapshot)
       setScenarioFailed(false)
       setScenarioAnnouncement(
@@ -1603,6 +1623,19 @@ function App() {
                       <div className="scenario-result-top">
                         <div>
                           <h2>Simulation results</h2>
+                          {simulation.replayed_scenario && (
+                            <p>
+                              Replayed{' '}
+                              <a
+                                href={`?schedule=${encodeURIComponent(simulation.replayed_scenario.id)}#board`}
+                              >
+                                {simulation.replayed_scenario.name}
+                              </a>
+                              {simulation.replayed_scenario.same_snapshot
+                                ? ' on the same factory snapshot.'
+                                : ' on a changed factory snapshot.'}
+                            </p>
+                          )}
                           {simulation.saved_scenario && (
                             <a
                               href={`?schedule=${encodeURIComponent(simulation.saved_scenario.id)}#board`}
@@ -1633,25 +1666,30 @@ function App() {
                             {describeOrders(simulation.scenario_inputs.rush_order_ids)} · Demand
                             increase: {simulation.scenario_inputs.demand_spike_pct}%
                           </small>
-                          <small>
-                            Submitted inputs: Resource outage:{' '}
-                            {describeResources(
-                              scenarioRun?.inputs.downId ? [scenarioRun.inputs.downId] : [],
-                            )}
-                            {scenarioRun?.inputs.outage && (
-                              <>
-                                , hours {scenarioRun.inputs.outage.start}–
-                                {scenarioRun.inputs.outage.end}
-                              </>
-                            )}{' '}
-                            · Priority order:{' '}
-                            {describeOrders(
-                              scenarioRun?.inputs.rushId && !scenarioRun.inputs.orderChange
-                                ? [scenarioRun.inputs.rushId]
-                                : [],
-                            )}{' '}
-                            · Demand increase: {scenarioRun?.inputs.demand ?? 0}%
-                          </small>
+                          {submittedScenarioInputs && (
+                            <small>
+                              Submitted inputs: Resource outage:{' '}
+                              {describeResources(
+                                submittedScenarioInputs.downId
+                                  ? [submittedScenarioInputs.downId]
+                                  : [],
+                              )}
+                              {submittedScenarioInputs.outage && (
+                                <>
+                                  , hours {submittedScenarioInputs.outage.start}–
+                                  {submittedScenarioInputs.outage.end}
+                                </>
+                              )}{' '}
+                              · Priority order:{' '}
+                              {describeOrders(
+                                submittedScenarioInputs.rushId &&
+                                  !submittedScenarioInputs.orderChange
+                                  ? [submittedScenarioInputs.rushId]
+                                  : [],
+                              )}{' '}
+                              · Demand increase: {submittedScenarioInputs.demand}%
+                            </small>
+                          )}
                           {simulation.scenario_inputs.order_overrides?.map((change) => (
                             <small key={change.work_order_id}>
                               {describeOrders([change.work_order_id])} ·{' '}
@@ -1875,7 +1913,12 @@ function App() {
               )}
             </>
           )}
-          {board && <DataDetails />}
+          {board && (
+            <DataDetails
+              onReplay={(id) => void runScenario(undefined, id)}
+              canReplay={!busy && !loading && !refreshFailed}
+            />
+          )}
           <footer className="page-footer">
             <span>
               INDOFLOW <i>·</i> FACTORY FLOW INTELLIGENCE

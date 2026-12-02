@@ -133,6 +133,11 @@ class ScenarioRequest(StrictModel):
     save_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
 
 
+class ScenarioReplayRequest(StrictModel):
+    schedule_id: str = Field(min_length=1, max_length=80)
+    time_limit_seconds: float = Field(default=3.0, ge=0.1, le=5.0)
+
+
 app = FastAPI(
     title="IndoFlow Scheduling API",
     version="1.0.0",
@@ -830,6 +835,41 @@ async def simulate(
         check_deadline(deadline)
         await session.commit()
         return response
+
+
+@app.post("/api/schedule/replay", dependencies=[Depends(require_api_access)])
+async def replay_scenario(
+    request: ScenarioReplayRequest, session: AsyncSession = Depends(get_session),
+) -> dict:
+    async with request_deadline(session):
+        await factory_import.lock_factory(session)
+        version = await session.get(ScheduleVersion, request.schedule_id)
+        if version is None or version.mode != "SCENARIO":
+            raise HTTPException(404, "Saved scenario not found")
+        provenance = version.provenance or {}
+        saved_inputs = provenance.get("scenario_inputs")
+        name = provenance.get("scenario_name")
+        saved_snapshot = provenance.get("input_snapshot_id")
+        if not isinstance(saved_inputs, dict) or not name or not saved_snapshot:
+            raise HTTPException(409, "This scenario has incomplete saved inputs")
+        try:
+            inputs = ScenarioRequest.model_validate({
+                **saved_inputs,
+                "objective_profile": provenance.get("objective_profile"),
+                "time_limit_seconds": request.time_limit_seconds,
+                "save_name": None,
+            })
+        except ValidationError as exc:
+            raise HTTPException(409, "This scenario uses incompatible saved inputs") from exc
+        response = await _simulate_run(inputs, session)
+        return {
+            **response,
+            "replayed_scenario": {
+                "id": version.id,
+                "name": name,
+                "same_snapshot": response["provenance"]["input_snapshot_id"] == saved_snapshot,
+            },
+        }
 
 
 async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict:

@@ -354,6 +354,7 @@ def check_named_scenario(page, allowed):
     allowed.update({
         ('GET', f'/api/schedules/{selected}'),
         ('GET', f'/api/schedules/{selected}/compare?reference_id={reference}&offset=0'),
+        ('POST', '/api/schedule/replay'),
     })
     page.get_by_role('link', name=f'Open saved scenario {name}').click()
     heading = page.get_by_role('heading', name=name)
@@ -367,7 +368,15 @@ def check_named_scenario(page, allowed):
     page.get_by_role('button', name='Compare with reference schedule').click()
     region = page.get_by_role('region', name='Saved schedule comparison')
     expect(region.get_by_role('status')).to_contain_text('Matching stages')
-    print('PASS: named scenario save, direct reopening after reload and paired comparison')
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/replay'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Replay on current snapshot').click()
+    response = submitted.value
+    assert response.ok, response.text()
+    assert response.json()['replayed_scenario'] == {'id': selected, 'name': name, 'same_snapshot': True}
+    expect(page.get_by_role('heading', name='Simulation results')).to_be_visible()
+    expect(page.get_by_text('on the same factory snapshot.', exact=False)).to_be_visible()
+    print('PASS: named scenario save, direct reopening after reload, paired comparison and replay')
 
 
 def check_schedule_requests(seen, outage_resource_id):

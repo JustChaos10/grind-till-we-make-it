@@ -92,7 +92,13 @@ function SavedScenarioInputs({ inputs }: { inputs: ScenarioModifiers }) {
   )
 }
 
-export function DataDetails() {
+export function DataDetails({
+  canReplay,
+  onReplay,
+}: {
+  canReplay: boolean
+  onReplay: (id: string) => void
+}) {
   const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
   const [versions, setVersions] = useState<Page<Version> | null>(null)
@@ -277,9 +283,19 @@ export function DataDetails() {
               Download schedule operations CSV
             </a>
             {detail.provenance?.scenario_name && (
-              <a href={`?schedule=${encodeURIComponent(detail.id)}#board`}>
-                Shareable scenario link
-              </a>
+              <>
+                <a href={`?schedule=${encodeURIComponent(detail.id)}#board`}>
+                  Shareable scenario link
+                </a>
+                <button
+                  className="secondary-button"
+                  disabled={!canReplay}
+                  onClick={() => onReplay(detail.id)}
+                  type="button"
+                >
+                  Replay on current snapshot
+                </button>
+              </>
             )}
             <button
               className="secondary-button"

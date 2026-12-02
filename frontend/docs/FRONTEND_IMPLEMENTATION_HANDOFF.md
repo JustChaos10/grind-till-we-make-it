@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Planners can replay a saved named scenario with its saved objective and adjustments on the current factory snapshot. Scenario Lab reports whether the input fingerprint changed and links to the saved source. Replay leaves schedule history intact. Verified with 61 backend tests, 77 frontend tests, lint, build, and an Edge replay against the real API and temporary synthetic data.
+
 - Scenario Lab saves named scenarios with a paired reference. Planners can reopen saved results from history or share a link within the planner workspace. An exact rerun requires the original factory inputs. The [API contract](API_CONTRACT_AND_METRICS.md) covers save and retry behavior. Verified with 60 backend tests, 77 frontend tests, lint, and the production-build Edge check with temporary synthetic data.
 
 - Scenario Lab can change the quantity, due hour, or priority of an individual active work order. The reference run retains the original inputs, and the result shows the applied values and due-hour change. Verified with 59 backend tests, 77 frontend tests, and a populated Edge run against the real API with temporary synthetic data.
