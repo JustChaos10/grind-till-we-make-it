@@ -20,7 +20,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /health` | none | `{ status: 'ready', service: 'IndoFlow' }` or HTTP 503 | Readiness includes DB query |
 | `GET /health/live` | none | `{ status: 'alive', service: 'IndoFlow' }` | Process liveness only, not DB readiness |
 | `GET /api/flow-board` | none | WIP counters, queue data, alerts | May return valid zero-filled board with empty database |
-| `GET /api/catalog` | none | Resource IDs and schedulable order IDs | Used by scenario controls |
+| `GET /api/catalog` | none | Planning step, resource IDs and schedulable order IDs | Used by scenario controls |
 | `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
 | `GET /api/import/freshness` | optional `source=erp`, `calendar` or `resources`, `limit` and `offset` | Recent imports with IDs, source and receipt times, and counts | Source timestamps come from the importer. Planners can share a batch ID with an administrator. |
 | `GET /api/import/batches/{batch_id}/rejections` | batch ID, `limit` up to 100, `offset` | Row numbers, relevant source IDs, error reasons, and total rejected rows | Administrator API only |
@@ -94,6 +94,7 @@ type CatalogWorkOrder = {
 }
 
 type CatalogResponse = {
+  planning_step_minutes: 5 | 15
   resources: Resource[]
   work_orders: CatalogWorkOrder[]
 }
@@ -206,9 +207,9 @@ Example safe no-change request:
 
 The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rounds up. Eligible rush orders become priority 5 and get a due time capped at 24 relative hours. The API returns HTTP 422 for unknown, completed and quality-hold rush order IDs. It excludes down resources and preserves resource assignment and lock time for locked work in progress.
 
-Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 through 10.5 on the model clock. Each interval must use 15-minute steps within hours 0 to 1,000 and reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In Scenario Lab, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
+Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 up to hour 10.5 on the model clock. Use the catalog's `planning_step_minutes` to align outage times within hours 0 to 1,000. A replay uses the original run's planning step. Send elapsed hours on both grids. For example, `0.083333333` represents five minutes. Each interval must reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In Scenario Lab, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
 
-Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time uses 15-minute steps between −1,000 and 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. In Scenario Lab, a planner can add up to 50 work-order rows containing rush presets or manual overrides. Duplicate work orders and conflicting outage types are flagged before submission.
+Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time follows the same planning step as outages and accepts −1,000 to 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. In Scenario Lab, a planner can add up to 50 work-order rows containing rush presets or manual overrides. Duplicate work orders and conflicting outage types are flagged before submission.
 
 Response:
 

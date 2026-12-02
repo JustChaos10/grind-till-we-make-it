@@ -362,13 +362,37 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
         'freeze_before_hour': round(freeze['before_hour'], 9),
     }
 
-    response = client.post('/api/schedule/simulate', json={
-        'save_name': 'Fine-grid replay', 'rush_order_ids': [order_id], 'time_limit_seconds': 1,
-    }, headers={'Idempotency-Key': 'fine-grid-replay'})
+    simulate = '/api/schedule/simulate'
+    assert client.get('/api/catalog').json()['planning_step_minutes'] == 5
+    outage = {'resource_id': operation['resource_id'], 'start_hour': 1 / 12, 'end_hour': 2 / 12}
+    override = {'work_order_id': order_id, 'due_date_hours': -1 / 12}
+    for collection, values, field in (
+        ('resource_outages', outage, 'start_hour'), ('order_overrides', override, 'due_date_hours'),
+    ):
+        rejected = client.post(simulate, json={collection: [{**values, field: 1 / 60}]})
+        assert rejected.status_code == 422, rejected.text
+        assert rejected.json()['detail'] == [{
+            'loc': ['body', collection, 0, field], 'msg': 'Use 5-minute steps',
+        }]
+    scenario = {'resource_outages': [outage], 'order_overrides': [override], 'time_limit_seconds': 1}
+    response = client.post(simulate, json={**scenario, 'save_name': 'Fine-grid replay'},
+                           headers={'Idempotency-Key': 'fine-grid-replay'})
     assert response.status_code == 200, response.text
-    assert response.json()['provenance']['planning_step_minutes'] == 5
-    saved_id = response.json()['saved_scenario']['id']
+    result = response.json()
+    assert result['provenance']['planning_step_minutes'] == 5
+    assert result['scenario_inputs']['resource_outages'] == [{
+        **outage, 'start_hour': 0.083333333, 'end_hour': 0.166666667,
+    }]
+    assert result['scenario_inputs']['order_overrides'] == [{**override, 'due_date_hours': -0.083333333}]
+    scenario_operation, = result['gantt']
+    if scenario_operation['resource_id'] == outage['resource_id']:
+        assert scenario_operation['start_hour'] >= 0.166666667
+    saved_id = result['saved_scenario']['id']
     monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '15')
+    assert client.get('/api/catalog').json()['planning_step_minutes'] == 15
+    rejected = client.post(simulate, json=scenario)
+    assert rejected.status_code == 422, rejected.text
+    assert rejected.json()['detail'][0]['msg'] == 'Use 15-minute steps'
     rejected = client.post(optimize, json=pin)
     assert rejected.status_code == 409, rejected.text
     assert 'planning resolution' in rejected.json()['detail']
@@ -377,6 +401,7 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
 
     replay = client.post('/api/schedule/replay', json={'schedule_id': saved_id})
     assert replay.status_code == 200, replay.text
+    assert replay.json()['scenario_inputs'] == result['scenario_inputs']
     assert replay.json()['provenance']['planning_step_minutes'] == 5
     assert replay.json()['provenance']['reference']['planning_step_minutes'] == 5
     assert replay.json()['provenance']['scenario']['planning_step_minutes'] == 5

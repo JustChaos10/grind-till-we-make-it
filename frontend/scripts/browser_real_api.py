@@ -651,20 +651,30 @@ def check_public_work_order_lookup(page, public_orders, allowed):
 
 
 def check_timed_outage(page):
+    fine_grid = os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES') == '5'
+    unit = 'minute' if fine_grid else 'hour'
     machine = page.get_by_label('Machine unavailable')
     machine.select_option(index=1)
     resource_id = machine.input_value()
     page.get_by_role('checkbox', name='Limit outage to a time window').check()
-    page.get_by_label('Outage start hour').fill('0.25')
+    page.get_by_label(f'Outage start {unit}').fill('5' if fine_grid else '0.25')
     expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
-    page.get_by_label('Outage end hour').fill('0')
-    expect(page.get_by_text('Enter a valid start and end hour using the limits above.')).to_be_visible()
-    page.get_by_label('Outage end hour').fill('4.5')
-    run_scenario(page, [], resource_outages=[{'resource_id': resource_id, 'start_hour': 0.25, 'end_hour': 4.5}])
-    expect(page.get_by_text('hours 0.25–4.5').first).to_be_visible()
+    page.get_by_label(f'Outage end {unit}').fill('0')
+    expect(page.get_by_text(f'Enter a valid start and end {unit} using the limits above.')).to_be_visible()
+    page.get_by_label(f'Outage end {unit}').fill('275' if fine_grid else '4.5')
+    run_scenario(page, [], resource_outages=[{
+        'resource_id': resource_id,
+        'start_hour': 0.083333333 if fine_grid else 0.25,
+        'end_hour': 4.583333333 if fine_grid else 4.5,
+    }])
+    expect(page.get_by_text('minutes 5–275' if fine_grid else 'hours 0.25–4.5').first).to_be_visible()
 
 
 def check_order_override(page):
+    fine_grid = os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES') == '5'
+    due_label = 'Scenario due minute' if fine_grid else 'Scenario due hour'
+    due_display = '-5' if fine_grid else '-0.25'
+    due_hours = -0.083333333 if fine_grid else -0.25
     page.get_by_role('button', name='Reset inputs').click()
     order = page.get_by_label('Priority rush order')
     order.select_option(index=1)
@@ -672,17 +682,20 @@ def check_order_override(page):
     page.get_by_role('checkbox', name='Set work order values manually').check()
     expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
     page.get_by_label('Scenario quantity').fill('1')
-    page.get_by_label('Scenario due hour').fill('-0.25')
+    page.get_by_label(due_label).fill(due_display)
     page.get_by_label('Scenario priority').fill('4')
     result = run_scenario(page, [], order_overrides=[
-        {'work_order_id': order_id, 'quantity': 1, 'due_date_hours': -0.25, 'priority': 4},
+        {'work_order_id': order_id, 'quantity': 1, 'due_date_hours': due_hours, 'priority': 4},
     ])
-    assert any(entry['work_order_id'] == order_id and entry['due_date_scenario_hours'] == -0.25
+    assert any(entry['work_order_id'] == order_id and entry['due_date_scenario_hours'] == due_hours
                for entry in result['due_date_impact'])
-    expect(page.get_by_text('Scenario quantity 1 · Scenario due hour -0.25 · Scenario priority 4').last).to_be_visible()
+    expect(page.get_by_text(f'Scenario quantity 1 · {due_label} {due_display} · Scenario priority 4').last).to_be_visible()
 
 
 def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False):
+    fine_grid = os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES') == '5'
+    unit = 'minute' if fine_grid else 'hour'
+    due_hours = -0.083333333 if fine_grid else -0.25
     initial_viewport = page.viewport_size
     page.set_viewport_size({'width': 390, 'height': 844})
     try:
@@ -701,8 +714,8 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
         expect(timed_machine).to_have_attribute('aria-invalid', 'true')
         timed_machine.select_option(index=2)
         page.get_by_role('checkbox', name='Limit outage to a time window 2').check()
-        page.get_by_label('Outage start hour 2').fill('0')
-        page.get_by_label('Outage end hour 2').fill('4.5')
+        page.get_by_label(f'Outage start {unit} 2').fill('0')
+        page.get_by_label(f'Outage end {unit} 2').fill('275' if fine_grid else '4.5')
         first_order = page.get_by_label('Priority rush order', exact=True)
         first_order.select_option(index=1)
         add_order = page.get_by_role('button', name='Add work order change')
@@ -711,14 +724,18 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
         expect(second_order).to_be_focused()
         second_order.select_option(index=2)
         page.get_by_role('checkbox', name='Set work order values manually 2').check()
-        page.get_by_label('Scenario due hour 2').fill('-0.25')
+        page.get_by_label(f'Scenario due {unit} 2').fill('-5' if fine_grid else '-0.25')
         scenario = run_scenario(
             page, [full_outage],
-            resource_outages=[{'resource_id': timed_machine.input_value(), 'start_hour': 0, 'end_hour': 4.5}],
+            resource_outages=[{
+                'resource_id': timed_machine.input_value(),
+                'start_hour': 0,
+                'end_hour': 4.583333333 if fine_grid else 4.5,
+            }],
             rush_order_ids=[first_order.input_value()],
-            order_overrides=[{'work_order_id': second_order.input_value(), 'due_date_hours': -0.25}],
+            order_overrides=[{'work_order_id': second_order.input_value(), 'due_date_hours': due_hours}],
         )
-        assert any(entry['work_order_id'] == second_order.input_value() and entry['due_date_scenario_hours'] == -0.25
+        assert any(entry['work_order_id'] == second_order.input_value() and entry['due_date_scenario_hours'] == due_hours
                    for entry in scenario['due_date_impact'])
         assert page.evaluate('document.documentElement.scrollWidth <= window.innerWidth')
         if axe_script:

@@ -191,4 +191,9 @@ export type ScenarioResponse = {
   gantt: ScheduledOperation[]
 }
 
-export type CatalogResponse = { resources: Resource[]; work_orders: WorkOrder[] }
+export type PlanningStep = 5 | 15
+export type CatalogResponse = {
+  resources: Resource[]
+  work_orders: WorkOrder[]
+  planning_step_minutes?: PlanningStep
+}

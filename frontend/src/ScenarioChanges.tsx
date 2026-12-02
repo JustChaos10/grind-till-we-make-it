@@ -1,18 +1,20 @@
 import { ChevronDown, Truck, Wrench } from 'lucide-react'
 import { fmt } from './api'
 import {
-  orderChangeFields,
   orderProblems,
   outageProblems,
+  scenarioOrderFields,
+  scenarioTimeField,
   type OrderDraft,
   type OutageDraft,
 } from './scenarioDrafts'
-import type { Resource, WorkOrder } from './types'
+import type { PlanningStep, Resource, WorkOrder } from './types'
 
 type RowControls<T> = {
   row: T
   rows: T[]
   index: number
+  planningStep: PlanningStep
   fieldErrors: Record<string, string>
   onChange: (row: T, fields: string[]) => void
   onRemove: () => void
@@ -22,6 +24,7 @@ export function OutageRow({
   row,
   rows,
   index,
+  planningStep,
   fieldErrors,
   onChange,
   onRemove,
@@ -29,7 +32,9 @@ export function OutageRow({
 }: RowControls<OutageDraft> & { resources: Resource[] }) {
   const id = 'machine-down-' + row.key
   const suffix = index === 0 ? '' : ' ' + (index + 1)
-  const { missing, conflict, invalidWindow } = outageProblems(row, rows, resources)
+  const { missing, conflict, invalidWindow } = outageProblems(row, rows, resources, planningStep)
+  const unit = planningStep === 5 ? 'minute' : 'hour'
+  const { max, step } = scenarioTimeField(planningStep)
   const selectionError = missing
     ? 'This machine is no longer available. Choose another option.'
     : conflict
@@ -39,7 +44,7 @@ export function OutageRow({
     row.window &&
     (fieldErrors.resource_outages ||
       (invalidWindow && (row.window.start || row.window.end)
-        ? 'Enter a valid start and end hour using the limits above.'
+        ? `Enter a valid start and end ${unit} using the limits above.`
         : ''))
   return (
     <div className="scenario-change-row">
@@ -100,14 +105,14 @@ export function OutageRow({
           <div className="scenario-outage-hours">
             {(['start', 'end'] as const).map((endpoint) => (
               <label className="field-label" key={endpoint}>
-                {endpoint === 'start' ? 'Outage start hour' : 'Outage end hour'}
+                {`Outage ${endpoint} ${unit}`}
                 {suffix}
                 <input
                   value={row.window?.[endpoint] ?? ''}
                   type="number"
                   min={0}
-                  max={1000}
-                  step={0.25}
+                  max={max}
+                  step={step}
                   aria-invalid={Boolean(windowError)}
                   aria-describedby={id + '-hours' + (windowError ? ' ' + id + '-hours-error' : '')}
                   onChange={(event) => {
@@ -122,8 +127,10 @@ export function OutageRow({
             ))}
           </div>
           <p className="field-help" id={id + '-hours'}>
-            Enter hours from the start of the model. Use 15-minute steps from 0 to 1,000, with the
-            end after the start.
+            {planningStep === 5
+              ? 'Enter minutes from the start of the model. Use 5-minute steps from 0 to 60,000.'
+              : 'Enter hours from the start of the model. Use 15-minute steps from 0 to 1,000.'}{' '}
+            The end must be after the start.
           </p>
         </>
       )}
@@ -145,6 +152,7 @@ export function OrderRow({
   row,
   rows,
   index,
+  planningStep,
   fieldErrors,
   onChange,
   onRemove,
@@ -152,7 +160,8 @@ export function OrderRow({
 }: RowControls<OrderDraft> & { orders: WorkOrder[] }) {
   const id = 'rush-order-' + row.key
   const suffix = index === 0 ? '' : ' ' + (index + 1)
-  const { missing, conflict, invalidOverride } = orderProblems(row, rows, orders)
+  const { missing, conflict, invalidOverride } = orderProblems(row, rows, orders, planningStep)
+  const fields = scenarioOrderFields(planningStep)
   const selectionError = missing
     ? 'This work order is no longer available. Choose another option.'
     : conflict
@@ -162,8 +171,8 @@ export function OrderRow({
     row.override &&
     (fieldErrors.order_overrides ||
       (invalidOverride
-        ? orderChangeFields.some(({ key }) => row.override?.[key])
-          ? 'Check the quantity, due hour, and priority limits.'
+        ? fields.some(({ key }) => row.override?.[key])
+          ? 'Check the quantity, due time, and priority limits.'
           : 'Enter at least one work order value to run this scenario.'
         : ''))
   return (
@@ -226,7 +235,7 @@ export function OrderRow({
       {row.override && !missing && (
         <>
           <div className="scenario-outage-hours">
-            {orderChangeFields.map(({ key, label, min, max, step }) => (
+            {fields.map(({ key, label, min, max, step }) => (
               <label key={key} className="field-label">
                 {label}
                 {suffix}
@@ -253,9 +262,11 @@ export function OrderRow({
             ))}
           </div>
           <p className="field-help" id={id + '-override-help'}>
-            Enter at least one value. Quantity replaces the increased quantity for this order. Due
-            time uses planning hours in 15-minute steps. Negative hours mean already due. Priority
-            is 1 to 5.
+            Enter at least one value. Quantity replaces the increased quantity for this order.{' '}
+            {planningStep === 5
+              ? 'Due time uses planning minutes in 5-minute steps.'
+              : 'Due time uses planning hours in 15-minute steps.'}{' '}
+            A negative due time means already due. Priority is 1 to 5.
           </p>
         </>
       )}

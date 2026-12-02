@@ -37,10 +37,12 @@ import { OrderRow, OutageRow } from './ScenarioChanges'
 import {
   firstOrder,
   firstOutage,
-  orderChangeFields,
   orderProblems,
   outageProblems,
   scenarioChangeLimit,
+  scenarioHour,
+  scenarioOrderSummary,
+  scenarioOutageTime,
   scenarioOverrides,
   type OrderDraft,
   type OutageDraft,
@@ -53,6 +55,7 @@ import type {
   Board,
   ObjectiveProfile,
   OptimizeResponse,
+  PlanningStep,
   Queue,
   Resource,
   ScenarioRequest,
@@ -155,6 +158,8 @@ function App() {
   const [board, setBoard] = useState<Board | null>(null)
   const [resources, setResources] = useState<Resource[]>([])
   const [orders, setOrders] = useState<WorkOrder[]>([])
+  const [planningStep, setPlanningStep] = useState<PlanningStep>(15)
+  const lastPlanningStep = useRef<PlanningStep>(15)
   const [optimization, setOptimization] = useState<Optimization | null>(null)
   const [scenarioRun, setScenarioRun] = useState<ScenarioRun | null>(null)
   const [scenarioName, setScenarioName] = useState('')
@@ -224,6 +229,7 @@ function App() {
   const pendingOptimizationRevision = useRef<number | null>(null)
   const scenarioFieldRevisions = useRef<Record<string, number>>({})
   const simulation = scenarioRun?.result ?? null
+  const resultPlanningStep = simulation?.provenance?.planning_step_minutes ?? 15
   const describeResources = (ids: string[]) =>
     ids
       .map((id) => {
@@ -251,10 +257,16 @@ function App() {
   }
   const resourceOutages = timedOutages.flatMap(({ machine, window }) =>
     machine && window
-      ? [{ resource_id: machine, start_hour: Number(window.start), end_hour: Number(window.end) }]
+      ? [
+          {
+            resource_id: machine,
+            start_hour: scenarioHour(window.start, planningStep),
+            end_hour: scenarioHour(window.end, planningStep),
+          },
+        ]
       : [],
   )
-  const orderOverrides = scenarioOverrides(manualOrders)
+  const orderOverrides = scenarioOverrides(manualOrders, planningStep)
   const scenarioInputs: ScenarioRequest = {
     down_resource_ids: fullOutages.map((row) => row.machine),
     ...(resourceOutages.length > 0 && { resource_outages: resourceOutages }),
@@ -266,8 +278,11 @@ function App() {
   }
   const invalidScenarioChange =
     outageRows.some((row) =>
-      Object.values(outageProblems(row, outageRows, activeResources)).some(Boolean),
-    ) || orderRows.some((row) => Object.values(orderProblems(row, orderRows, orders)).some(Boolean))
+      Object.values(outageProblems(row, outageRows, activeResources, planningStep)).some(Boolean),
+    ) ||
+    orderRows.some((row) =>
+      Object.values(orderProblems(row, orderRows, orders, planningStep)).some(Boolean),
+    )
   const submittedScenarioInputs = scenarioRun?.inputs
   const scenarioIsStale = Boolean(
     submittedScenarioInputs &&
@@ -305,6 +320,19 @@ function App() {
       setFactoryMetadata(metadata)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
+      const nextPlanningStep = catalog.planning_step_minutes === 5 ? 5 : 15
+      if (lastPlanningStep.current !== nextPlanningStep) {
+        lastPlanningStep.current = nextPlanningStep
+        setPlanningStep(nextPlanningStep)
+        setOutageRows((rows) =>
+          rows.map((row) => (row.window ? { ...row, window: { start: '', end: '' } } : row)),
+        )
+        setOrderRows((rows) =>
+          rows.map((row) =>
+            row.override ? { ...row, override: { ...row.override, due_date_hours: '' } } : row,
+          ),
+        )
+      }
       setLastUpdated(new Date())
       setRefreshFailed(false)
       setError('')
@@ -1349,6 +1377,7 @@ function App() {
                       rows={outageRows}
                       index={index}
                       resources={activeResources}
+                      planningStep={planningStep}
                       fieldErrors={{
                         down_resource_ids: errorForScenarioRow(
                           'down_resource_ids',
@@ -1404,6 +1433,7 @@ function App() {
                       rows={orderRows}
                       index={index}
                       orders={orders}
+                      planningStep={planningStep}
                       fieldErrors={{
                         rush_order_ids: errorForScenarioRow(
                           'rush_order_ids',
@@ -1658,7 +1688,7 @@ function App() {
                                 : []),
                               ...(simulation.scenario_inputs.resource_outages ?? []).map(
                                 (window) =>
-                                  `${describeResources([window.resource_id])}, hours ${window.start_hour}–${window.end_hour}`,
+                                  `${describeResources([window.resource_id])}, ${scenarioOutageTime(window, resultPlanningStep)}`,
                               ),
                             ].join(', ') || describeResources([])}{' '}
                             · Priority orders:{' '}
@@ -1674,11 +1704,7 @@ function App() {
                                 ),
                                 ...(submittedScenarioInputs.resource_outages ?? []).map(
                                   (outage) =>
-                                    describeResources([outage.resource_id]) +
-                                    ', hours ' +
-                                    outage.start_hour +
-                                    '–' +
-                                    outage.end_hour,
+                                    `${describeResources([outage.resource_id])}, ${scenarioOutageTime(outage, resultPlanningStep)}`,
                                 ),
                               ].join(', ') || 'none'}{' '}
                               · Priority order:{' '}
@@ -1688,10 +1714,7 @@ function App() {
                                 <span key={change.work_order_id}>
                                   {' '}
                                   · {describeOrders([change.work_order_id])} ·{' '}
-                                  {orderChangeFields
-                                    .filter(({ key }) => change[key] !== undefined)
-                                    .map(({ key, label }) => label + ' ' + change[key])
-                                    .join(' · ')}
+                                  {scenarioOrderSummary(change, resultPlanningStep)}
                                 </span>
                               ))}
                             </small>
@@ -1699,10 +1722,7 @@ function App() {
                           {simulation.scenario_inputs.order_overrides?.map((change) => (
                             <small key={change.work_order_id}>
                               {describeOrders([change.work_order_id])} ·{' '}
-                              {orderChangeFields
-                                .filter(({ key }) => change[key] !== undefined)
-                                .map(({ key, label }) => `${label} ${change[key]}`)
-                                .join(' · ')}
+                              {scenarioOrderSummary(change, resultPlanningStep)}
                             </small>
                           ))}
                         </div>

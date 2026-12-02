@@ -29,7 +29,7 @@ from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
-    TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
+    TERMINAL_ORDER_STATUSES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
     PlanningGrid, continuous_feed, default_route, factory_code, is_site_stage,
     stage_name, stage_plants, validate_route,
 )
@@ -165,8 +165,8 @@ class OptimizeRequest(StrictModel):
 
 class ResourceOutage(StrictModel):
     resource_id: str = Field(min_length=1, max_length=80)
-    start_hour: float = Field(ge=0, lt=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
-    end_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS, multiple_of=1 / TICKS_PER_HOUR)
+    start_hour: float = Field(ge=0, lt=MAX_PLANNING_HOURS)
+    end_hour: float = Field(gt=0, le=MAX_PLANNING_HOURS)
 
     @model_validator(mode="after")
     def end_follows_start(self) -> ResourceOutage:
@@ -180,7 +180,6 @@ class OrderOverride(StrictModel):
     quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
     due_date_hours: float | None = Field(
         default=None, ge=-MAX_PLANNING_HOURS, le=MAX_PLANNING_HOURS,
-        multiple_of=1 / TICKS_PER_HOUR,
     )
     priority: int | None = Field(default=None, ge=1, le=5)
 
@@ -1113,6 +1112,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
     orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
     return {
+        "planning_step_minutes": configured_planning_grid().step_minutes,
         "resources": [{
             "id": resource.id,
             "name": resource.name,
@@ -1579,6 +1579,15 @@ async def replay_scenario(
         }
 
 
+def _scenario_grid_hour(hour: float, grid: PlanningGrid, collection: str, index: int, field: str) -> float:
+    if not grid.includes_hour(hour):
+        raise HTTPException(status_code=422, detail=[{
+            "loc": ["body", collection, index, field],
+            "msg": f"Use {grid.step_minutes}-minute steps",
+        }])
+    return grid.ticks_to_hours(round(hour * grid.ticks_per_hour))
+
+
 async def _simulate_run(
     request: ScenarioRequest,
     session: AsyncSession,
@@ -1610,13 +1619,22 @@ async def _simulate_run(
 
     active_resource_ids = {resource.id for resource in resources if resource.status == "ACTIVE"}
     outage_windows: dict[str, list[list[float]]] = {}
+    timed_outages = []
     for index, outage in enumerate(request.resource_outages):
         if outage.resource_id not in active_resource_ids or outage.resource_id in request.down_resource_ids:
             raise HTTPException(status_code=422, detail=[{
                 "loc": ["body", "resource_outages", index, "resource_id"],
                 "msg": "Choose an active machine without a full-horizon outage",
             }])
-        outage_windows.setdefault(outage.resource_id, []).append([outage.start_hour, outage.end_hour])
+        start = _scenario_grid_hour(outage.start_hour, grid, "resource_outages", index, "start_hour")
+        end = _scenario_grid_hour(outage.end_hour, grid, "resource_outages", index, "end_hour")
+        if end <= start:
+            raise HTTPException(status_code=422, detail=[{
+                "loc": ["body", "resource_outages", index, "end_hour"],
+                "msg": "Outage end must be after its start",
+            }])
+        outage_windows.setdefault(outage.resource_id, []).append([start, end])
+        timed_outages.append(outage.model_copy(update={"start_hour": start, "end_hour": end}).model_dump())
     scenario_resources = [
         Resource(
             id=resource.id, name=resource.name, stage=resource.stage, plant=resource.plant,
@@ -1641,6 +1659,9 @@ async def _simulate_run(
                 "loc": ["body", "order_overrides", index, "work_order_id"],
                 "msg": "Choose a unique schedulable work order without a rush preset",
             }])
+        if override.due_date_hours is not None:
+            due = _scenario_grid_hour(override.due_date_hours, grid, "order_overrides", index, "due_date_hours")
+            override = override.model_copy(update={"due_date_hours": due})
         order_overrides[order_id] = override
     factor = 1.0 + request.demand_spike_pct / 100.0
     scenario_specs = []
@@ -1711,11 +1732,10 @@ async def _simulate_run(
             })
     scenario_inputs = {
         "down_resource_ids": request.down_resource_ids,
-        **({"resource_outages": [outage.model_dump() for outage in request.resource_outages]}
-           if request.resource_outages else {}),
+        **({"resource_outages": timed_outages} if timed_outages else {}),
         "rush_order_ids": request.rush_order_ids,
-        **({"order_overrides": [override.model_dump(exclude_none=True) for override in request.order_overrides]}
-           if request.order_overrides else {}),
+        **({"order_overrides": [override.model_dump(exclude_none=True) for override in order_overrides.values()]}
+           if order_overrides else {}),
         "demand_spike_pct": request.demand_spike_pct,
     }
     input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
