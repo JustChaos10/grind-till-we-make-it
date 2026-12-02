@@ -2,7 +2,7 @@
 
 ## Current state
 
-- The populated Edge check passed against the real local API and 100 public textile orders in a temporary SQLite database. FIFO, the proposed schedule, the outage and reset each covered all orders. Reset restored the proposed timeline. Edge exposed the scenario error and the completion message after a successful retry. The timeline filters now expose a named group. Axe left populated timeline contrast for manual review. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
+- The populated Edge check passed against the real local API and 100 public textile orders in a temporary SQLite database. FIFO, the proposed schedule, the outage and reset each covered all orders. Reset restored the proposed timeline. Edge exposed the scenario error and the completion message after a successful retry. The timeline filters now expose a named group. The follow-up contrast check passed for all 944 nodes that axe flagged across the optimizer and outage views. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
 
 - The [founder walkthrough](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) now includes a public-data practice session in a temporary workspace. The [published MIM evidence](PUBLIC_DATA_VALIDATION.md#published-mim-process-evidence) supports planner review of debinding and sintering routes and furnace reservations. Approved plant browser and Narrator checks, and the presenter rehearsal, remain open.
 
