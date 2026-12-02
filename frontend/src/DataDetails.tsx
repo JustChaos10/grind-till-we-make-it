@@ -40,6 +40,7 @@ type Operation = {
   end_hour: number
   modeled_wait_hours: number
 }
+export type OperationPin = Operation & { scheduleId: string }
 type Page<T> = { items: T[]; total: number; offset: number; limit: number }
 type Batch = {
   id: string
@@ -95,14 +96,25 @@ function SavedScenarioInputs({ inputs }: { inputs: ScenarioModifiers }) {
 export function DataDetails({
   canReplay,
   onReplay,
+  pins,
+  canEditPins,
+  onTogglePin,
+  onOpenOptimizer,
 }: {
   canReplay: boolean
   onReplay: (id: string) => void
+  pins: OperationPin[]
+  canEditPins: boolean
+  onTogglePin: (pin: OperationPin) => void
+  onOpenOptimizer: () => void
 }) {
   const [linkedId] = useState(() => new URLSearchParams(window.location.search).get('schedule'))
   const [orders, setOrders] = useState<Page<Order> | null>(null)
   const [versions, setVersions] = useState<Page<Version> | null>(null)
   const [detail, setDetail] = useState<ScheduleDetail | null>(null)
+  const canPinSchedule = Boolean(
+    detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
+  )
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
   const [batches, setBatches] = useState<Batch[] | null>(null)
@@ -350,6 +362,27 @@ export function DataDetails({
               scheduleId={detail.id}
             />
           )}
+          {detail.provenance?.operation_pins && (
+            <p>
+              Pins preserved in this run{' '}
+              {detail.provenance.operation_pins.source_operation_ids.length} ·{' '}
+              <a
+                href={`?schedule=${encodeURIComponent(detail.provenance.operation_pins.source_schedule_id)}`}
+              >
+                Open pin source
+              </a>
+            </p>
+          )}
+          {canPinSchedule && (
+            <p>
+              Pin up to 20 operations from one schedule. The next optimization will preserve each
+              operation’s machine and hours. Sintering batches are excluded.{' '}
+              <span role="status">{pins.length} selected.</span>{' '}
+              <button type="button" className="link-button" onClick={onOpenOptimizer}>
+                Go to optimizer
+              </button>
+            </p>
+          )}
           <div
             className="late-table"
             role="region"
@@ -365,6 +398,7 @@ export function DataDetails({
                   <th>Start h</th>
                   <th>End h</th>
                   <th>Modeled wait h</th>
+                  {canPinSchedule && <th>Operation pin</th>}
                 </tr>
               </thead>
               <tbody>
@@ -376,6 +410,26 @@ export function DataDetails({
                     <td>{fmt(o.start_hour)}</td>
                     <td>{fmt(o.end_hour)}</td>
                     <td>{fmt(o.modeled_wait_hours)}</td>
+                    {canPinSchedule && (
+                      <td>
+                        {o.stage !== 'Sintering' && (
+                          <button
+                            type="button"
+                            className="link-button"
+                            aria-label={`Pin ${o.stage} for ${o.work_order_id}`}
+                            aria-pressed={pins.some((pin) => pin.id === o.id)}
+                            disabled={
+                              !canEditPins ||
+                              (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
+                              (pins.length >= 20 && !pins.some((pin) => pin.id === o.id))
+                            }
+                            onClick={() => onTogglePin({ ...o, scheduleId: detail.id })}
+                          >
+                            Pin
+                          </button>
+                        )}
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>

@@ -14,6 +14,7 @@ from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
+import re
 import socket
 import sqlite3
 import subprocess
@@ -377,6 +378,42 @@ def check_named_scenario(page, allowed):
     expect(page.get_by_role('heading', name='Simulation results')).to_be_visible()
     expect(page.get_by_text('on the same factory snapshot.', exact=False)).to_be_visible()
     print('PASS: named scenario save, direct reopening after reload, paired comparison and replay')
+
+
+def check_operation_pins(page, database, web_url, allowed):
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.execute(
+            "UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN ("
+            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND status != 'COMPLETED' "
+            "ORDER BY id LIMIT 3)"
+        )
+    page.goto(web_url)
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Run comparison').click()
+    response = submitted.value
+    assert response.ok, response.text()
+    selected = response.json()['comparison']['optimized']['schedule_version_id']
+    allowed.add(('GET', f'/api/schedules/{selected}'))
+    page.goto(f'{web_url}?schedule={selected}#board')
+    operations = page.get_by_role('region', name='Saved schedule operations')
+    pin = operations.get_by_role('button', name=re.compile('^Pin ')).first
+    expect(pin).to_have_attribute('aria-pressed', 'false')
+    pin.click()
+    expect(pin).to_have_attribute('aria-pressed', 'true')
+    page.get_by_role('button', name='Go to optimizer').click()
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Run optimization').click()
+    response = submitted.value
+    assert response.ok, response.text()
+    requested_ids = response.request.post_data_json['pin_operation_ids']
+    assert len(requested_ids) == 1
+    assert response.json()['comparison']['optimized']['provenance']['operation_pins'] == {
+        'source_schedule_id': selected, 'source_operation_ids': requested_ids,
+    }
+    expect(page.get_by_text('Pins preserved in this run 1')).to_be_visible()
+    print('PASS: pin a saved operation in Edge and confirm its provenance in the new optimization')
 
 
 def check_schedule_requests(seen, outage_resource_id):
@@ -809,6 +846,7 @@ def main():
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                     check_named_scenario(page, allowed)
+                    check_operation_pins(page, database, web_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'

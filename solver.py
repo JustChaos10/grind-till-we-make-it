@@ -292,6 +292,7 @@ def solve(
     down_resource_ids: set[str] | None = None,
     time_limit_seconds: float = 5.0,
     objective_profile: ObjectiveProfile = "balanced",
+    pinned_operations: tuple[OperationResult, ...] = (),
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -304,11 +305,16 @@ def solve(
         if resource.status == "ACTIVE" and resource.id not in down
     ]
     if len(orders) >= 300:
+        if pinned_operations:
+            raise SchedulingError("Operation pins are available for plans with fewer than 300 active orders")
         result = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds
         )
         result.metrics["objective_profile"] = objective_profile
         return result
+    pins = {(pin.work_order_id, pin.stage): pin for pin in pinned_operations}
+    if len(pins) != len(pinned_operations) or any(stage == "Sintering" for _, stage in pins):
+        raise SchedulingError("Pins must refer to distinct operations outside sintering batches")
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}
@@ -349,6 +355,9 @@ def solve(
                 "assign": {},
                 "intervals": {},
             }
+
+    if pins.keys() - task_vars.keys():
+        raise SchedulingError("A pinned operation is missing from the current plan")
 
     # Non-furnace stages use a compatible active discrete resource. Optional
     # intervals enforce exclusive use of each press, oven, CNC, or station.
@@ -393,6 +402,18 @@ def solve(
                     intervals_by_tool.setdefault(part.tool_id, []).append(interval)
                 choices.append(use)
             model.AddExactlyOne(choices)
+            pin = pins.get((order.id, stage))
+            if pin is not None:
+                assignment = task["assign"].get(pin.resource_id)
+                if assignment is None:
+                    raise SchedulingError("A pinned resource is ineligible for its operation")
+                start_tick = hours_to_ticks(pin.start_hour)
+                end_tick = hours_to_ticks(pin.end_hour)
+                if (ticks_to_hours(start_tick), ticks_to_hours(end_tick)) != (pin.start_hour, pin.end_hour):
+                    raise SchedulingError("Pinned hours must match the 15-minute planning grid")
+                model.Add(task["start"] == start_tick)
+                model.Add(task["end"] == end_tick)
+                model.Add(assignment == 1)
 
     for tool_id, tool_intervals in intervals_by_tool.items():
         model.AddNoOverlap(tool_intervals)
@@ -614,6 +635,12 @@ def solve(
     if status == cp_model.INFEASIBLE or status == cp_model.MODEL_INVALID:
         raise SchedulingError(f"CP-SAT could not find a schedule (status={cp_solver.StatusName(status)})")
     use_greedy = status not in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    if use_greedy and any(
+        hint_times[hint_order_nodes[key]]
+        != (hours_to_ticks(pin.start_hour), hours_to_ticks(pin.end_hour), pin.resource_id)
+        for key, pin in pins.items()
+    ):
+        raise SchedulingError("The solver did not find a schedule that preserves every pin within the time limit")
 
     chosen_batch: dict[str, tuple[str, int, str]] = {}
     for order_id, (recipe_id, slot) in order_batch_slots.items():

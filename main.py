@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
 from database import get_session, init_db
-from domain import ALLOYS, SEGMENTS, TICKS_PER_HOUR, OrderSpec, STAGES
+from domain import ALLOYS, SEGMENTS, TICKS_PER_HOUR, OperationResult, OrderSpec, STAGES
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
@@ -92,6 +92,9 @@ class FlowBoardResponse(StrictModel):
 class OptimizeRequest(StrictModel):
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
     objective_profile: ObjectiveProfile = "balanced"
+    pin_operation_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=80)]] = Field(
+        default_factory=list, max_length=20,
+    )
 
 
 class ResourceOutage(StrictModel):
@@ -711,7 +714,10 @@ async def optimize(
 ) -> dict:
     async with request_deadline(session) as deadline:
         await factory_import.lock_factory(session, write=session.get_bind().dialect.name == "sqlite")
-        record = await claim_request(session, idempotency_key, request.model_dump())
+        request_data = request.model_dump()
+        if not request.pin_operation_ids:
+            request_data.pop("pin_operation_ids")
+        record = await claim_request(session, idempotency_key, request_data)
         if record is not None and record.response is not None:
             return record.response
         response = await _optimize_run(request, session)
@@ -722,6 +728,30 @@ async def optimize(
         return response
 
 
+async def _load_operation_pins(
+    session: AsyncSession, operation_ids: list[str], snapshot_id: str,
+) -> tuple[str, tuple[OperationResult, ...]]:
+    if len(set(operation_ids)) != len(operation_ids):
+        raise HTTPException(status_code=422, detail="Select each pinned operation once")
+    rows = (await session.scalars(select(ScheduledOperation).where(ScheduledOperation.id.in_(operation_ids)))).all()
+    if len(rows) != len(operation_ids):
+        raise HTTPException(status_code=404, detail="A pinned operation no longer exists")
+    version_ids = {row.schedule_version_id for row in rows}
+    if len(version_ids) != 1:
+        raise HTTPException(status_code=422, detail="Select pins from one saved schedule")
+    version = await session.get(ScheduleVersion, version_ids.pop())
+    if version is None or version.mode not in {"NAIVE_ERP", "INDOFLOW_OPTIMIZED"}:
+        raise HTTPException(status_code=422, detail="Pins must come from a saved FIFO or optimized schedule")
+    if (version.provenance or {}).get("input_snapshot_id") != snapshot_id:
+        raise HTTPException(status_code=409, detail="Pinned operations belong to a different factory snapshot")
+    if any(row.batch_id is not None or row.stage == "Sintering" for row in rows):
+        raise HTTPException(status_code=422, detail="Sintering batch operations cannot be pinned")
+    return version.id, tuple(
+        OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour)
+        for row in rows
+    )
+
+
 async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
     """Save and compare FIFO ERP and optimized CP-SAT schedules."""
     resources, parts, work_orders = await _load_factory(session)
@@ -729,12 +759,19 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     captured_at = datetime.now(timezone.utc).isoformat()
     specs = _order_specs(work_orders)
     part_map = {part.id: part for part in parts}
+    pin_source_id = None
+    pins: tuple[OperationResult, ...] = ()
+    pin_args: dict[str, tuple[OperationResult, ...]] = {}
+    if request.pin_operation_ids:
+        pin_source_id, pins = await _load_operation_pins(session, request.pin_operation_ids, input_snapshot_id)
+        pin_args["pinned_operations"] = pins
     try:
         baseline_run, optimized_run = await solve_pool.run(lambda: (
             _timed_schedule(run_baseline, specs, resources, part_map),
             _timed_schedule(
                 run_solver, specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
+                **pin_args,
             ),
         ))
     except (SchedulingError, ValueError) as exc:
@@ -746,6 +783,15 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     common = _input_provenance(input_snapshot_id, captured_at)
     baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, baseline=True)}
     optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms)}
+    if pin_source_id is not None:
+        times = {(op.work_order_id, op.stage): (op.resource_id, op.start_hour, op.end_hour)
+                 for op in optimized_result.operations}
+        if any(times.get((pin.work_order_id, pin.stage)) != (pin.resource_id, pin.start_hour, pin.end_hour)
+               for pin in pins):
+            raise HTTPException(status_code=500, detail="Generated schedule failed independent pin validation")
+        optimized_provenance["operation_pins"] = {
+            "source_schedule_id": pin_source_id, "source_operation_ids": request.pin_operation_ids,
+        }
     baseline_id = await _persist_schedule(session, baseline_result, baseline_provenance)
     optimized_id = await _persist_schedule(session, optimized_result, optimized_provenance)
 

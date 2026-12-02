@@ -196,6 +196,53 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     assert after == before
 
 
+def test_optimize_preserves_a_pinned_operation_and_rejects_a_changed_snapshot(client):
+    assert client.post('/api/seed').status_code == 200
+    database = client.app.state.database_path
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            "UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN ("
+            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND status != 'COMPLETED' "
+            "ORDER BY id LIMIT 3)"
+        )
+    endpoint = '/api/schedule/optimize'
+    initial = client.post(endpoint, json={'time_limit_seconds': 3})
+    assert initial.status_code == 200, initial.text
+    source_id = initial.json()['comparison']['optimized']['schedule_version_id']
+    source = client.get(f'/api/schedules/{source_id}').json()
+    operation = next(op for op in source['operations'] if op['stage'] == 'Finishing')
+    delay = max(op['end_hour'] for op in source['operations']) + 10 - operation['start_hour']
+    with sqlite3.connect(database) as connection:
+        connection.execute(
+            'UPDATE scheduled_operations SET start_hour = start_hour + ?, end_hour = end_hour + ? WHERE id = ?',
+            (delay, delay, operation['id']),
+        )
+    payload = {'time_limit_seconds': 3, 'pin_operation_ids': [operation['id']]}
+    headers = {'Idempotency-Key': 'pin-operations-test'}
+    response = client.post(endpoint, json=payload, headers=headers)
+    assert response.status_code == 200, response.text
+    comparison = response.json()['comparison']
+    assert 'operation_pins' not in comparison['baseline']['provenance']
+    optimized = comparison['optimized']
+    assert optimized['provenance']['operation_pins'] == {
+        'source_schedule_id': source_id, 'source_operation_ids': [operation['id']],
+    }
+    result = client.get(f"/api/schedules/{optimized['schedule_version_id']}").json()
+    actual = next(op for op in result['operations'] if op['work_order_id'] == operation['work_order_id'])
+    assert (actual['stage'], actual['resource_id'], actual['start_hour'], actual['end_hour']) == (
+        operation['stage'], operation['resource_id'], operation['start_hour'] + delay, operation['end_hour'] + delay,
+    )
+    assert client.post(endpoint, json=payload, headers=headers).json() == response.json()
+    assert client.post(endpoint, json={'pin_operation_ids': [operation['id']] * 2}).status_code == 422
+    with sqlite3.connect(database) as connection:
+        connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1 WHERE id = ?',
+                           (operation['work_order_id'],))
+    stale = client.post(endpoint, json=payload)
+    assert stale.status_code == 409, stale.text
+    with sqlite3.connect(database) as connection:
+        assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 4
+
+
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)

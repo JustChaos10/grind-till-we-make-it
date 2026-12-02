@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Planners can pin up to 20 individual operations from one saved schedule on the current factory snapshot. Optimization keeps each pinned machine, start and end, or returns an error if the solver cannot honor them. Saved runs link to the source schedule. Sintering batches and runs with 300 or more active orders are outside the current pin support. All 62 backend and 77 frontend tests passed, along with Ruff, frontend lint and build, and the populated Edge flow on an isolated synthetic database.
+
 - Planners can replay a saved named scenario with its saved objective and adjustments on the current factory snapshot. Scenario Lab reports whether the input fingerprint changed and links to the saved source. Replay leaves schedule history intact. Verified with 61 backend tests, 77 frontend tests, lint, build, and an Edge replay against the real API and temporary synthetic data.
 
 - Scenario Lab saves named scenarios with a paired reference. Planners can reopen saved results from history or share a link within the planner workspace. An exact rerun requires the original factory inputs. The [API contract](API_CONTRACT_AND_METRICS.md) covers save and retry behavior. Verified with 60 backend tests, 77 frontend tests, lint, and the production-build Edge check with temporary synthetic data.

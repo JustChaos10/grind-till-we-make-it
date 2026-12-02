@@ -281,6 +281,16 @@ its lower bound, and the percentage gap. Compare model scores only under the
 same objective and input set. The FIFO baseline and heuristic fallbacks have no
 gap. Saved schedules retain the original solver provenance.
 
+### Operation pins
+
+`POST /api/schedule/optimize` accepts `pin_operation_ids` with up to 20 distinct
+IDs from one saved FIFO or optimized schedule. The saved run must have the same
+input fingerprint as the current factory. Pins keep the machine and both hours
+for the selected operations in the proposed schedule. The FIFO comparison run
+uses its regular rules. Sintering batches and runs with 300 or more active
+orders cannot use pins. A rejected run saves neither schedule. Saved proposed
+schedules record the source run and operation IDs under `operation_pins`.
+
 ### Saved schedule comparison and export
 
 - `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.

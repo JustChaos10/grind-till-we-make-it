@@ -25,7 +25,7 @@ import {
 import { api, ApiError, fmt, objectiveLabels, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
-import { DataDetails } from './DataDetails'
+import { DataDetails, type OperationPin } from './DataDetails'
 import { scheduleEndHour } from './scheduleRange'
 import './Optimizer.css'
 import './Scenario.css'
@@ -172,6 +172,7 @@ function App() {
   const [orderChange, setOrderChange] = useState<OrderChange | null>(null)
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
+  const [operationPins, setOperationPins] = useState<OperationPin[]>([])
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
   const [optimizationSnapshotStale, setOptimizationSnapshotStale] = useState(false)
   const [scenarioSnapshotStale, setScenarioSnapshotStale] = useState(false)
@@ -397,6 +398,9 @@ function App() {
           body: JSON.stringify({
             time_limit_seconds: 3,
             ...(optimizationProfile !== 'balanced' && { objective_profile: optimizationProfile }),
+            ...(operationPins.length > 0 && {
+              pin_operation_ids: operationPins.map((pin) => pin.id),
+            }),
           }),
         }),
       )
@@ -954,6 +958,40 @@ function App() {
                 onChange={setOptimizationProfile}
                 disabled={busy !== null || optimizationFailed || orders.length === 0}
               />
+              {operationPins.length > 0 && (
+                <div className="panel" aria-label="Operation pins">
+                  <h2>Operation pins</h2>
+                  <ul>
+                    {operationPins.map((pin) => (
+                      <li key={pin.id}>
+                        {pin.work_order_id} · {pin.stage} · {pin.resource_id} · Hours{' '}
+                        {fmt(pin.start_hour)}–{fmt(pin.end_hour)}{' '}
+                        <button
+                          type="button"
+                          className="link-button"
+                          aria-label={`Remove pin for ${pin.stage} on ${pin.work_order_id}`}
+                          disabled={busy !== null || optimizationFailed}
+                          onClick={() =>
+                            setOperationPins((current) =>
+                              current.filter((item) => item.id !== pin.id),
+                            )
+                          }
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    className="link-button"
+                    disabled={busy !== null || optimizationFailed}
+                    onClick={() => setOperationPins([])}
+                  >
+                    Clear pins
+                  </button>
+                </div>
+              )}
               <p
                 className="sr-only"
                 role="status"
@@ -1073,6 +1111,15 @@ function App() {
                     )}
                     <p>These IDs identify saved model results for planner review.</p>
                   </details>
+                  {optimization.comparison.optimized.provenance?.operation_pins && (
+                    <p>
+                      Pins preserved in this run{' '}
+                      {
+                        optimization.comparison.optimized.provenance.operation_pins
+                          .source_operation_ids.length
+                      }
+                    </p>
+                  )}
                   <div className="comparison-grid">
                     <CompareCard
                       title="Late work orders"
@@ -1917,6 +1964,16 @@ function App() {
             <DataDetails
               onReplay={(id) => void runScenario(undefined, id)}
               canReplay={!busy && !loading && !refreshFailed}
+              pins={operationPins}
+              canEditPins={!busy && !optimizationFailed}
+              onTogglePin={(pin) =>
+                setOperationPins((current) =>
+                  current.some((item) => item.id === pin.id)
+                    ? current.filter((item) => item.id !== pin.id)
+                    : [...current, pin],
+                )
+              }
+              onOpenOptimizer={() => navigateTo('optimizer')}
             />
           )}
           <footer className="page-footer">
