@@ -252,16 +252,37 @@ def check_observed_queue_entry(page, api_url, allowed):
         batch = json.load(response)
         assert batch['created'] == 2 and batch['rejected'] == 1
 
+    request = urllib.request.Request(
+        f'{api_url}/api/import/stage-queue-visits', headers={'Content-Type': 'application/json'},
+        data=json.dumps({'source': 'Synthetic MES fixture', 'rows': [{
+            'visit_id': 'queue-1', 'wo_number': '000-QUEUE-ENTRY', 'stage': 'Molding',
+            'entered_at': '2025-12-30T11:00:00Z', 'exited_at': '2025-12-30T12:30:00Z',
+        }]}).encode(),
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['created'] == 1
+
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50'))
-    page.get_by_role('button', name='Load work orders').click()
+    with page.expect_response(lambda response: '/api/work-orders?' in response.url) as orders:
+        page.get_by_role('button', name='Load work orders').click()
+    for order in orders.value.json()['items']:
+        if order['wo_number'] in ('000-QUEUE-ENTRY', '001-QUEUE-ENTRY'):
+            allowed.add(('GET', f"/api/stage-queue-history?work_order_id={order['id']}&offset=0&limit=10"))
     recorded = page.locator('details', has_text='000-QUEUE-ENTRY')
     recorded.locator('summary').press('Enter')
     expect(recorded.locator('time')).to_have_attribute('datetime', '2026-01-01T00:30:45+00:00')
     expect(recorded.locator('time')).to_contain_text('00:30:45 UTC')
+    recorded.get_by_role('button', name='Load queue history').press('Enter')
+    expect(recorded.get_by_text('1.5 h in queue', exact=False)).to_be_visible()
+    expect(recorded.locator('time[datetime="2025-12-30T12:30:00Z"]')).to_be_visible()
+    expect(recorded.get_by_text('Source Synthetic MES fixture', exact=False)).to_be_visible()
     missing = page.locator('details', has_text='001-QUEUE-ENTRY')
     missing.locator('summary').press('Enter')
     expect(missing.get_by_text('Observed queue entry: Unavailable')).to_be_visible()
+    missing.get_by_role('button', name='Load queue history').press('Enter')
+    expect(missing.get_by_text('No completed queue visits were imported for this order.')).to_be_visible()
     print('PASS: imported queue entry is shown in UTC and missing observations are labeled')
+    print('PASS: completed queue history shows recorded duration and source, with an explicit empty state')
 
     allowed.add(('GET', '/api/import/freshness'))
     with page.expect_response(lambda response: response.url.endswith('/api/import/freshness')) as summary:

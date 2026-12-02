@@ -87,6 +87,14 @@ Production CSV imports use the administrator bearer token. Missing recipe IDs ar
 
 Use the optional `queue_entered_at` column for the observed time the order entered its current stage queue. Supply an ISO 8601 timestamp with a timezone offset at or before the batch source timestamp when one is provided. The service converts the value to UTC. A blank cell clears it. If the column is omitted, the service keeps the prior value while the plant and stage are unchanged and clears it when either changes. Apply migration `0011_order_queue_entry` to existing databases before using this field.
 
+After importing work orders, administrators can send completed queue visits to `POST /api/import/stage-queue-visits` using the administrator bearer token. Planners can read them in Work order details. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
+
+```json
+{"source":"Plant MES","rows":[{"visit_id":"Q-123","wo_number":"WO-123","stage":"Molding","entered_at":"2026-10-15T14:00:00Z","exited_at":"2026-10-15T15:30:00Z"}]}
+```
+
+Each batch accepts up to 500 visits. An identical retry leaves the original visits in place. Reusing a source and visit ID for a different record rejects the batch. Visits are displayed individually, including overlapping records reported by the source. The ERP current-stage queue entry remains the way to report an open queue visit.
+
 ## Tests and lint
 
 ```powershell

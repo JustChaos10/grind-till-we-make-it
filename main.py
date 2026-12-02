@@ -41,6 +41,7 @@ from solver import (
     ObjectiveProfile, SchedulingError, solve as run_solver,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
+from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
@@ -225,6 +226,12 @@ async def require_admin(
 from provenance import factory_fingerprint, router as provenance_router, utc_timestamp  # noqa: E402
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
+app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)])
+
+
+@app.post("/api/import/stage-queue-visits", dependencies=[Depends(require_admin)])
+async def save_stage_queue_visits(payload: QueueVisitImport, session: AsyncSession = Depends(get_session)):
+    return await import_queue_visits(payload, session)
 
 
 @app.put("/api/schedules/{schedule_id}/archive", dependencies=[Depends(require_admin)])

@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Work-order details now show completed stage queue visits with observed entry and exit times, elapsed duration, and import provenance. Administrators import visits through the API. Repeated imports preserve the original rows, and conflicting imports fail as a batch. The current queue observation remains available separately. Verified with 79 backend tests, 82 frontend tests, Ruff, frontend lint, a production build, and an isolated Edge run against the real API with synthetic data.
+
 - Timeline filter lists with more than 50 resources or work orders support search by name or ID. Each list shows up to 50 matches and keeps the active choice available. All 82 frontend tests, lint and the production build passed. The public Edge benchmark checked search, keyboard focus, selection and reset at four viewport sizes with 6,046 intervals. The populated real-API browser check exercised search and reset with 100 public work orders. See the [benchmark results](PUBLIC_DATA_VALIDATION.md#browser-measurement).
 - Planners can pin a saved furnace cycle by selecting one of its members. All members select and clear together and keep their furnace, start and end in the proposed run. A freeze preserves complete cycles that start before the cutoff. Each member counts toward the 20-operation cap. Pins require the current input snapshot and fewer than 300 active orders.
 - Verified batch selection, removal, preservation, and freeze in Edge on an isolated database. All 76 backend and 81 frontend tests passed, along with lint and the frontend production build.

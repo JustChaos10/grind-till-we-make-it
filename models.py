@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -69,6 +69,23 @@ class WorkOrder(Base):
     queue_entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_resource_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     locked_until_hour: Mapped[float] = mapped_column(Float, default=0)
+
+
+class StageQueueVisit(Base):
+    __tablename__ = "stage_queue_visits"
+    __table_args__ = (
+        UniqueConstraint("source", "visit_id", name="uq_stage_queue_visit_source_id"),
+        Index("ix_stage_queue_visit_order_time", "work_order_id", "entered_at", "id"),
+        CheckConstraint("entered_at <= exited_at", name="ck_stage_queue_visit_time_order"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String(80))
+    visit_id: Mapped[str] = mapped_column(String(120))
+    work_order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="RESTRICT"))
+    stage: Mapped[str] = mapped_column(String(32))
+    entered_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    exited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
 class ScheduleVersion(Base):

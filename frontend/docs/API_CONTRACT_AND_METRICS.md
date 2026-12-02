@@ -25,6 +25,8 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/import/freshness` | optional `source=erp`, `calendar` or `resources`, `limit` and `offset` | Recent imports with IDs, source and receipt times, and counts | Source timestamps come from the importer. Planners can share a batch ID with an administrator. |
 | `GET /api/import/batches/{batch_id}/rejections` | batch ID, `limit` up to 100, `offset` | Row numbers, relevant source IDs, error reasons, and total rejected rows | Administrator API only |
 | `GET /api/work-orders` | `limit` and `offset` | Orders, route stages and observed current-stage queue entry across all statuses | `queue_entered_at` is UTC or null |
+| `GET /api/stage-queue-history` | `work_order_id`, `limit` and `offset` | Completed visits with stage, source, visit ID, UTC entry and exit, and elapsed hours | An empty list means no completed visits have been imported. Durations are shown per visit. |
+| `POST /api/import/stage-queue-visits` | `source` and `rows` containing up to 500 completed visits | Counts of new and unchanged rows. Conflicting visit IDs reject the batch. | Administrator API only |
 | `GET /api/schedules` and `GET /api/schedules/{id}` | `limit`, `offset` and `status=active`, `archived` or `all` for the list | Saved schedule versions, archive timestamp and per-version modeled operation detail. The list defaults to `all`. | Planners can switch between active and archived history. Direct links, exports and comparison still work. |
 | `PUT /api/schedules/{id}/archive` | JSON `{"archived": true}` or `{"archived": false}` | Sets or clears the archive timestamp on one version. Retrying an archive returns the original timestamp. | Administrator API only |
 | `GET /api/admin/schedule-retention` | Required `archived_through` date and time with a time zone, plus optional `offset` and `limit` | Lists archived versions through the inclusive cutoff. Each item includes its ID, mode, creation time and archive time. Results are ordered by archive time and ID, with `has_more` for paging. | Read-only administrator API |
@@ -374,7 +376,7 @@ The same input fingerprint and solver size limits apply. Send either `freeze_win
 
 ## J. Audit limits
 
-Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Calendar-backed runs can record the UTC planning origin and coverage end. New runs also record `resource_calendar_timezones` for resources with a recurring calendar. Timeline operation details and saved schedule details display those resources' local dates and UTC offsets. Work orders can record the observed entry time for their current stage. Historical queue exits and calibrated utilization still require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
+Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Calendar-backed runs can record the UTC planning origin and coverage end. New runs also record `resource_calendar_timezones` for resources with a recurring calendar. Timeline operation details and saved schedule details display those resources' local dates and UTC offsets. Work orders can record the observed entry time for their current stage and can display past completed visits supplied by the plant. Calibrated utilization still requires plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
 
 ---
 

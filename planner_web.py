@@ -24,6 +24,7 @@ PLANNER_ROUTES = {
     ("GET", "/api/factory/metadata"),
     ("GET", "/api/catalog"),
     ("GET", "/api/work-orders"),
+    ("GET", "/api/stage-queue-history"),
     ("GET", "/api/schedules"),
     ("GET", "/api/published-schedules"),
     ("GET", "/api/provenance/metrics"),

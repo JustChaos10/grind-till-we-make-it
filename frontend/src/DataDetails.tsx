@@ -3,6 +3,7 @@ import { api, fmt, furnaceCycleKey, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
 import { LocalOperationTime, PlanningClock } from './PlanningClock'
+import { StageQueueHistory } from './StageQueueHistory'
 import type { InputProvenance, ScenarioModifiers, SolverProvenance } from './types'
 
 type Order = {
@@ -292,6 +293,7 @@ export function DataDetails({
                   'Unavailable'
                 )}
               </p>
+              <StageQueueHistory orderId={o.id} />
             </details>
           ))}
           <p>
