@@ -31,7 +31,7 @@ from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrde
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
-from shift_calendar import ShiftCalendar, expand_shift_calendar
+from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
     CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
     ObjectiveProfile, SchedulingError, solve as run_solver,
@@ -551,6 +551,16 @@ async def preview_shift_calendar(request: Request) -> dict:
         raise HTTPException(422, str(exc)) from None
 
 
+@app.post("/api/import/calendar/recurring", dependencies=[Depends(require_admin)])
+async def import_recurring_calendar(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    body = await _read_import_body(request, "Shift calendar import")
+    try:
+        payload = CalendarImport.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    return await factory_import.import_recurring_calendars(session, payload, request.headers.get("x-source-timestamp"))
+
+
 @app.get("/api/import/freshness", dependencies=[Depends(require_api_access)])
 async def import_freshness(session: AsyncSession = Depends(get_session)) -> dict:
     from factory_import import freshness
@@ -725,7 +735,9 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
     return version_id
 
 
-def _validate_generated_schedule(result, orders, parts, resources, *, unavailable_resource_ids=None) -> None:
+def _validate_generated_schedule(
+    result, orders, parts, resources, *, unavailable_resource_ids=None, calendar_coverage=None,
+) -> None:
     """Reject solver output before exposing it or persisting a schedule run."""
     try:
         validate_schedule_rows(
@@ -740,6 +752,8 @@ def _validate_generated_schedule(result, orders, parts, resources, *, unavailabl
             status_code=500,
             detail="Generated schedule failed independent validation",
         ) from exc
+    if calendar_coverage and any(op.end_hour > calendar_coverage["coverage_hours"] for op in result.operations):
+        raise HTTPException(409, "Schedule extends past the recurring calendar coverage. Extend the factory calendar.")
 
 
 @app.post("/api/schedule/optimize", dependencies=[Depends(require_api_access)])
@@ -791,6 +805,7 @@ async def _load_operation_pins(
 async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
     """Save and compare FIFO ERP and optimized CP-SAT schedules."""
     resources, parts, work_orders = await _load_factory(session)
+    calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
     input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
     captured_at = datetime.now(timezone.utc).isoformat()
     specs = _order_specs(work_orders)
@@ -814,9 +829,9 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     baseline_result, baseline_ms = baseline_run
     optimized_result, optimized_ms = optimized_run
-    _validate_generated_schedule(baseline_result, specs, parts, resources)
-    _validate_generated_schedule(optimized_result, specs, parts, resources)
-    common = _input_provenance(input_snapshot_id, captured_at)
+    _validate_generated_schedule(baseline_result, specs, parts, resources, calendar_coverage=calendar_coverage)
+    _validate_generated_schedule(optimized_result, specs, parts, resources, calendar_coverage=calendar_coverage)
+    common = _input_provenance(input_snapshot_id, captured_at, calendar_coverage)
     baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, baseline=True)}
     optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms)}
     if pin_source_id is not None:
@@ -862,13 +877,17 @@ def _timed_schedule(method, *args, **kwargs):
     return result, round((perf_counter() - start) * 1_000, 2)
 
 
-def _input_provenance(input_snapshot_id, captured_at):
-    return {
+def _input_provenance(input_snapshot_id, captured_at, calendar_coverage):
+    provenance = {
         "input_snapshot_id": input_snapshot_id,
         "captured_at": captured_at,
         "metric_definition_version": "schedule-metrics-v1",
         "time_origin": "planning_snapshot_relative_hours",
     }
+    if calendar_coverage:
+        provenance["model_hour_zero"] = calendar_coverage["model_hour_zero"]
+        provenance["calendar_coverage_end"] = calendar_coverage["coverage_end"]
+    return provenance
 
 
 def _solver_provenance(result, elapsed_ms, *, baseline=False):
@@ -957,6 +976,7 @@ async def replay_scenario(
 async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict:
     """Report the what-if impact and stage a schedule pair when saving."""
     resources, parts, work_orders = await _load_factory(session)
+    calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
     input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
     captured_at = datetime.now(timezone.utc).isoformat()
     resource_ids = {resource.id for resource in resources}
@@ -1034,13 +1054,14 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
 
     reference, reference_ms = reference_run
     scenario, scenario_ms = scenario_run
-    _validate_generated_schedule(reference, original_specs, parts, resources)
+    _validate_generated_schedule(reference, original_specs, parts, resources, calendar_coverage=calendar_coverage)
     _validate_generated_schedule(
         scenario,
         scenario_specs,
         parts,
         scenario_resources,
         unavailable_resource_ids=set(request.down_resource_ids),
+        calendar_coverage=calendar_coverage,
     )
 
     original_by_id = {order.id: order for order in original_specs}
@@ -1078,7 +1099,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
            if request.order_overrides else {}),
         "demand_spike_pct": request.demand_spike_pct,
     }
-    input_provenance = _input_provenance(input_snapshot_id, captured_at)
+    input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage)
     reference_provenance = _solver_provenance(reference, reference_ms)
     scenario_provenance = _solver_provenance(scenario, scenario_ms)
     saved_scenario = None

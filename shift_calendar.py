@@ -36,12 +36,27 @@ class CalendarClosure(CalendarInput):
     end: AwareDatetime
 
 
-class ShiftCalendar(CalendarInput):
-    timezone: Annotated[str, StringConstraints(min_length=1, max_length=100)]
+class CalendarRange(CalendarInput):
     model_hour_zero: AwareDatetime
     coverage_end: AwareDatetime
+
+
+class ShiftRules(CalendarInput):
+    timezone: Annotated[str, StringConstraints(min_length=1, max_length=100)]
     shifts: Annotated[list[WeeklyShift], Field(max_length=56)]
     closures: Annotated[list[CalendarClosure], Field(max_length=128)] = Field(default_factory=list)
+
+
+class ShiftCalendar(CalendarRange, ShiftRules):
+    pass
+
+
+class ResourceShiftRules(ShiftRules):
+    resource_id: Annotated[str, StringConstraints(min_length=1, max_length=80)]
+
+
+class CalendarImport(CalendarRange):
+    rows: Annotated[list[ResourceShiftRules], Field(min_length=1, max_length=500)]
 
 
 def quarter_hour_index(value: str) -> int:

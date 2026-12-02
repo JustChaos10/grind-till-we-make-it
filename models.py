@@ -31,6 +31,7 @@ class Resource(Base):
     # Absolute planning-horizon blackout intervals in hours, e.g. [[8, 16]].
     # Weekly shift rules should be expanded to these windows for each horizon.
     blackout_windows: Mapped[list[list[float]]] = mapped_column(JSON, default=list)
+    calendar_coverage: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="ACTIVE", index=True)
 
 

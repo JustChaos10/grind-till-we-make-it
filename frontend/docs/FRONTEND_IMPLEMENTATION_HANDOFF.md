@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can install recurring calendars with a common planning clock. Optimization and scenarios reject schedule pairs that run past calendar coverage. Saved runs record the UTC planning origin and coverage end. A factory-published plan must match a saved run's recorded origin. The admin API requires source due dates and other relative hours to use the same origin. All 69 backend tests passed, including coverage enforcement, import retries and migration from existing history. See [recurring calendar import](../../README.md#install-recurring-shift-calendars).
+
 - Administrators can preview weekly working shifts, overnight work and dated closures on the planning clock before a calendar import. The API returns UTC coverage and blackout windows without changing stored calendars. All 68 backend tests passed, including spring and fall clock transitions and the read-only API contract.
 
 - Administrators can archive and restore individual saved schedules through the API. Planners can switch between active and archived history, and archived schedules retain their links, comparisons, and CSV downloads. The migration preserves existing history. Verified with 64 backend tests, 77 frontend tests, lint, build, and an isolated Edge check against the real API with temporary synthetic data.

@@ -7,10 +7,12 @@ import uuid
 from fastapi import HTTPException
 from sqlalchemy import DateTime, Integer, JSON, String, select, text
 from sqlalchemy.orm import Mapped, mapped_column
+from starlette.concurrency import run_in_threadpool
 
 from models import Base, Part, Resource, WorkOrder
 from domain import ALLOYS, STAGES
 from seed import RECIPES
+from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 
 
 class ImportBatch(Base):
@@ -120,15 +122,67 @@ async def import_calendar_rows(session, payload, timestamp):
             rejected.append({"row": number, "resource_id": resource_id, "errors": errors})
             continue
         resource = resources[resource_id]
-        if resource.blackout_windows == parsed:
+        if resource.calendar_coverage is not None and row.get("replace_recurring") is not True:
+            rejected.append({"row": number, "resource_id": resource_id,
+                             "errors": ["set replace_recurring to true to remove recurring coverage"]})
+            continue
+        if resource.blackout_windows == parsed and resource.calendar_coverage is None:
             unchanged += 1
         else:
             resource.blackout_windows = parsed
+            resource.calendar_coverage = None
             updated += 1
     finish_batch(session, batch, 0, updated, unchanged, rejected)
     await session.commit()
     return {"updated": updated, "unchanged": unchanged, "rejected": len(rejected),
             "rejected_rows": rejected, "batch_id": batch.id}
+
+
+def _expand_calendar_rows(payload: CalendarImport):
+    calendars = {}
+    for row in payload.rows:
+        if row.resource_id in calendars:
+            raise HTTPException(422, f"Duplicate resource_id: {row.resource_id}")
+        calendar = ShiftCalendar(model_hour_zero=payload.model_hour_zero, coverage_end=payload.coverage_end,
+                                 **row.model_dump(exclude={"resource_id"}))
+        try:
+            calendars[row.resource_id] = expand_shift_calendar(calendar)
+        except ValueError as exc:
+            raise HTTPException(422, f"Resource {row.resource_id}: {exc}") from None
+    return calendars
+
+
+async def import_recurring_calendars(session, payload: CalendarImport, timestamp):
+    calendars = await run_in_threadpool(_expand_calendar_rows, payload)
+    batch = await begin_batch(session, "calendar", timestamp)
+    resources = {resource.id: resource for resource in (await session.scalars(select(Resource))).all()}
+    if missing := calendars.keys() - resources.keys():
+        raise HTTPException(422, f"Unknown resource_id: {sorted(missing)[0]}")
+    coverage = next(iter(calendars.values()))
+    for resource in resources.values():
+        previous = resource.calendar_coverage
+        if previous is None:
+            continue
+        if previous["model_hour_zero"] != coverage["model_hour_zero"]:
+            raise HTTPException(409, "Recurring calendars must keep the installed model_hour_zero")
+        if resource.id not in calendars and previous["coverage_end"] != coverage["coverage_end"]:
+            raise HTTPException(409, "Include every recurring calendar when changing coverage_end")
+
+    updated = unchanged = 0
+    for resource_id, calendar in calendars.items():
+        resource = resources[resource_id]
+        windows = calendar["blackout_windows"]
+        metadata = {key: calendar[key] for key in ("timezone", "model_hour_zero", "coverage_end", "coverage_hours")}
+        if resource.blackout_windows == windows and resource.calendar_coverage == metadata:
+            unchanged += 1
+        else:
+            resource.blackout_windows = windows
+            resource.calendar_coverage = metadata
+            updated += 1
+    finish_batch(session, batch, 0, updated, unchanged, [])
+    await session.commit()
+    return {"updated": updated, "unchanged": unchanged, "rejected": 0, "rejected_rows": [], "batch_id": batch.id,
+            "model_hour_zero": coverage["model_hour_zero"], "coverage_end": coverage["coverage_end"]}
 
 
 async def freshness(session):

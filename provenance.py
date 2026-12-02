@@ -23,7 +23,8 @@ router = APIRouter()
 def factory_fingerprint(resources, parts, orders):
     """Hash the loaded model values, including IDs, without storing plant data."""
     def records(items):
-        return sorted(({column.key: getattr(item, column.key) for column in item.__table__.columns}
+        return sorted(({column.key: getattr(item, column.key) for column in item.__table__.columns
+                        if column.key != 'calendar_coverage' or item.calendar_coverage is not None}
                        for item in items), key=lambda item: item['id'])
 
     payload = {'resources': records(resources), 'parts': records(parts), 'orders': records(orders)}
@@ -35,7 +36,7 @@ def factory_fingerprint(resources, parts, orders):
 async def metric_definitions():
     return {
         'metric_definition_version': 'schedule-metrics-v1',
-        'time_origin': 'Model planning origin, hour 0; no calendar timestamp is stored.',
+        'time_origin': 'Model planning origin, hour 0. Runs with recurring resource calendars record its UTC timestamp.',
         'population': 'Orders with at least one modeled operation; completion is the last operation end.',
         'definitions': {
             'late_orders': 'Count of modeled orders whose last operation ends after their due hour.',

@@ -60,14 +60,15 @@ class PublishedScheduleInput(BaseModel):
         return self
 
 
-async def _snapshot_for_schedule(session: AsyncSession, schedule_id: str) -> str:
+async def _schedule_basis(session: AsyncSession, schedule_id: str) -> tuple[str, str | None]:
     version = await session.get(ScheduleVersion, schedule_id)
     if version is None:
         raise HTTPException(404, "Saved schedule not found")
-    fingerprint = (version.provenance or {}).get("input_snapshot_id")
+    provenance = version.provenance or {}
+    fingerprint = provenance.get("input_snapshot_id")
     if version.mode != "INDOFLOW_OPTIMIZED" or not fingerprint:
         raise HTTPException(422, "Select an optimized saved schedule with a recorded input fingerprint")
-    return fingerprint
+    return fingerprint, provenance.get("model_hour_zero")
 
 
 def _metadata(plan: PublishedSchedule) -> dict:
@@ -85,7 +86,7 @@ def _metadata(plan: PublishedSchedule) -> dict:
 
 
 async def save_published_schedule(session: AsyncSession, payload: PublishedScheduleInput) -> dict:
-    fingerprint = await _snapshot_for_schedule(session, payload.schedule_id)
+    fingerprint, model_hour_zero = await _schedule_basis(session, payload.schedule_id)
     try:
         origin = payload.planning_origin.astimezone(timezone.utc).isoformat()
         operations = [dict(
@@ -96,6 +97,8 @@ async def save_published_schedule(session: AsyncSession, payload: PublishedSched
         ) for operation in payload.operations]
     except OverflowError:
         raise HTTPException(422, "A timestamp is outside the supported UTC calendar range") from None
+    if model_hour_zero and origin != model_hour_zero:
+        raise HTTPException(409, "Published plan planning_origin must match the saved schedule's model_hour_zero")
     plan = PublishedSchedule(
         input_snapshot_id=fingerprint,
         source_system=payload.source_system,
@@ -126,7 +129,7 @@ async def list_published_schedules(
     limit: int = Query(25, ge=1, le=100),
     session: AsyncSession = Depends(get_session),
 ):
-    fingerprint = await _snapshot_for_schedule(session, schedule_id)
+    fingerprint, _ = await _schedule_basis(session, schedule_id)
     condition = PublishedSchedule.input_snapshot_id == fingerprint
     total = await session.scalar(select(func.count()).select_from(PublishedSchedule).where(condition))
     rows = (await session.scalars(
@@ -145,7 +148,7 @@ async def compare_published_schedule(
     limit: int = Query(50, ge=1, le=250),
     session: AsyncSession = Depends(get_session),
 ):
-    fingerprint = await _snapshot_for_schedule(session, schedule_id)
+    fingerprint, _ = await _schedule_basis(session, schedule_id)
     plan = await session.get(PublishedSchedule, plan_id)
     if plan is None or plan.input_snapshot_id != fingerprint:
         raise HTTPException(404, "Published plan not found for this planning snapshot")

@@ -33,7 +33,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
         work_order_columns = {row[1] for row in connection.execute("PRAGMA table_info(work_orders)")}
         schedule_columns = {row[1] for row in connection.execute("PRAGMA table_info(schedule_versions)")}
-    assert "blackout_windows" in resource_columns
+    assert {"blackout_windows", "calendar_coverage"} <= resource_columns
     assert "tool_id" in part_columns
     assert "process_route" in part_columns
     assert {"locked_resource_id", "locked_until_hour"} <= work_order_columns

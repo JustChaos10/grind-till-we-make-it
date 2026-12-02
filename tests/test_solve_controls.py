@@ -140,7 +140,8 @@ def test_http_timeout_keeps_worker_busy_and_does_not_persist(client, monkeypatch
 
     monkeypatch.setattr(main, "solve_pool", pool)
     monkeypatch.setattr(main, "run_baseline", blocked)
-    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "0.1")
+    # Allow the seeded snapshot to load before the deliberately blocked worker uses the deadline.
+    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "2")
     try:
         timed_out = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
         assert entered.is_set()

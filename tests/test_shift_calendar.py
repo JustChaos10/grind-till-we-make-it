@@ -1,7 +1,10 @@
+import sqlite3
+
 import pytest
 
 
 PREVIEW = "/api/import/calendar/preview"
+RECURRING = "/api/import/calendar/recurring"
 
 
 def test_shift_calendar_preview_merges_overnight_shifts_and_closures(client):
@@ -61,3 +64,66 @@ def test_shift_calendar_preview_rejects_invalid_values_and_requires_admin(client
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "administrator-key")
     assert client.post(PREVIEW, json=payload, headers={"Authorization": "Bearer planner-key"}).status_code == 403
     assert client.post(PREVIEW, json=payload, headers={"Authorization": "Bearer administrator-key"}).status_code == 200
+
+
+def test_recurring_calendar_import_safeguards_scheduling_and_published_plan_alignment(client):
+    assert client.post("/api/seed").status_code == 200
+    payload = {
+        "model_hour_zero": "2026-01-05T00:00:00Z", "coverage_end": "2026-02-05T00:00:00Z",
+        "rows": [
+            {"resource_id": rid, "timezone": "UTC", "shifts": [
+                {"weekday": day, "start": "00:00", "end": "24:00"} for day in range(7)
+            ]} for rid in ("M-1", "M-2")
+        ],
+    }
+    options = {"time_limit_seconds": 0.1}
+    try:
+        imported = client.post(RECURRING, json=payload)
+        assert imported.status_code == 200, imported.text
+        assert imported.json()["updated"] == 2
+        assert client.post(RECURRING, json=payload).json()["unchanged"] == 2
+
+        before = client.get("/api/import/freshness").json()
+        invalid = {**payload, "rows": [payload["rows"][0], {**payload["rows"][1], "resource_id": "missing"}]}
+        assert client.post(RECURRING, json=invalid).status_code == 422
+        assert client.post(RECURRING, json={**payload, "model_hour_zero": "2026-01-04T00:00:00Z"}).status_code == 409
+        short = {**payload, "coverage_end": "2026-01-05T01:00:00Z"}
+        assert client.post(RECURRING, json={**short, "rows": payload["rows"][:1]}).status_code == 409
+        assert client.get("/api/import/freshness").json() == before
+
+        run = client.post("/api/schedule/optimize", json=options)
+        assert run.status_code == 200, run.text
+        optimized = run.json()["comparison"]["optimized"]
+        assert optimized["provenance"]["model_hour_zero"] == "2026-01-05T00:00:00+00:00"
+        assert optimized["provenance"]["calendar_coverage_end"] == "2026-02-05T00:00:00+00:00"
+        proposed = run.json()["gantt"]["optimized"][0]
+        published = {
+            "schedule_id": optimized["schedule_version_id"], "source_system": "Test ERP", "source_revision": "1",
+            "planning_origin": "2026-01-05T01:00:00Z", "operations": [{
+                "wo_number": proposed["wo_number"], "stage": proposed["stage"],
+                "starts_at": "2026-01-05T01:00:00Z", "ends_at": "2026-01-05T02:00:00Z",
+            }],
+        }
+        assert client.post("/api/import/published-schedules", json=published).status_code == 409
+        published["planning_origin"] = "2026-01-04T18:00:00-06:00"
+        assert client.post("/api/import/published-schedules", json=published).status_code == 201
+
+        shortened = client.post(RECURRING, json=short)
+        assert shortened.status_code == 200, shortened.text
+        for flow in ("optimize", "simulate"):
+            rejected = client.post(f"/api/schedule/{flow}", json=options)
+            assert rejected.status_code == 409, rejected.text
+            assert "coverage" in rejected.json()["detail"]
+        with sqlite3.connect(client.app.state.database_path) as connection:
+            assert connection.execute("SELECT COUNT(*) FROM schedule_versions").fetchone()[0] == 2
+
+        flat = {"rows": [{"resource_id": "M-1", "blackout_windows": []}]}
+        assert client.post("/api/import/calendar", json=flat).json()["rejected"] == 1
+        flat["rows"][0]["replace_recurring"] = True
+        assert client.post("/api/import/calendar", json=flat).json()["updated"] == 1
+        with sqlite3.connect(client.app.state.database_path) as connection:
+            assert connection.execute("SELECT calendar_coverage FROM resources WHERE id = 'M-1'").fetchone() == (None,)
+    finally:
+        assert client.post("/api/seed").status_code == 200
+        with sqlite3.connect(client.app.state.database_path) as connection:
+            connection.execute("DELETE FROM import_batches WHERE source = 'calendar'")

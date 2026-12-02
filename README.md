@@ -159,3 +159,9 @@ Send `POST /api/import/calendar/preview` with the admin token. The request descr
 ```
 
 The response includes normalized UTC bounds, available hours, and blackout windows in model hours from `model_hour_zero`. The preview allows up to 1,000 hours at 15-minute resolution and leaves stored calendars and import history intact. The flat calendar import accepts relative windows and carries no coverage end.
+
+### Install recurring shift calendars
+
+Send `POST /api/import/calendar/recurring` with the admin token and the calendar source timestamp. Put `model_hour_zero` and `coverage_end` at the top level. Put `resource_id`, `timezone`, `shifts`, and optional `closures` on each item in `rows`. An invalid or unknown resource rejects the full batch. Each installed resource uses the same UTC planning origin and coverage end. Include every installed recurring resource when changing the coverage end.
+
+Use that same origin when preparing relative ERP due dates, work-in-process locks, flat blackout windows, and timestamped comparison plans. IndoFlow blocks a result if either schedule in an optimization or scenario extends beyond the coverage. Saved runs record `model_hour_zero` and `calendar_coverage_end`. The origin is fixed while a recurring calendar is installed. To switch an individual resource to flat windows, explicitly send `"replace_recurring": true` for that resource through `POST /api/import/calendar`. Coordinate any planning clock change with the factory sources before running optimization again.
