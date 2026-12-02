@@ -31,7 +31,7 @@ def factory_snapshot_payload(resources, parts, orders):
         return [
             {column.key: getattr(item, column.key) for column in item.__table__.columns
              if column.key not in {'queue_entered_at', 'quality_hold_since'}
-             and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers'}
+             and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers', 'continuous_feed_mins'}
                   or getattr(item, column.key) is not None)}
             for item in items
         ]
@@ -85,7 +85,7 @@ async def metric_definitions():
             'late_orders': 'Count of modeled orders whose last operation ends after their due hour.',
             'avg_wip_age_hours': 'Mean of recorded WIP age plus modeled completion hour, in hours; zero for no modeled orders.',
             'throughput': 'Count of modeled orders whose last operation ends by hour 168.',
-            'furnace_batch_efficiency_pct': '100 times total order quantity in sintering runs divided by the sum of rated furnace capacity for those runs; zero with no furnace runs.',
+            'furnace_batch_efficiency_pct': '100 times the quantity in batch sintering runs divided by their total rated capacity. Zero when there are no batch runs.',
             'resource_busy_hours': 'Sum of modeled operation durations per resource; each sintering batch is counted once. This is not utilization.',
         },
         'comparison': 'Optimization compares a modeled baseline with a modeled optimized schedule using the same loaded factory inputs; scenario comparison uses a newly modeled reference and scenario.',

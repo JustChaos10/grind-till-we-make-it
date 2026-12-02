@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 import re
 from dataclasses import dataclass
+from heapq import heappop, heappush
 
 DEFAULT_STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
 INSPECTION_STAGE = "Quality Inspection"
@@ -152,6 +153,47 @@ class PlanningGrid:
 DEFAULT_PLANNING_GRID = PlanningGrid()
 
 
+def continuous_feed(resource) -> int | None:
+    return getattr(resource, "continuous_feed_mins", None)
+
+
+class ContinuousFurnaceLane:
+    """Track lots in one fixed-recipe furnace without reserving the entire lane."""
+
+    def __init__(self, resource, grid: PlanningGrid):
+        self.resource = resource
+        self.grid = grid
+        self.cadence = grid.minutes_to_ticks(resource.continuous_feed_mins)
+        self.next_feed = 0
+        self.load = 0
+        self.exits: list[tuple[int, int]] = []
+        self.residence_ticks = 0
+        self.last_exit = 0
+
+    def next_start(self, ready: int, duration: int, quantity: int) -> int:
+        earliest = max(ready, self.next_feed)
+        if duration != self.residence_ticks:
+            earliest = max(earliest, self.last_exit)
+        start = self.grid.next_open_tick(earliest, duration, self.resource)
+        if self.load + quantity <= self.resource.capacity_units:
+            return start
+        remaining = self.load
+        for end, units in sorted(self.exits):
+            remaining -= units
+            if remaining + quantity <= self.resource.capacity_units:
+                return self.grid.next_open_tick(max(start, end), duration, self.resource)
+        raise ValueError("The lot exceeds the continuous furnace capacity")
+
+    def reserve(self, start: int, end: int, quantity: int) -> None:
+        while self.exits and self.exits[0][0] <= start:
+            self.load -= heappop(self.exits)[1]
+        heappush(self.exits, (end, quantity))
+        self.load += quantity
+        self.next_feed = start + self.cadence
+        self.residence_ticks = end - start
+        self.last_exit = end
+
+
 def stage_plants(plant, route, transfers):
     locations = {}
     for stage in route:
@@ -202,7 +244,9 @@ def eligible_resources(
             recipes = resource.recipe_compatibility or []
             if recipes and part.sintering_recipe_id not in recipes:
                 continue
-        if stage == "Debinding" and quantity is not None and resource.capacity_units < quantity:
+            if continuous_feed(resource) is not None and list(recipes) != [part.sintering_recipe_id]:
+                continue
+        if stage in ("Debinding", "Sintering") and quantity is not None and resource.capacity_units < quantity:
             continue
         compatible.append(resource)
     return compatible

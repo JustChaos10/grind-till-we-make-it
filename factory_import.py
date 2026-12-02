@@ -286,6 +286,12 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
         if status not in ("ACTIVE", "DOWN", "INACTIVE"):
             errors.append("status must be ACTIVE, DOWN, or INACTIVE")
         existing = resources.get(rid)
+        feed = row.get("continuous_feed_mins", existing.continuous_feed_mins if existing else None)
+        if feed is not None:
+            if type(feed) is not int or not 1 <= feed <= 60_000:
+                errors.append("continuous_feed_mins must be an integer from 1 to 60000 or null")
+            if stage != "Sintering" or setup != 0 or len(recipes) != 1 or not alloys:
+                errors.append("continuous feed requires Sintering, one recipe, alloy qualifications, and zero setup")
         if existing and (existing.plant != plant or existing.stage != stage):
             errors.append("an existing resource's plant and stage cannot be changed")
         if errors:
@@ -293,7 +299,7 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
             continue
         values = dict(name=name, plant=plant, stage=stage, capacity_units=capacity,
                       setup_changeover_mins=setup, alloy_compatibility=alloys,
-                      recipe_compatibility=recipes, status=status)
+                      recipe_compatibility=recipes, status=status, continuous_feed_mins=feed)
         if existing:
             if any(getattr(existing, key) != value for key, value in values.items()):
                 names.pop(existing.name.casefold(), None)

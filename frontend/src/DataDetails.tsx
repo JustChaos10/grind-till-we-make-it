@@ -155,7 +155,10 @@ export function DataDetails({
     ? (detail?.operations.filter((operation) => operation.start_hour < beforeHour) ?? [])
     : []
   const freezeHasInvalidBatch = freezeOperations.some(
-    (operation) => (operation.batch_id !== null) !== (operation.stage === 'Sintering'),
+    (operation) =>
+      (operation.batch_id !== null) !==
+      (operation.stage === 'Sintering' &&
+        !detail?.provenance?.continuous_furnace_resource_ids?.includes(operation.resource_id)),
   )
   const canSetFreeze =
     canEditPins &&
@@ -611,10 +614,13 @@ export function DataDetails({
               <tbody>
                 {detail.operations.map((o) => {
                   const cycle = furnaceCycleKey(o)
+                  const continuous = detail.provenance?.continuous_furnace_resource_ids?.includes(
+                    o.resource_id,
+                  )
                   const group =
                     cycle !== null
                       ? furnaceCycles.get(cycle)
-                      : o.stage !== 'Sintering' && o.batch_id === null
+                      : (o.stage !== 'Sintering' || continuous) && o.batch_id === null
                         ? [o]
                         : undefined
                   const missing = group?.filter((member) => !pinnedIds.has(member.id)).length
@@ -623,7 +629,7 @@ export function DataDetails({
                     <tr key={o.id}>
                       <td>{o.work_order_id}</td>
                       <td>{o.resource_id}</td>
-                      <td>{o.stage}</td>
+                      <td>{continuous ? `${o.stage} (continuous feed)` : o.stage}</td>
                       <td>{fmt(o.start_hour)}</td>
                       <td>{fmt(o.end_hour)}</td>
                       {detail.provenance?.resource_calendar_timezones && (

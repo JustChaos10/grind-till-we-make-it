@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 from domain import (
-    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec, PlanningGrid,
-    duration_ticks, eligible_resources, is_discrete_stage, route_for, stage_plants, transfer_ticks,
+    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, ContinuousFurnaceLane,
+    OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
+    is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -20,6 +21,10 @@ def schedule(
         if resource.status == "ACTIVE" and resource.id not in down
     ]
     free_at: dict[str, int] = {resource.id: 0 for resource in usable_resources}
+    lanes = {
+        resource.id: ContinuousFurnaceLane(resource, grid)
+        for resource in usable_resources if continuous_feed(resource) is not None
+    }
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
     for order in orders:
@@ -73,16 +78,23 @@ def schedule(
                     start = max(start, grid.hours_to_ticks(order.locked_until_hour))
                 if stage == "Molding" and part.tool_id:
                     start = max(start, tool_free_at.get(part.tool_id, 0))
-                start = grid.next_open_tick(start, duration, resource)
+                lane = lanes.get(resource.id)
+                start = lane.next_start(start, duration, order.quantity) if lane else grid.next_open_tick(
+                    start, duration, resource
+                )
                 choices.append((start, resource.id, setup))
             start, resource_id, setup = min(choices)
             end = start + duration
-            free_at[resource_id] = end
+            lane = lanes.get(resource_id)
+            if lane:
+                lane.reserve(start, end, order.quantity)
+            else:
+                free_at[resource_id] = end
             if is_discrete_stage(stage):
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
                 tool_free_at[part.tool_id] = end
-            if stage == "Sintering":
+            if stage == "Sintering" and not lane:
                 batch_counter += 1
                 batch_id = f"ERP-SINGLE-{batch_counter:04d}"
             else:
@@ -92,7 +104,7 @@ def schedule(
                 resource = next(item for item in candidates if item.id == resource_id)
                 if stage == "CNC Machining":
                     reason = f"Downstream {resource.name} setup queue"
-                elif stage == "Sintering":
+                elif stage == "Sintering" and not lane:
                     reason = f"Single-order furnace queue on {resource.name}"
                 else:
                     reason = f"Queue on {stage} resource {resource.name}"

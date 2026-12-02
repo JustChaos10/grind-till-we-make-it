@@ -9,7 +9,7 @@ from baseline import schedule as schedule_fifo
 from domain import OrderSpec, PlanningGrid, eligible_resources
 from seed import make_parts, make_resources, make_work_orders
 from solver import SchedulingError, solve
-from validator import validate_schedule_rows
+from validator import ScheduleValidationError, validate_schedule_rows
 
 
 def _small_factory():
@@ -57,6 +57,57 @@ def test_planning_grid_covers_non_aligned_blackouts(method, step, expected, monk
     operation, = result.operations
     assert (operation.start_hour, operation.end_hour) == pytest.approx(expected)
     validate_schedule_rows(result.operations, [order], list(parts.values()), [resource], grid=grid)
+
+
+@pytest.mark.parametrize("scheduler", [schedule_fifo, solve])
+def test_continuous_furnace_enforces_spacing_capacity_and_residence(scheduler):
+    resources, parts, specs, index = _small_factory()
+    template = replace(specs[index], current_stage="Sintering", quantity=4, due_date_hours=10, priority=1)
+    part = parts[template.part_id]
+    part.process_route = ["Sintering"]
+    part.cycle_times_mins["Sintering"] = 60
+    resource = eligible_resources(resources, part, "Sintering", plant=template.plant)[0]
+    resource.capacity_units = 10
+    resource.continuous_feed_mins = 20
+    resource.recipe_compatibility = [part.sintering_recipe_id]
+    resource.setup_changeover_mins = 0
+    resource.blackout_windows = []
+    grid = PlanningGrid(5)
+    orders = [replace(template, id=f"lot-{i}", wo_number=f"lot-{i}") for i in range(3)]
+
+    result = scheduler(orders, [resource], parts, grid=grid)
+    first, second, third = operations = sorted(result.operations, key=lambda op: op.start_hour)
+    assert [op.start_hour for op in operations] == pytest.approx([0, 1 / 3, 1])
+    assert all(op.batch_id is None for op in operations)
+    assert result.metrics["furnace_batch_efficiency_pct"] == 0
+    assert result.metrics["resource_busy_hours"][resource.id] == 2
+    if scheduler is solve:
+        assert result.metrics["solver_status"] == "HEURISTIC_CONTINUOUS_FURNACE"
+
+    def validate(rows):
+        validate_schedule_rows(rows, orders, list(parts.values()), [resource], grid=grid)
+
+    validate(operations)
+    with pytest.raises(ScheduleValidationError, match="lacks feed spacing"):
+        validate([first, replace(second, start_hour=1 / 12, end_hour=13 / 12), third])
+    with pytest.raises(ScheduleValidationError, match="exceeds capacity"):
+        validate([first, second, replace(third, start_hour=2 / 3, end_hour=5 / 3)])
+
+    shorter_part = next(candidate for candidate in parts.values() if candidate.id != part.id)
+    shorter_part.process_route = ["Sintering"]
+    shorter_part.cycle_times_mins["Sintering"] = 40
+    shorter_part.alloy_family = part.alloy_family
+    shorter_part.sintering_recipe_id = part.sintering_recipe_id
+    orders[1] = replace(orders[1], part_id=shorter_part.id)
+    with pytest.raises(ScheduleValidationError, match="must drain"):
+        validate([first, replace(second, end_hour=1), third])
+    changed = scheduler(orders, [resource], parts, grid=grid)
+    validate(changed.operations)
+    short = next(op for op in changed.operations if op.work_order_id == orders[1].id)
+    assert all(
+        op.end_hour <= short.start_hour or op.start_hour >= short.end_hour
+        for op in changed.operations if op != short
+    )
 
 
 @pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])

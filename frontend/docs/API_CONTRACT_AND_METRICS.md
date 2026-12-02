@@ -344,10 +344,10 @@ response reports the number of scored candidates and reserved operations in
 | Metrics `late_orders` | Count with modeled completion hour > relative due hour | `Projected late work orders` | Not historically missed customer orders |
 | Metrics `avg_wip_age_hours` | Mean over scheduled orders of `order.wip_age_hours + modeled completion_hour` | `Model-derived age through completion` | Different from flow board current WIP age; not measured physical residence |
 | Metrics `throughput` | Count orders with modeled completion <= 168h | `Orders completed within 168h (model)` | Not parts/hour or annual throughput |
-| Metrics `furnace_batch_efficiency_pct` | Sum quantities in sintering runs / sum rated capacity across those runs ×100 | `Modeled furnace batch fill` | Not furnace hours utilized, OEE or validated production efficiency |
+| Metrics `furnace_batch_efficiency_pct` | Sum quantities in batch sintering runs / sum rated capacity across those runs ×100 | `Modeled furnace batch fill` | Continuous loads are excluded. This measures batch fill only. |
 | Metrics `makespan_hours` | Maximum modeled order completion hour | `Modeled schedule span` | Not customer lead time |
 | Metrics `weighted_tardiness_hours` | Sum over orders of max(0, finish - due) × priority | `Priority-weighted late hours (model)` | Not simply late hours or money |
-| Metrics `resource_busy_hours` | Sum of modeled active-operation duration per resource, counting sintering batch once | `Modeled busy hours by resource` | Not uptime/OEE |
+| Metrics `resource_busy_hours` | Covered duration of modeled operations per resource. Each batch cycle and each occupied period of a continuous furnace count once. | `Modeled busy hours by resource` | Not uptime/OEE |
 | Metrics `bottleneck_resource_id` | Resource with maximum busy-hours sum | `Resource with most modeled busy hours` | Not mathematically proven throughput-limiting bottleneck |
 | Timeline `start_hour`, `end_hour` | Decimal hours since planning origin | `Starts at 24.5h (model)` | Not a verified wall-clock date/time |
 
@@ -364,7 +364,7 @@ response reports the number of scored candidates and reserved operations in
 
 - Part routes can omit unused built-in stages and place site-defined work centers between built-in steps.
 - `Molding`, `CNC Machining`, `Finishing`, `Quality Inspection` and site-defined work centers multiply per-part cycle time by work-order quantity.
-- `Debinding`, `Sintering` modeled durations are per-lot/batch.
+- `Debinding` and batch `Sintering` durations are per lot or batch. For continuous `Sintering`, each lot has its own full residence interval and no batch ID. A planner can pin a single lot. Continuous furnaces use one recipe, minimum feed spacing, a maximum quantity inside the furnace, and a fully empty furnace before a residence time change or shutdown. A compatible continuous option selects feasible dispatch (`HEURISTIC_CONTINUOUS_FURNACE`). The run records the configured continuous resources in `continuous_furnace_resource_ids`.
 - Furnace compatibility uses alloy and recipe permissions. Same alloy doesn't universally mean same approved production recipe.
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.
 - Solver granularity defaults to 15 minutes. `INDOFLOW_PLANNING_STEP_MINUTES=5` enables five-minute steps. Run provenance includes `planning_step_minutes`. Scenario replay keeps the saved resolution and uses 15 minutes for older runs. Pins and freeze windows require a source schedule at the current resolution. The API represents timeline values as decimal hours.

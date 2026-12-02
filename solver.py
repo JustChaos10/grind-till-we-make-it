@@ -10,8 +10,9 @@ from typing import Literal
 from ortools.sat.python import cp_model
 
 from domain import (
-    DEFAULT_PLANNING_GRID, MAX_PLANNING_HOURS, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
-    PlanningGrid, duration_ticks, eligible_resources, is_discrete_stage, route_for, stage_plants, transfer_ticks,
+    DEFAULT_PLANNING_GRID, MAX_PLANNING_HOURS, UNSCHEDULABLE_ORDER_STATUSES, ContinuousFurnaceLane,
+    OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
+    is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -164,6 +165,10 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
 
 def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=()):
     free_at = {resource.id: 0 for resource in available}
+    lanes = {
+        resource.id: ContinuousFurnaceLane(resource, grid)
+        for resource in available if continuous_feed(resource) is not None
+    }
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
     for order in ordered_orders:
@@ -177,6 +182,8 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
     for op in sorted(retained, key=lambda op: op.end_hour):
         end = grid.hours_to_ticks(op.end_hour)
         free_at[op.resource_id] = max(free_at[op.resource_id], end)
+        if lane := lanes.get(op.resource_id):
+            lane.next_feed = max(lane.next_feed, grid.hours_to_ticks(op.start_hour) + lane.cadence)
         part = parts_by_id[orders_by_id[op.work_order_id].part_id]
         if is_discrete_stage(op.stage):
             last_part[op.resource_id] = part.id
@@ -224,11 +231,18 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                     start = max(start, grid.hours_to_ticks(order.locked_until_hour))
                 if stage == "Molding" and part.tool_id:
                     start = max(start, tool_free_at.get(part.tool_id, 0))
-                start = grid.next_open_tick(start, duration, resource)
+                lane = lanes.get(resource.id)
+                start = lane.next_start(start, duration, order.quantity) if lane else grid.next_open_tick(
+                    start, duration, resource
+                )
                 choices.append((start, resource.id))
             start, resource_id = min(choices)
             end = start + duration
-            free_at[resource_id] = end
+            lane = lanes.get(resource_id)
+            if lane:
+                lane.reserve(start, end, order.quantity)
+            else:
+                free_at[resource_id] = end
             if is_discrete_stage(stage):
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
@@ -239,7 +253,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                 stage=stage,
                 start_hour=grid.ticks_to_hours(start),
                 end_hour=grid.ticks_to_hours(end),
-                batch_id=f"SCALE-{order.id}" if stage == "Sintering" else None,
+                batch_id=f"SCALE-{order.id}" if stage == "Sintering" and not lane else None,
             ))
             ready = end
         if durations[order.id]:
@@ -289,6 +303,7 @@ def _pin_dependencies(durations, pins, source):
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
+    continuous=False,
 ) -> ScheduleResult:
     """Score bounded dispatch candidates with the same objective as CP-SAT."""
     started = time.perf_counter()
@@ -324,7 +339,7 @@ def _solve_scale_fallback(
     retained = ()
     if pins:
         if not source:
-            raise SchedulingError("Large pinned plans need a complete, validated source schedule")
+            raise SchedulingError("Pinned dispatch plans need a complete, validated source schedule")
         retained = _pin_dependencies(durations, pins, source)
         completed = {}
         for op in source:
@@ -380,6 +395,9 @@ def _solve_scale_fallback(
             )
     metrics["solver_status"] = "HEURISTIC_SCALE_FALLBACK"
     metrics["cp_sat_status"] = "NOT_RUN_SCALE_FALLBACK"
+    if continuous:
+        metrics["solver_status"] = "HEURISTIC_CONTINUOUS_FURNACE"
+        metrics["cp_sat_status"] = "NOT_RUN_CONTINUOUS_FURNACE"
     metrics["solver_time_limit_seconds"] = max(0.0, time_limit_seconds)
     metrics["solver_wall_time_seconds"] = round(time.perf_counter() - started, 3)
     metrics["objective_value"] = score
@@ -389,6 +407,22 @@ def _solve_scale_fallback(
     if pins:
         metrics["dispatch_retained_operations"] = len(retained)
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
+
+
+def uses_continuous_furnace(orders, resources, parts_by_id) -> bool:
+    lanes = [resource for resource in resources if resource.status == "ACTIVE" and continuous_feed(resource) is not None]
+    if not lanes:
+        return False
+    for order in orders:
+        if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
+            continue
+        part = parts_by_id[order.part_id]
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
+        if "Sintering" in route:
+            plant = stage_plants(order.plant, route, order.stage_transfers)["Sintering"]
+            if eligible_resources(lanes, part, "Sintering", plant=plant, quantity=order.quantity):
+                return True
+    return False
 
 
 def exceeds_cp_sat_model_budget(
@@ -473,15 +507,19 @@ def solve(
     pins = {(pin.work_order_id, pin.stage): pin for pin in pinned_operations}
     if len(pins) != len(pinned_operations):
         raise SchedulingError("Pins must refer to distinct operations")
+    resource_map = {resource.id: resource for resource in resources}
     for pin in pinned_operations:
-        if (pin.batch_id is not None) != (pin.stage == "Sintering"):
-            raise SchedulingError("A sintering pin must identify its saved furnace batch")
+        requires_batch = pin.stage == "Sintering" and continuous_feed(resource_map.get(pin.resource_id)) is None
+        if (pin.batch_id is not None) != requires_batch:
+            raise SchedulingError("The pinned batch does not match the resource's furnace mode")
         if any(not grid.includes_hour(hour) for hour in (pin.start_hour, pin.end_hour)):
             raise SchedulingError(f"Pinned hours must match the {grid.step_minutes}-minute planning grid")
-    if pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
+    continuous = uses_continuous_furnace(orders, available, parts_by_id)
+    if continuous or pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
         return _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
             grid=grid, pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
+            continuous=continuous,
         )
     horizon_ticks = MAX_PLANNING_HOURS * grid.ticks_per_hour
     model = cp_model.CpModel()
@@ -489,7 +527,6 @@ def solve(
     routes: dict[str, tuple[str, ...]] = {}
     plants_by_order: dict[str, dict[str, str | None]] = {}
     order_map = {order.id: order for order in orders}
-    resource_map = {resource.id: resource for resource in resources}
     intervals_by_resource: dict[str, list] = {resource.id: [] for resource in available}
     intervals_by_tool: dict[str, list] = {}
     resource_lock_hours: dict[str, float] = {}

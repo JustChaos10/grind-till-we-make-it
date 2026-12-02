@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Plants can import a continuous Sintering lane with one approved recipe, a minimum feed interval, and a maximum in-furnace quantity. The dispatcher can overlap compatible lots and waits for the lane to empty before changing residence time. It respects outages, validates returned schedules, and retains the furnace configuration in replay snapshots. Data Details identifies continuous feeds. Verified with 136 backend tests, including API save, pin, outage, and replay checks, plus 84 frontend tests, Ruff, frontend lint, a production build, a SQLite migration round trip, and the 100-order public Edge regression. The public run used discrete resources. The plant must confirm its recipe, capacity, feed interval, and residence times before use.
+
 - Plants can opt in to five-minute scheduling with `INDOFLOW_PLANNING_STEP_MINUTES=5`. The app records the grid for saved runs and scenarios, uses it for replay, and checks pins against the current grid. The default remains 15 minutes. Verified with 133 backend and 84 frontend tests, Ruff, frontend lint, a production build, and the populated Edge comparison, outage, and reset at five-minute resolution. The public run scheduled all 100 orders and passed axe and the measured contrast follow-up.
 
 - The optimizer selects CP-SAT by estimated model size. Simple 301-order workloads use CP-SAT, and dense changeover cases can use bounded dispatch below 300 orders. Both paths retain the schedule feasibility checks. The 100-order public textile Edge run returned CP_SAT and passed the outage, comparison, reset and accessibility checks. All 126 backend tests and Ruff passed, including a 1,000-order stress case.

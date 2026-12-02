@@ -30,7 +30,7 @@ from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
     TERMINAL_ORDER_STATUSES, TICKS_PER_HOUR, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
-    PlanningGrid, default_route, factory_code, is_site_stage,
+    PlanningGrid, continuous_feed, default_route, factory_code, is_site_stage,
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -47,6 +47,7 @@ from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
     CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
     ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, solve as run_solver,
+    uses_continuous_furnace,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
@@ -1278,6 +1279,7 @@ async def optimize(
 
 async def _load_operation_pins(
     session: AsyncSession, request: OptimizeRequest, snapshot_id: str, grid: PlanningGrid,
+    continuous_ids: set[str],
 ) -> tuple[dict, tuple[OperationResult, ...]]:
     freeze = request.freeze_window
     operation_ids = request.pin_operation_ids
@@ -1314,12 +1316,15 @@ async def _load_operation_pins(
         if len(rows) > MAX_FREEZE_OPERATIONS:
             raise HTTPException(status_code=422, detail=f"The freeze window includes more than {MAX_FREEZE_OPERATIONS} operations")
         operation_ids = [row.id for row in rows]
-    if any((row.batch_id is not None) != (row.stage == "Sintering") for row in rows):
+    if any(
+        (row.batch_id is not None) != (row.stage == "Sintering" and row.resource_id not in continuous_ids)
+        for row in rows
+    ):
         raise HTTPException(status_code=422, detail="The saved operation has incomplete or invalid furnace batch data")
     if freeze is None:
         cycles = {
             (row.batch_id, row.resource_id, row.start_hour, row.end_hour)
-            for row in rows if row.stage == "Sintering"
+            for row in rows if row.batch_id is not None
         }
         if cycles:
             additional = (await session.scalars(
@@ -1374,10 +1379,12 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     pin_source: tuple[OperationResult, ...] = ()
     coverage_hours = calendar_coverage["coverage_hours"] if calendar_coverage else None
     if request.pin_operation_ids or request.freeze_window is not None:
-        pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id, grid)
+        continuous_ids = {resource.id for resource in resources if continuous_feed(resource) is not None}
+        pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id, grid, continuous_ids)
         try:
             use_dispatch = len(pins) > MAX_OPERATION_PINS or await solve_pool.run(
-                lambda: exceeds_cp_sat_model_budget(specs, resources, part_map),
+                lambda: uses_continuous_furnace(specs, resources, part_map)
+                or exceeds_cp_sat_model_budget(specs, resources, part_map),
             )
         except (SchedulingError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1459,6 +1466,9 @@ def _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resourc
         "metric_definition_version": "schedule-metrics-v1",
         "time_origin": "planning_snapshot_relative_hours",
     }
+    continuous_ids = sorted(resource.id for resource in resources if continuous_feed(resource) is not None)
+    if continuous_ids:
+        provenance["continuous_furnace_resource_ids"] = continuous_ids
     if calendar_coverage:
         provenance["model_hour_zero"] = calendar_coverage["model_hour_zero"]
         provenance["calendar_coverage_end"] = calendar_coverage["coverage_end"]
@@ -1472,7 +1482,7 @@ def _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resourc
 def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
     cp_status = None if baseline else result.metrics["cp_sat_status"]
     solver_status = "HEURISTIC" if baseline else result.metrics["solver_status"]
-    method = "HEURISTIC" if "FALLBACK" in solver_status else "CP_SAT"
+    method = "HEURISTIC" if "FALLBACK" in solver_status or solver_status.startswith("HEURISTIC_") else "CP_SAT"
     profile = None if baseline else result.metrics.get("objective_profile")
     return {
         "method": "FIFO_BASELINE" if baseline else method,
@@ -1485,7 +1495,7 @@ def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
         "objective_value": None if baseline else result.metrics.get("objective_value"),
         "objective_lower_bound": None if baseline else result.metrics.get("objective_lower_bound"),
         "optimality_gap_pct": None if baseline else result.metrics.get("optimality_gap_pct"),
-        "solver_config": None if cp_status in (None, "NOT_RUN_SCALE_FALLBACK") else {
+        "solver_config": None if cp_status is None or cp_status.startswith("NOT_RUN_") else {
             "time_limit_seconds": result.metrics["solver_time_limit_seconds"],
             "random_seed": CP_SAT_RANDOM_SEED,
             "search_workers": CP_SAT_SEARCH_WORKERS,
@@ -1607,6 +1617,7 @@ async def _simulate_run(
             id=resource.id, name=resource.name, stage=resource.stage, plant=resource.plant,
             capacity_units=resource.capacity_units, alloy_compatibility=resource.alloy_compatibility,
             recipe_compatibility=resource.recipe_compatibility, setup_changeover_mins=resource.setup_changeover_mins,
+            continuous_feed_mins=resource.continuous_feed_mins, calendar_coverage=resource.calendar_coverage,
             status=resource.status, blackout_windows=[*(resource.blackout_windows or []), *outage_windows[resource.id]],
         ) if resource.id in outage_windows else resource
         for resource in resources

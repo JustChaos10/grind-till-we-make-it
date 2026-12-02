@@ -244,6 +244,78 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     assert after == before
 
 
+def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkeypatch):
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute("UPDATE work_orders SET status = 'COMPLETED'")
+
+    furnace = {
+        'resource_id': 'continuous-lane', 'name': 'Continuous furnace', 'plant': 'Lane plant',
+        'stage': 'Sintering', 'capacity_units': 10, 'continuous_feed_mins': 20,
+        'alloy_compatibility': ['CoCrMo'], 'recipe_compatibility': ['vacuum.cobalt-1'],
+    }
+    import_resources = '/api/import/resources'
+    response = client.post(import_resources, json={'rows': [
+        furnace,
+        {**furnace, 'resource_id': 'invalid-feed', 'continuous_feed_mins': True},
+        {**furnace, 'resource_id': 'invalid-recipe', 'recipe_compatibility': ['A', 'B']},
+        {**furnace, 'resource_id': 'invalid-setup', 'setup_changeover_mins': 10},
+    ]})
+    assert response.status_code == 200, response.text
+    assert (response.json()['created'], response.json()['rejected']) == (1, 3)
+    existing_fields = {key: value for key, value in furnace.items() if key != 'continuous_feed_mins'}
+    assert client.post(import_resources, json={'rows': [{**existing_fields, 'name': 'Lane 1'}]}).json()['updated'] == 1
+
+    columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
+               'process_route,sintering_recipe_id,sintering_cycle_mins\n')
+    body = columns + ''.join(
+        f'LANE-{i},LANE-SKU,Lane plant,Medical,CoCrMo,4,100,Sintering,Sintering,vacuum.cobalt-1,60\n'
+        for i in range(3)
+    )
+    response = client.post('/api/import/erp-csv', content=body)
+    assert response.status_code == 200, response.text
+    assert response.json()['created'] == 3, response.text
+
+    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '5')
+    optimize = '/api/schedule/optimize'
+    response = client.post(optimize, json={'time_limit_seconds': 1})
+    assert response.status_code == 200, response.text
+    run = response.json()['comparison']['optimized']
+    assert run['solver_status'] == 'HEURISTIC_CONTINUOUS_FURNACE'
+    assert run['provenance']['continuous_furnace_resource_ids'] == ['continuous-lane']
+    schedule = client.get(f"/api/schedules/{run['schedule_version_id']}").json()
+    operations = sorted(schedule['operations'], key=lambda op: op['start_hour'])
+    assert [op['start_hour'] for op in operations] == pytest.approx([0, 1 / 3, 1])
+    assert all(op['batch_id'] is None for op in operations)
+
+    first = operations[0]
+    response = client.post(optimize, json={'time_limit_seconds': 1, 'pin_operation_ids': [first['id']]})
+    assert response.status_code == 200, response.text
+    pinned_run = response.json()['comparison']['optimized']
+    assert pinned_run['provenance']['operation_pins']['source_operation_ids'] == [first['id']]
+    pinned_id = pinned_run['schedule_version_id']
+    pinned_ops = client.get(f'/api/schedules/{pinned_id}').json()['operations']
+    pinned = next(op for op in pinned_ops if op['work_order_id'] == first['work_order_id'])
+    assert (pinned['start_hour'], pinned['end_hour']) == (first['start_hour'], first['end_hour'])
+    assert all(op['batch_id'] is None for op in pinned_ops)
+
+    outage = {'resource_id': 'continuous-lane', 'start_hour': 0.5, 'end_hour': 1.5}
+    response = client.post('/api/schedule/simulate', json={
+        'save_name': 'Lane outage', 'resource_outages': [outage], 'time_limit_seconds': 1,
+    }, headers={'Idempotency-Key': 'continuous-furnace-outage'})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert len(saved['gantt']) == 3
+    assert all(op['start_hour'] >= outage['end_hour'] for op in saved['gantt'])
+
+    assert client.post(import_resources, json={'rows': [{**furnace, 'continuous_feed_mins': None}]}).json()['updated'] == 1
+    replay = client.post('/api/schedule/replay', json={'schedule_id': saved['saved_scenario']['id']})
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['replayed_scenario']['same_snapshot'] is True
+    assert replay.json()['provenance']['continuous_furnace_resource_ids'] == ['continuous-lane']
+    assert all(op['batch_id'] is None for op in replay.json()['gantt'])
+
+
 def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch):
     assert client.post('/api/seed').status_code == 200
     with sqlite3.connect(client.app.state.database_path) as connection:

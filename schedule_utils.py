@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 
-from domain import OperationResult, OrderSpec
+from domain import OperationResult, OrderSpec, continuous_feed
 
 
 @dataclass
@@ -39,8 +40,11 @@ def calculate_metrics(orders: list[OrderSpec], resources, operations: list[Opera
     # operation row. Its loaded quantity is divided by the selected furnace's
     # rated tray/parts capacity.
     runs: dict[tuple[str, str], set[str]] = {}
+    lanes: dict[str, list[tuple[float, float]]] = defaultdict(list)
     for op in operations:
-        if op.stage == "Sintering":
+        if continuous_feed(resource_map.get(op.resource_id)) is not None:
+            lanes[op.resource_id].append((op.start_hour, op.end_hour))
+        elif op.stage == "Sintering":
             key = (op.resource_id, op.batch_id or op.work_order_id)
             runs.setdefault(key, set()).add(op.work_order_id)
     order_qty = {order.id: order.quantity for order in orders}
@@ -56,12 +60,20 @@ def calculate_metrics(orders: list[OrderSpec], resources, operations: list[Opera
     busy_hours: dict[str, float] = {}
     seen_runs: set[tuple[str, str]] = set()
     for op in operations:
+        if op.resource_id in lanes:
+            continue
         if op.stage == "Sintering":
             key = (op.resource_id, op.batch_id or op.work_order_id)
             if key in seen_runs:
                 continue
             seen_runs.add(key)
         busy_hours[op.resource_id] = busy_hours.get(op.resource_id, 0.0) + (op.end_hour - op.start_hour)
+    for resource_id, intervals in lanes.items():
+        busy = previous_end = 0.0
+        for start, end in sorted(intervals):
+            busy += max(0.0, end - max(start, previous_end))
+            previous_end = max(previous_end, end)
+        busy_hours[resource_id] = busy
     bottleneck_id = max(busy_hours, key=lambda rid: (busy_hours[rid], rid), default=None)
     throughput_168h = sum(1 for end in completion_ticks.values() if end <= 168)
     makespan = round(horizon, 2)

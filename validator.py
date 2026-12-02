@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain import (
-    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, is_discrete_stage,
+    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, continuous_feed, is_discrete_stage,
     route_for, stage_name, stage_plants, transfer_ticks,
 )
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
@@ -87,6 +87,7 @@ def validate_schedule_rows(
         if op.end_hour <= op.start_hour:
             raise ScheduleValidationError(f"Operation {_operation_id(op)} has a non-positive duration")
         resource = resource_by_id[op.resource_id]
+        feed = continuous_feed(resource)
         order = order_by_id[op.work_order_id]
         part = part_by_id[order.part_id]
         if resource.stage != op.stage:
@@ -117,7 +118,11 @@ def validate_schedule_rows(
             raise ScheduleValidationError(
                 f"Debinding load {order.quantity} exceeds vessel {resource.id} capacity {resource.capacity_units}"
             )
-        if op.stage != "Sintering":
+        if feed is not None and (
+            op.batch_id is not None or list(resource.recipe_compatibility or []) != [part.sintering_recipe_id]
+        ):
+            raise ScheduleValidationError(f"Continuous furnace {resource.id} requires its qualified recipe and separate lots")
+        if op.stage != "Sintering" or feed is not None:
             cycle_mins = (part.cycle_times_mins or {}).get(op.stage)
             try:
                 cycle_mins = float(cycle_mins)
@@ -145,7 +150,7 @@ def validate_schedule_rows(
         ops_by_resource[op.resource_id].append(op)
         if op.stage == "Molding" and part.tool_id:
             tool_ops[part.tool_id].append(op)
-        if op.stage == "Sintering":
+        if op.stage == "Sintering" and feed is None:
             batch_id = op.batch_id or op.work_order_id
             furnace_batches[(op.resource_id, batch_id)].append(op)
 
@@ -192,7 +197,9 @@ def validate_schedule_rows(
     for resource_id, assigned in ops_by_resource.items():
         resource = resource_by_id[resource_id]
         assigned.sort(key=lambda op: (op.start_hour, op.end_hour, _operation_id(op)))
-        if is_discrete_stage(resource.stage):
+        if continuous_feed(resource) is not None:
+            _validate_continuous_lane(assigned, resource, order_by_id, grid)
+        elif is_discrete_stage(resource.stage):
             for previous, following in zip(assigned, assigned[1:]):
                 if previous.end_hour > following.start_hour + 1e-9:
                     raise ScheduleValidationError(
@@ -251,6 +258,31 @@ def validate_schedule_rows(
         by_furnace_runs[resource_id].append(batch[0])
     for resource_id, runs in by_furnace_runs.items():
         _validate_non_overlap(runs, f"furnace {resource_id}")
+
+
+def _validate_continuous_lane(operations, resource, order_by_id, grid):
+    cadence = grid.minutes_to_ticks(continuous_feed(resource))
+    load_changes: dict[int, int] = defaultdict(int)
+    previous_start, previous_end = -cadence, 0
+    label = f"Continuous furnace {resource.id}"
+    for op in operations:
+        if not grid.includes_hour(op.start_hour) or not grid.includes_hour(op.end_hour):
+            raise ScheduleValidationError(f"{label} times must use the planning grid")
+        start = grid.hours_to_ticks(op.start_hour)
+        end = grid.hours_to_ticks(op.end_hour)
+        if start - previous_start < cadence:
+            raise ScheduleValidationError(f"{label} lacks feed spacing before {_operation_id(op)}")
+        if start < previous_end and end - start != previous_end - previous_start:
+            raise ScheduleValidationError(f"{label} must drain before the residence time changes")
+        quantity = order_by_id[op.work_order_id].quantity
+        load_changes[start] += quantity
+        load_changes[end] -= quantity
+        previous_start, previous_end = start, end
+    load = 0
+    for time in sorted(load_changes):
+        load += load_changes[time]
+        if load > resource.capacity_units:
+            raise ScheduleValidationError(f"{label} load {load} exceeds capacity {resource.capacity_units}")
 
 
 def _validate_non_overlap(operations, label: str) -> None:

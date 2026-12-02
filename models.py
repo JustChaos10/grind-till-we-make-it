@@ -28,6 +28,7 @@ class Resource(Base):
     alloy_compatibility: Mapped[list[str]] = mapped_column(JSON, default=list)
     recipe_compatibility: Mapped[list[str]] = mapped_column(JSON, default=list)
     setup_changeover_mins: Mapped[int] = mapped_column(Integer, default=0)
+    continuous_feed_mins: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Absolute planning-horizon blackout intervals in hours, e.g. [[8, 16]].
     # Weekly shift rules should be expanded to these windows for each horizon.
     blackout_windows: Mapped[list[list[float]]] = mapped_column(JSON, default=list)
