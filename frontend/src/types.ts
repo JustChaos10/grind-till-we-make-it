@@ -63,6 +63,8 @@ export type InputProvenance = {
   captured_at: string
   metric_definition_version: string
   time_origin: string
+  model_hour_zero?: string
+  calendar_coverage_end?: string
 }
 
 export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion'

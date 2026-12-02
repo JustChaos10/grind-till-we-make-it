@@ -10,7 +10,7 @@ Starts private API/Vite processes on ephemeral ports. A historical source is ope
 """
 import argparse
 from contextlib import closing
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 import json
 import os
 from pathlib import Path
@@ -30,6 +30,8 @@ ROOT = Path(__file__).resolve().parents[2]
 FRONTEND = ROOT / 'frontend'
 SCREENSHOTS = FRONTEND / 'docs' / 'screenshots'
 TIMELINE_LABEL = 'Schedule timeline. Use the scroll area to review all resources and hours.'
+SYNTHETIC_PLANNING_ORIGIN = '2026-01-01T00:00:00+00:00'
+SYNTHETIC_CALENDAR_END = '2026-02-01T00:00:00+00:00'
 
 
 def copy_snapshot(source_path, destination_path):
@@ -115,6 +117,9 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
             'The selected outage machine was unused in the FIFO baseline.'
         )
     expect(page.get_by_text('Proposed model schedule ready')).to_be_visible(timeout=120000)
+    if select_objective:
+        page.get_by_text('Saved model versions', exact=True).click()
+        check_planning_clock(page.locator('details', has_text='Saved model versions'))
     if check_public_timeline:
         check_operation_list(page, comparison['gantt']['optimized'][0]['wo_number'])
     timeline = page.get_by_role('region', name=TIMELINE_LABEL)
@@ -155,6 +160,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     if select_objective:
         page.get_by_text('Scenario solver details', exact=True).click()
         expect(page.locator('p', has_text='Scenario solver ·')).to_contain_text('Prioritize due dates')
+        check_planning_clock(page.locator('details', has_text='Scenario solver details'))
     expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
     expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
@@ -189,11 +195,35 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     return comparison
 
 
+def install_synthetic_calendar(api_url):
+    request = urllib.request.Request(
+        f'{api_url}/api/import/calendar/recurring',
+        data=json.dumps({
+            'model_hour_zero': SYNTHETIC_PLANNING_ORIGIN,
+            'coverage_end': SYNTHETIC_CALENDAR_END,
+            'rows': [{
+                'resource_id': 'M-1', 'timezone': 'UTC',
+                'shifts': [{'weekday': day, 'start': '00:00', 'end': '24:00'} for day in range(7)],
+            }],
+        }).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['updated'] == 1
+
+
+def check_planning_clock(container):
+    expect(container.get_by_text('Planning hour zero', exact=True)).to_be_visible()
+    expect(container.get_by_text('Calendar coverage ends', exact=True)).to_be_visible()
+    expect(container.locator(f'time[datetime="{SYNTHETIC_PLANNING_ORIGIN}"]')).to_have_text('1 Jan 2026, 00:00 UTC')
+    expect(container.locator(f'time[datetime="{SYNTHETIC_CALENDAR_END}"]')).to_have_text('1 Feb 2026, 00:00 UTC')
+
+
 def check_published_comparison(page, api_url, allowed, comparison):
     schedule_id = comparison['comparison']['optimized']['schedule_version_id']
     optimized = comparison['gantt']['optimized']
     order_number = min(operation['wo_number'] for operation in optimized)
-    origin = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    origin = datetime.fromisoformat(SYNTHETIC_PLANNING_ORIGIN)
     operations = [
         {
             'wo_number': operation['wo_number'],
@@ -223,6 +253,8 @@ def check_published_comparison(page, api_url, allowed, comparison):
     })
     page.get_by_role('button', name='Load saved schedules').click()
     page.get_by_role('button', name=schedule_id, exact=False).click()
+    check_planning_clock(page)
+    print('PASS: live optimizer, scenario and saved run show the same UTC planning clock and coverage end')
     page.get_by_role('button', name='Find published plans').click()
     expect(page.get_by_role('combobox', name='Published plan', exact=True)).to_have_value(plan_id)
     page.get_by_role('button', name='Compare published plan').click()
@@ -879,7 +911,13 @@ def main():
                     expect(page.get_by_role('heading', name='No open work orders')).to_be_visible()
                     expect(page.get_by_role('button', name='Refresh data')).to_be_focused()
                     page.once('dialog', lambda dialog: dialog.accept())
-                    page.get_by_role('button', name='Load synthetic example').click()
+                    with page.expect_response(
+                        lambda response: response.url.endswith('/api/seed?only_safe=true')
+                        and response.request.method == 'POST',
+                    ) as seed:
+                        page.get_by_role('button', name='Load synthetic example').click()
+                    assert seed.value.ok
+                    install_synthetic_calendar(api_url)
                 screenshots = args.screenshots
                 if args.synthetic and screenshots is None:
                     screenshots = SCREENSHOTS

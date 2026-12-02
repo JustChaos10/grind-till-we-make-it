@@ -26,6 +26,7 @@ import { api, ApiError, fmt, objectiveLabels, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails, type OperationPin } from './DataDetails'
+import { PlanningClock } from './PlanningClock'
 import { scheduleEndHour } from './scheduleRange'
 import './Optimizer.css'
 import './Scenario.css'
@@ -1110,6 +1111,7 @@ function App() {
                       </p>
                     )}
                     <p>These IDs identify saved model results for planner review.</p>
+                    <PlanningClock provenance={optimization.comparison.optimized.provenance} />
                   </details>
                   {optimization.comparison.optimized.provenance?.operation_pins && (
                     <p>
@@ -1753,6 +1755,7 @@ function App() {
                           <summary>Scenario solver details</summary>
                           <p>Reference solver · {solverSummary(simulation.provenance.reference)}</p>
                           <p>Scenario solver · {solverSummary(simulation.provenance.scenario)}</p>
+                          <PlanningClock provenance={simulation.provenance} />
                         </details>
                       )}
                       <div className="scenario-kpis">

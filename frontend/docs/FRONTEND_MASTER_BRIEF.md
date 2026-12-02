@@ -494,7 +494,7 @@ Keep table headers aligned, preserve visible units, support long identifiers, us
 
 ### Date/time semantics
 
-The backend schedules in **relative decimal hours from a planning origin**; there is no evidenced calendar timestamp in response. Do not invent exact calendar dates or claim timezone precision. Format `72.5h`, `Start 48.0h`, `End 59.0h`, perhaps tooltip `hours from model origin`. Support future absolute-time fields via isolated utilities, not speculative UI.
+The backend schedules in **relative decimal hours from a planning origin**. Format operation times as `72.5h`, `Start 48.0h`, and `End 59.0h`. When an installed calendar records a UTC planning origin and coverage end, display those values in model details for Optimizer, Scenario Lab, and Saved Schedules. Older runs may omit both timestamps.
 
 ### Filters, search and inspection
 

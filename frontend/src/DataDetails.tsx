@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, fmt, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
+import { PlanningClock } from './PlanningClock'
 import type { InputProvenance, ScenarioModifiers, SolverProvenance } from './types'
 
 type Order = {
@@ -347,6 +348,7 @@ export function DataDetails({
           </div>
           <p>{detail.provenance_note}</p>
           <p>{detail.time_origin}</p>
+          <PlanningClock provenance={detail.provenance} />
           {detail.provenance?.scenario_inputs && (
             <SavedScenarioInputs inputs={detail.provenance.scenario_inputs} />
           )}

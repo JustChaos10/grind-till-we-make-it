@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The Optimizer, Scenario Lab and Saved Schedule details show the UTC planning origin and calendar coverage end when a run records them. The populated Edge check verified the same dates in all three views. All 77 frontend tests, lint and the production build passed.
+
 - Administrators can install recurring calendars with a common planning clock. Optimization and scenarios reject schedule pairs that run past calendar coverage. Saved runs record the UTC planning origin and coverage end. A factory-published plan must match a saved run's recorded origin. The admin API requires source due dates and other relative hours to use the same origin. All 69 backend tests passed, including coverage enforcement, import retries and migration from existing history. See [recurring calendar import](../../README.md#install-recurring-shift-calendars).
 
 - Administrators can preview weekly working shifts, overnight work and dated closures on the planning clock before a calendar import. The API returns UTC coverage and blackout windows without changing stored calendars. All 68 backend tests passed, including spring and fall clock transitions and the read-only API contract.
