@@ -32,6 +32,7 @@ type Version = {
           scenario_name?: string
           scenario_inputs?: ScenarioModifiers
           reference_schedule_version_id?: string
+          replay_snapshot_version?: number
         })
     | null
   provenance_note: string
@@ -437,7 +438,9 @@ export function DataDetails({
                   onClick={() => onReplay(detail.id)}
                   type="button"
                 >
-                  Replay on current snapshot
+                  {detail.provenance.replay_snapshot_version
+                    ? 'Replay original inputs'
+                    : 'Replay on current snapshot'}
                 </button>
               </>
             )}

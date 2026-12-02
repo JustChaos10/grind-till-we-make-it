@@ -2,6 +2,8 @@
 
 ## Current state
 
+- New saved scenarios replay against the original factory inputs, planning time and solve budget even after an import changes live data. Older scenarios replay against the current inputs. Saved detail labels show which source will be used. Reopen a saved schedule to see the exact stored result. Migration `0016_factory_snapshots` adds the input store. The API, migration, provenance and frontend checks passed.
+
 - The trusted API accepts separate administrator bearer credentials through `INDOFLOW_ADMIN_USERS_FILE`. Schedule archive, restore and on-demand retention events record the verified operator ID. Automatic retention records a system actor. Shared credentials remain available for the transition. The named accounts, retention, history and startup tests passed.
 
 - The API can archive schedule history automatically using an approved age and interval. The job runs at startup and in bounded batches. It protects the newest active version for each mode and records each archive in lifecycle history. Seven focused retention tests and Ruff passed. The site owner still needs to approve the age and cadence before the job is enabled.

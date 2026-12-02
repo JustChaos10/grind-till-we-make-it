@@ -84,7 +84,7 @@ def test_named_scenario_saves_both_runs_and_reopens_after_retry(client):
         assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 2
 
 
-def test_replay_saved_scenario_against_current_snapshot(client):
+def test_replay_saved_scenario_with_original_factory_inputs(client):
     assert client.post('/api/seed').status_code == 200
     payload = {'save_name': 'Shift review', 'demand_spike_pct': 5,
                'objective_profile': 'due_dates', 'time_limit_seconds': 0.1}
@@ -98,10 +98,13 @@ def test_replay_saved_scenario_against_current_snapshot(client):
     assert client.post(endpoint, json={**replay, 'demand_spike_pct': 10}).status_code == 422
     assert client.post(endpoint, json={**replay, 'schedule_id': saved['reference_id']}).status_code == 404
 
-    response = client.post(endpoint, json=replay)
+    response = client.post(endpoint, json={'schedule_id': saved['id']})
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result['replayed_scenario'] == {'id': saved['id'], 'name': saved['name'], 'same_snapshot': True}
+    assert result['replayed_scenario'] == {
+        'id': saved['id'], 'name': saved['name'], 'source': 'saved', 'same_snapshot': True,
+    }
+    assert result['provenance']['captured_at'] == original['provenance']['captured_at']
     assert result['provenance']['scenario']['objective_profile'] == 'due_dates'
     assert result['provenance']['persisted'] is False
     assert result['scenario_inputs'] == original['scenario_inputs']
@@ -113,10 +116,29 @@ def test_replay_saved_scenario_against_current_snapshot(client):
 
     response = client.post(endpoint, json=replay)
     assert response.status_code == 200, response.text
+    assert response.json()['replayed_scenario']['same_snapshot'] is True
+    assert response.json()['scenario_inputs'] == original['scenario_inputs']
+
+    response = client.post(endpoint, json={**replay, 'source': 'current'})
+    assert response.status_code == 200, response.text
+    assert response.json()['replayed_scenario']['source'] == 'current'
     assert response.json()['replayed_scenario']['same_snapshot'] is False
     assert response.json()['scenario_inputs'] == original['scenario_inputs']
     with sqlite3.connect(client.app.state.database_path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 2
+        assert connection.execute('SELECT COUNT(*) FROM factory_snapshots').fetchone()[0] == 1
+        connection.execute("UPDATE factory_snapshots SET payload = '{}'")
+
+    assert client.post(endpoint, json=replay).status_code == 409
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute(
+            "UPDATE schedule_versions SET provenance = json_remove(provenance, '$.replay_snapshot_version') "
+            "WHERE id = ?", (saved['id'],),
+        )
+    assert client.post(endpoint, json={**replay, 'source': 'saved'}).status_code == 409
+    legacy = client.post(endpoint, json=replay)
+    assert legacy.status_code == 200, legacy.text
+    assert legacy.json()['replayed_scenario']['source'] == 'current'
 
 
 def test_health_and_seed_are_repeatable(client):

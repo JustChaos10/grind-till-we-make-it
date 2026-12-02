@@ -107,6 +107,14 @@ class StageQueueVisit(Base):
     exited_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
 
+class FactorySnapshot(Base):
+    __tablename__ = "factory_snapshots"
+
+    id: Mapped[str] = mapped_column(String(71), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(Integer)
+    payload: Mapped[dict] = mapped_column(JSON)
+
+
 class ScheduleVersion(Base):
     __tablename__ = "schedule_versions"
 

@@ -11,26 +11,66 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, or_, select
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
 from domain import STAGES
-from models import Part, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import FactorySnapshot, Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 
 router = APIRouter()
 
 
-def factory_fingerprint(resources, parts, orders):
-    """Hash the loaded scheduling inputs, including IDs, without storing plant data."""
-    def records(items):
-        return sorted(({column.key: getattr(item, column.key) for column in item.__table__.columns
-                        if column.key != 'queue_entered_at'
-                        and (column.key != 'calendar_coverage' or item.calendar_coverage is not None)}
-                       for item in items), key=lambda item: item['id'])
+REPLAY_SNAPSHOT_VERSION = 1
 
-    payload = {'resources': records(resources), 'parts': records(parts), 'orders': records(orders)}
+
+def factory_snapshot_payload(resources, parts, orders):
+    def records(items):
+        return [
+            {column.key: getattr(item, column.key) for column in item.__table__.columns
+             if column.key != 'queue_entered_at'
+             and (column.key != 'calendar_coverage' or item.calendar_coverage is not None)}
+            for item in items
+        ]
+
+    return {'resources': records(resources), 'parts': records(parts), 'orders': records(orders)}
+
+
+def snapshot_fingerprint(snapshot):
+    payload = {key: sorted(rows, key=lambda row: row['id']) for key, rows in snapshot.items()}
     encoded = json.dumps(payload, sort_keys=True, separators=(',', ':'), allow_nan=False).encode()
     return 'sha256:' + hashlib.sha256(encoded).hexdigest()
+
+
+def factory_fingerprint(resources, parts, orders):
+    """Hash the loaded scheduling inputs, including IDs."""
+    return snapshot_fingerprint(factory_snapshot_payload(resources, parts, orders))
+
+
+async def save_replay_snapshot(session, snapshot_id, payload):
+    insert = postgres_insert if session.get_bind().dialect.name == 'postgresql' else sqlite_insert
+    statement = insert(FactorySnapshot).values(
+        id=snapshot_id, schema_version=REPLAY_SNAPSHOT_VERSION, payload=payload,
+    ).on_conflict_do_nothing(index_elements=[FactorySnapshot.id])
+    await session.execute(statement)
+
+
+async def load_replay_snapshot(session, snapshot_id, version):
+    snapshot = await session.get(FactorySnapshot, snapshot_id)
+    if snapshot is None or snapshot.schema_version != version or version != REPLAY_SNAPSHOT_VERSION:
+        raise HTTPException(409, 'The original factory snapshot is missing or uses an unsupported version')
+    try:
+        payload = snapshot.payload
+        if snapshot_fingerprint(payload) != snapshot_id:
+            raise ValueError('Snapshot fingerprint mismatch')
+        return (
+            [Resource(**row) for row in payload['resources']],
+            [Part(**row) for row in payload['parts']],
+            [WorkOrder(**row) for row in payload['orders']],
+        )
+    except (AttributeError, KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(409, 'The original factory snapshot failed its integrity check') from exc
 
 
 @router.get('/api/provenance/metrics')
@@ -86,11 +126,17 @@ def utc_timestamp(value: datetime) -> str:
 
 def _version(version):
     provenance = version.provenance
+    if provenance and provenance.get('replay_snapshot_version'):
+        note = 'Original scheduling inputs are retained for this scenario.'
+    elif provenance:
+        note = 'This run records an input fingerprint.'
+    else:
+        note = 'Input fingerprint and solver configuration were not persisted for this run.'
     return {'id': version.id, 'created_at': utc_timestamp(version.created_at), 'mode': version.mode,
             'archived_at': utc_timestamp(version.archived_at) if version.archived_at else None,
             'metrics': version.summary_metrics, 'input_snapshot_id': provenance.get('input_snapshot_id') if provenance else None,
             'provenance': provenance,
-            'provenance_note': 'Fingerprint identifies loaded values, not a retained input snapshot.' if provenance else 'Input fingerprint and solver configuration were not persisted for this run.'}
+            'provenance_note': note}
 
 
 @router.get('/api/schedules')

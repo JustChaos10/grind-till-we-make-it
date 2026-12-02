@@ -186,7 +186,8 @@ class ScenarioRequest(StrictModel):
 
 class ScenarioReplayRequest(StrictModel):
     schedule_id: str = Field(min_length=1, max_length=80)
-    time_limit_seconds: float = Field(default=3.0, ge=0.1, le=5.0)
+    time_limit_seconds: float | None = Field(default=None, ge=0.1, le=5.0)
+    source: Literal["saved", "current"] | None = None
 
 
 app = FastAPI(
@@ -253,7 +254,10 @@ async def require_admin(
     raise HTTPException(status_code=403, detail="Administrator bearer token required")
 
 
-from provenance import factory_fingerprint, router as provenance_router, utc_timestamp  # noqa: E402
+from provenance import (  # noqa: E402
+    REPLAY_SNAPSHOT_VERSION, factory_fingerprint, factory_snapshot_payload, load_replay_snapshot,
+    router as provenance_router, save_replay_snapshot, snapshot_fingerprint, utc_timestamp,
+)
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
 app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)])
@@ -1322,32 +1326,49 @@ async def replay_scenario(
         saved_snapshot = provenance.get("input_snapshot_id")
         if not isinstance(saved_inputs, dict) or not name or not saved_snapshot:
             raise HTTPException(409, "This scenario has incomplete saved inputs")
+        snapshot_version = provenance.get("replay_snapshot_version")
+        source = request.source or ("saved" if snapshot_version is not None else "current")
+        factory = None
+        captured_at = None
+        if source == "saved":
+            if snapshot_version is None:
+                raise HTTPException(409, "This scenario predates retained factory snapshots")
+            factory = await load_replay_snapshot(session, saved_snapshot, snapshot_version)
+            captured_at = provenance.get("captured_at")
         try:
             inputs = ScenarioRequest.model_validate({
                 **saved_inputs,
                 "objective_profile": provenance.get("objective_profile"),
-                "time_limit_seconds": request.time_limit_seconds,
+                "time_limit_seconds": request.time_limit_seconds or provenance.get("scenario_time_limit_seconds", 3.0),
                 "save_name": None,
             })
         except ValidationError as exc:
             raise HTTPException(409, "This scenario uses incompatible saved inputs") from exc
-        response = await _simulate_run(inputs, session)
+        response = await _simulate_run(inputs, session, factory=factory, captured_at=captured_at)
         return {
             **response,
             "replayed_scenario": {
                 "id": version.id,
                 "name": name,
+                "source": source,
                 "same_snapshot": response["provenance"]["input_snapshot_id"] == saved_snapshot,
             },
         }
 
 
-async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict:
+async def _simulate_run(
+    request: ScenarioRequest,
+    session: AsyncSession,
+    *,
+    factory: tuple[list[Resource], list[Part], list[WorkOrder]] | None = None,
+    captured_at: str | None = None,
+) -> dict:
     """Report the what-if impact and stage a schedule pair when saving."""
-    resources, parts, work_orders = await _load_factory(session)
+    resources, parts, work_orders = factory if factory is not None else await _load_factory(session)
     calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
-    input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
-    captured_at = datetime.now(timezone.utc).isoformat()
+    snapshot_payload = factory_snapshot_payload(resources, parts, work_orders)
+    input_snapshot_id = snapshot_fingerprint(snapshot_payload)
+    captured_at = captured_at or datetime.now(timezone.utc).isoformat()
     resource_ids = {resource.id for resource in resources}
     order_ids = {order.id for order in work_orders}
     unknown_resources = sorted(set(request.down_resource_ids) - resource_ids)
@@ -1473,6 +1494,8 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
     scenario_provenance = _solver_provenance(scenario, scenario_ms)
     saved_scenario = None
     if request.save_name is not None:
+        await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
+        input_provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
         reference_id = await _persist_schedule(
             session, reference, {**input_provenance, **reference_provenance}, mode="SCENARIO_REFERENCE",
         )
@@ -1482,6 +1505,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
                 **scenario_provenance,
                 "scenario_name": request.save_name,
                 "scenario_inputs": scenario_inputs,
+                "scenario_time_limit_seconds": request.time_limit_seconds,
                 "reference_schedule_version_id": reference_id,
             }, mode="SCENARIO",
         )

@@ -37,7 +37,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |
-| `POST /api/schedule/replay` | Saved scenario ID | A fresh scenario comparison and the source scenario | Reports whether the current input fingerprint matches the original |
+| `POST /api/schedule/replay` | Saved scenario ID, optional `snapshot_source` and `time_limit_seconds` | A fresh scenario comparison and the source scenario | Defaults to the original factory inputs when recorded |
 | `POST /api/seed?only_safe=true` | no body | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
 | `POST /api/import/resources` and `POST /api/import/calendar` | JSON rows | Row-level results for machine capability and calendar imports | Admin authentication. Production imports require `X-Source-Timestamp`. |
@@ -259,7 +259,7 @@ An unnamed simulation returns a temporary timeline. Display its own input summar
 
 Send `save_name` with an `Idempotency-Key` header to record both timelines in schedule history. Reusing the key with the same request returns the same pair of IDs. The scenario version contains the submitted modifiers and the paired reference ID. The link opens that recorded result for a user who has schedule access.
 
-To replay, send `schedule_id` to `POST /api/schedule/replay`. The same `time_limit_seconds` option defaults to 3. The endpoint applies the saved modifiers and solver objective and computes a fresh reference from current factory inputs. The response includes `replayed_scenario.id`, `name`, and `same_snapshot`, which compares the current input fingerprint with the original. Reopening the saved version shows the original result. Replay leaves schedule history intact.
+To replay, send `schedule_id` to `POST /api/schedule/replay`. The endpoint restores the saved modifiers, objective, input snapshot, planning time, and solve budget when available. Send `snapshot_source: "current"` to replay against current factory inputs, or `"saved"` to require the original inputs. Older scenarios default to current inputs. An explicit request for a missing snapshot returns an error. The response reports `replayed_scenario.snapshot_source` and whether the input fingerprint matches the saved run. Replay runs the installed solver again. Reopen the saved version to see the exact stored result. Replay leaves schedule history intact, and archival retains the input snapshot.
 
 ## F. `POST /api/seed` and CSV import
 

@@ -13,7 +13,8 @@ from sqlalchemy import delete
 from database import SessionLocal, init_db
 from domain import ALLOYS, SEGMENTS, STAGES
 from models import (
-    Part, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, SolveRequest,
+    FactorySnapshot, Part, Resource, ResourceUtilizationWindow, ScheduleLifecycleEvent, ScheduleVersion,
+    ScheduledOperation, SolveRequest,
     StageQueueVisit, WorkOrder,
 )
 
@@ -155,7 +156,7 @@ async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
         if only_safe and not (await dataset_metadata(session))["seed_safe"]:
             return None
         for model in (
-            SolveRequest, ScheduledOperation, ScheduleLifecycleEvent, ScheduleVersion,
+            SolveRequest, ScheduledOperation, ScheduleLifecycleEvent, ScheduleVersion, FactorySnapshot,
             StageQueueVisit, ResourceUtilizationWindow, WorkOrder, Part, Resource, ImportBatch,
         ):
             await session.execute(delete(model))

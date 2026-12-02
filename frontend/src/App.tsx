@@ -1628,9 +1628,11 @@ function App() {
                               >
                                 {simulation.replayed_scenario.name}
                               </a>
-                              {simulation.replayed_scenario.same_snapshot
-                                ? ' on the same factory snapshot.'
-                                : ' on a changed factory snapshot.'}
+                              {simulation.replayed_scenario.source === 'saved'
+                                ? ' on its original factory inputs.'
+                                : simulation.replayed_scenario.same_snapshot
+                                  ? ' on matching current factory inputs.'
+                                  : ' on changed current factory inputs.'}
                             </p>
                           )}
                           {simulation.saved_scenario && (

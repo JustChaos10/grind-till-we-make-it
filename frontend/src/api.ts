@@ -294,7 +294,12 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     responseValidators['/api/schedule/simulate'](value) &&
     record(value) &&
     fields(value.replayed_scenario, ['id', 'name'], string) &&
-    fields(value.replayed_scenario, ['same_snapshot'], (item) => typeof item === 'boolean'),
+    fields(value.replayed_scenario, ['same_snapshot'], (item) => typeof item === 'boolean') &&
+    fields(
+      value.replayed_scenario,
+      ['source'],
+      (item) => item === undefined || item === 'saved' || item === 'current',
+    ),
 }
 
 function invalidResponse(path: string) {
