@@ -137,6 +137,7 @@ class ScheduleLifecycleEvent(Base):
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     action: Mapped[str] = mapped_column(String(16))
     source: Mapped[str] = mapped_column(String(16))
+    actor_id: Mapped[str | None] = mapped_column(String(64))
     retention_cutoff: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 

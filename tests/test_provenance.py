@@ -122,7 +122,7 @@ def test_saved_schedule_archive_and_restore(client, monkeypatch):
     assert first_page == {'items': [archive_event], 'next_after_id': archive_event['id'], 'has_more': True}
     assert archive_event == {
         'id': archive_event['id'], 'schedule_version_id': schedule_id, 'occurred_at': archived_result['archived_at'],
-        'action': 'archive', 'source': 'manual', 'retention_cutoff': None,
+        'action': 'archive', 'source': 'manual', 'retention_cutoff': None, 'actor_id': None,
     }
     next_page = client.get(lifecycle_url, params={**lifecycle_query, 'after_id': archive_event['id']}, headers=admin).json()
     restore_event, = next_page['items']

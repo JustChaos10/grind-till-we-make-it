@@ -79,6 +79,7 @@ def test_automatic_retention_archives_old_versions_in_batches_on_startup(tmp_pat
                     ("second", "archive", "retention"),
                 ]
                 assert events[0].retention_cutoff == events[1].retention_cutoff
+                assert all(row.actor_id == "system:retention" for row in events)
                 cutoff = events[0].retention_cutoff.replace(tzinfo=timezone.utc)
                 assert now - timedelta(days=30) <= cutoff <= datetime.now(timezone.utc) - timedelta(days=30)
         finally:

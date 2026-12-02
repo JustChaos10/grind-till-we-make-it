@@ -18,6 +18,7 @@ os.environ["APP_ENV"] = "development"
 os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{(_test_directory / 'api.db').as_posix()}"
 os.environ.pop("INDOFLOW_API_TOKEN", None)
 os.environ.pop("INDOFLOW_ADMIN_TOKEN", None)
+os.environ.pop("INDOFLOW_ADMIN_USERS_FILE", None)
 os.environ.pop("INDOFLOW_RETENTION_DAYS", None)
 os.environ.pop("INDOFLOW_RETENTION_INTERVAL_HOURS", None)
 

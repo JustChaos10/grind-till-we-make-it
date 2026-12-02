@@ -133,12 +133,28 @@ See [.env.example](.env.example) for local settings. Production requires:
 - `APP_ENV=production`
 - PostgreSQL `DATABASE_URL`
 - `INDOFLOW_API_TOKEN` for read/scheduling API access
-- `INDOFLOW_ADMIN_TOKEN` for administrative API access
+- `INDOFLOW_ADMIN_USERS_FILE` for named administrative API access, or `INDOFLOW_ADMIN_TOKEN` for existing shared-token clients
+
+Optional settings include:
+
 - `INDOFLOW_RETENTION_DAYS` sets the minimum age in days for automatic archival (1–36,500)
 - `INDOFLOW_RETENTION_INTERVAL_HOURS` sets the time between automatic archival passes (1–8,760)
 - `CORS_ORIGINS` set to known frontend origins only
 
 Do not commit `.env` files, database credentials, or API tokens.
+
+For named administrators, create one independent random bearer token per operator with Python's
+`secrets.token_hex(32)` and put its lowercase SHA-256 digest in a protected UTF-8 JSON object.
+Use the operator's stable account ID as the key. IDs can contain up to 64 ASCII letters, digits, periods,
+underscores and hyphens and must start with a letter or digit. Set `INDOFLOW_ADMIN_USERS_FILE` to
+that file and restart the API after adding, rotating or removing an account. Give each operator
+only their own bearer token. Remove the shared credential after clients have switched.
+The lifecycle API attributes archive, restore and on-demand retention events to the authenticated
+named account. Events from automatic retention use `system:retention`. Shared-token and older
+events have a null actor. Admin accounts use the trusted API access path.
+
+If automatic retention is enabled in multiple API processes, each process attempts a pass.
+The factory write lock serializes individual batches.
 
 ## Scheduling model notes
 

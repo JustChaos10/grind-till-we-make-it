@@ -24,6 +24,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from admin_accounts import configured_accounts, named_actor
 from baseline import schedule as run_baseline
 from database import SessionLocal, get_session, init_db
 from domain import (
@@ -65,10 +66,12 @@ CYCLE_TIME_COLUMNS = {
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
+    admin_accounts = configured_accounts()
     if os.getenv("APP_ENV", "development").lower() == "production":
-        if not os.getenv("INDOFLOW_API_TOKEN") or not os.getenv("INDOFLOW_ADMIN_TOKEN"):
-            raise RuntimeError("INDOFLOW_API_TOKEN and INDOFLOW_ADMIN_TOKEN are required in production")
-        if _matches_configured_token(os.environ["INDOFLOW_ADMIN_TOKEN"], "INDOFLOW_API_TOKEN"):
+        shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
+        if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
+            raise RuntimeError("Production requires INDOFLOW_API_TOKEN and configured administrator credentials")
+        if _matches_configured_token(shared_token, "INDOFLOW_API_TOKEN"):
             raise RuntimeError("Production requires separate API and administrator tokens")
         database_url = os.getenv("DATABASE_URL", "")
         if not database_url.startswith(("postgresql+asyncpg://", "postgresql://")):
@@ -222,6 +225,7 @@ async def require_api_access(
     if (
         os.getenv("APP_ENV", "development").lower() != "production"
         and not api_token and not os.getenv("INDOFLOW_ADMIN_TOKEN", "")
+        and not os.getenv("INDOFLOW_ADMIN_USERS_FILE", "")
     ):
         return
     token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
@@ -232,16 +236,20 @@ async def require_api_access(
 
 async def require_admin(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
-) -> None:
+) -> str | None:
     admin_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
+    accounts = configured_accounts()
     if (os.getenv("APP_ENV", "development").lower() != "production"
-            and not admin_token and not os.getenv("INDOFLOW_API_TOKEN")):
-        return
-    if not admin_token:
-        raise HTTPException(status_code=503, detail="Administrator token is not configured")
+            and not accounts and not admin_token and not os.getenv("INDOFLOW_API_TOKEN")):
+        return None
+    if not (admin_token or accounts):
+        raise HTTPException(status_code=503, detail="Administrator credentials are not configured")
     token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
+    actor = named_actor(token, accounts)
+    if actor is not None:
+        return actor
     if token and _matches_configured_token(token, "INDOFLOW_ADMIN_TOKEN"):
-        return
+        return None
     raise HTTPException(status_code=403, detail="Administrator bearer token required")
 
 
@@ -262,9 +270,10 @@ async def save_utilization(payload: UtilizationImport, session: AsyncSession = D
     return await import_utilization(payload, session)
 
 
-@app.put("/api/schedules/{schedule_id}/archive", dependencies=[Depends(require_admin)])
+@app.put("/api/schedules/{schedule_id}/archive")
 async def set_schedule_archive_status(
     schedule_id: str, request: ScheduleArchiveRequest, session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
 ) -> dict[str, str | None]:
     await factory_import.lock_factory(session, write=True)
     occurred_at = datetime.now(timezone.utc)
@@ -283,6 +292,7 @@ async def set_schedule_archive_status(
             occurred_at=occurred_at,
             action="archive" if request.archived else "restore",
             source="manual",
+            actor_id=actor_id,
         ))
     else:
         row = (await session.execute(select(ScheduleVersion.archived_at).where(
@@ -316,6 +326,7 @@ async def schedule_lifecycle_history(
                 "occurred_at": utc_timestamp(row.occurred_at),
                 "action": row.action,
                 "source": row.source,
+                "actor_id": row.actor_id,
                 "retention_cutoff": utc_timestamp(row.retention_cutoff) if row.retention_cutoff else None,
             }
             for row in page
@@ -359,17 +370,18 @@ async def schedule_retention_report(
     }
 
 
-@app.post("/api/admin/schedule-retention", dependencies=[Depends(require_admin)])
+@app.post("/api/admin/schedule-retention")
 async def schedule_retention_batch(
     request: ScheduleRetentionRequest, session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
 ) -> dict:
     """Preview or archive one batch without removing saved operations."""
     cutoff = factory_import.parse_timestamp(request.created_through, "created_through")
-    return await archive_retention_batch(session, cutoff, apply=request.apply, limit=request.limit)
+    return await archive_retention_batch(session, cutoff, apply=request.apply, limit=request.limit, actor_id=actor_id)
 
 
 async def archive_retention_batch(
-    session: AsyncSession, cutoff: datetime, *, apply: bool, limit: int,
+    session: AsyncSession, cutoff: datetime, *, apply: bool, limit: int, actor_id: str | None,
 ) -> dict:
     if apply:
         await factory_import.lock_factory(session, write=True)
@@ -405,6 +417,7 @@ async def archive_retention_batch(
                 occurred_at=archived_at,
                 action="archive",
                 source="retention",
+                actor_id=actor_id,
                 retention_cutoff=cutoff,
             )
             for row in batch
@@ -452,7 +465,7 @@ async def run_schedule_retention(days: int, interval_hours: int) -> None:
             for _ in range(RETENTION_BATCHES_PER_PASS):
                 async with SessionLocal() as session:
                     batch = await archive_retention_batch(
-                        session, cutoff, apply=True, limit=RETENTION_BATCH_SIZE,
+                        session, cutoff, apply=True, limit=RETENTION_BATCH_SIZE, actor_id="system:retention",
                     )
                 count += len(batch["items"])
                 has_more = batch["has_more"]

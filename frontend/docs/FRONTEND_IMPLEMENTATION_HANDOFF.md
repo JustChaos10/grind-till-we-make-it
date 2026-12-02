@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The trusted API accepts separate administrator bearer credentials through `INDOFLOW_ADMIN_USERS_FILE`. Schedule archive, restore and on-demand retention events record the verified operator ID. Automatic retention records a system actor. Shared credentials remain available for the transition. The named accounts, retention, history and startup tests passed.
+
 - The API can archive schedule history automatically using an approved age and interval. The job runs at startup and in bounded batches. It protects the newest active version for each mode and records each archive in lifecycle history. Seven focused retention tests and Ruff passed. The site owner still needs to approve the age and cadence before the job is enabled.
 
 - Production mode blocks demo resets from both the API and the seed command, including when the legacy override is present. All 95 backend tests and Ruff passed. An isolated PostgreSQL 16.16 production-mode check confirmed that both reset paths refused the request and preserved the schedule and audit rows. Concurrent archive and restore requests each recorded one transition.
