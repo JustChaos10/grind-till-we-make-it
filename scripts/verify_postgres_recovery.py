@@ -19,7 +19,8 @@ from alembic.script import ScriptDirectory
 
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = ("resources", "parts", "work_orders", "schedule_versions", "scheduled_operations")
-ALL_TABLES = (*TABLES, "import_batches", "solve_requests")
+LEGACY_TABLES = (*TABLES, "import_batches", "solve_requests")
+ALL_TABLES = (*LEGACY_TABLES, "published_schedules")
 
 
 def run(args, **kwargs):
@@ -60,12 +61,19 @@ async def populate_current(port):
     conn = await asyncpg.connect(host="127.0.0.1", port=port, user="postgres", database="legacy")
     try:
         # This assignment represents a confirmed plant input for w1 only.
-        await conn.execute("UPDATE work_orders SET plant='plant-a' WHERE id='w1'")
         await conn.execute("""
+        UPDATE work_orders SET plant='plant-a', queue_entered_at='2026-11-01 12:15:00+00' WHERE id='w1';
+        UPDATE resources SET calendar_coverage='{"timezone":"Etc/UTC","model_hour_zero":"2026-11-01T00:00:00+00:00",
+          "coverage_end":"2026-11-08T00:00:00+00:00","coverage_hours":168}' WHERE id='r1';
         INSERT INTO schedule_versions (id,mode,total_late_orders,avg_wip_age_hours,
-          bottleneck_resource_id,summary_metrics,provenance)
-          VALUES ('s2','optimized',1,4,'r1','{"count":2}',
-          '{"source":"fixture","import_batch":"i1","partial":true}');
+          bottleneck_resource_id,summary_metrics,provenance,archived_at)
+          VALUES ('s2','INDOFLOW_OPTIMIZED',1,4,'r1','{"count":2}',
+          '{"source":"fixture","import_batch":"i1","partial":true}', '2026-11-08 15:00:00+00');
+        INSERT INTO published_schedules (id,input_snapshot_id,source_system,source_revision,
+          planning_origin,imported_at,operations)
+          VALUES ('p1','fixture-snapshot','fixture','rev-1','2026-11-01T00:00:00+00:00',
+          '2026-11-01 16:00:00+00','[{"wo_number":"WO-1","stage":"press",
+            "starts_at":"2026-11-01T00:00:00+00:00","ends_at":"2026-11-01T02:00:00+00:00"}]');
         """)
     finally:
         await conn.close()
@@ -117,7 +125,7 @@ def main():
                 INSERT INTO solve_requests VALUES ('key1','payload1','{"schedule_id":"s2","ok":true}');
                 INSERT INTO solve_requests VALUES ('key2','payload2',NULL);
             """))
-            at_six = asyncio.run(snapshot(port, "legacy"))
+            at_six = asyncio.run(snapshot(port, "legacy", LEGACY_TABLES))
             assert at_five["import_batches"] == at_six["import_batches"]
             run([sys.executable, "-m", "alembic", "upgrade", "head"], env=env)
             upgraded = asyncio.run(snapshot(port, "legacy"))
@@ -130,22 +138,30 @@ def main():
                     for key, value in old.items():
                         assert new[key] == value, (table, key)
             assert upgraded["resources"][0]["blackout_windows"] == "[]"
+            assert upgraded["resources"][0]["calendar_coverage"] is None
             assert upgraded["parts"][0]["process_route"] is None
             assert upgraded["work_orders"][0]["locked_until_hour"] == 0
             assert all(row["plant"] is None for row in upgraded["work_orders"])
+            assert all(row["queue_entered_at"] is None for row in upgraded["work_orders"])
             assert upgraded["schedule_versions"][0]["provenance"] is None
+            assert upgraded["schedule_versions"][0]["archived_at"] is None
+            assert upgraded["published_schedules"] == []
             asyncio.run(populate_current(port))
             upgraded = asyncio.run(snapshot(port, "legacy"))
             assert [row["plant"] for row in upgraded["work_orders"]] == ["plant-a", None]
             assert len(upgraded["import_batches"]) == 1 and len(upgraded["solve_requests"]) == 2
             assert upgraded["schedule_versions"][1]["provenance"] is not None
+            assert upgraded["schedule_versions"][1]["archived_at"] is not None
+            assert upgraded["resources"][0]["calendar_coverage"] is not None
+            assert upgraded["work_orders"][0]["queue_entered_at"] is not None
+            assert len(upgraded["published_schedules"]) == 1
             backup = tmp / "legacy.dump"
             run([exe("pg_dump"), *common, "-Fc", "-f", backup, "legacy"])
             run([exe("createdb"), *common, "restored"])
             run([exe("pg_restore"), *common, "--exit-on-error", "--no-owner", "-d", "restored", backup])
             restored = asyncio.run(snapshot(port, "restored"))
             assert restored == upgraded, "Restored app records or migration revision differ"
-            print(f"PASS: populated 0001 -> {head}; seven app tables and revision restored and matched")
+            print(f"PASS: populated 0001 -> {head}; {len(ALL_TABLES)} app tables and revision restored and matched")
         finally:
             if started:
                 run([exe("pg_ctl"), "-D", data, "-m", "fast", "-w", "stop"], stdout=subprocess.DEVNULL)

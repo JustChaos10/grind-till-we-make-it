@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The PostgreSQL recovery check upgraded a populated legacy database to `0011_order_queue_entry` and verified an exact restore of all eight application tables and the schema revision. It includes published plans, archived schedules, recurring calendar coverage and work-order queue timestamps. See the [recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md).
+
 - Planners can freeze all operations that start before a cutoff in a saved schedule on the current input snapshot. The optimizer preserves the machine, start and end for up to 20 operations and records the cutoff and source on the saved run. The freeze supports non-batch operations on the exact solver path. All 75 backend and 78 frontend tests passed, along with Ruff, frontend lint, the production build and the real-API Edge flow on an isolated synthetic database.
 
 - Administrators can preview ERP CSV imports with the same validation and row outcomes as a live import. The preview leaves factory data and import history intact. Both endpoints enforce the same file and row limits. All 74 backend tests and Ruff passed.
