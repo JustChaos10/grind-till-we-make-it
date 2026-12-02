@@ -59,9 +59,18 @@ $textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
 python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --axe-script $axeScript
 ```
 
-The runner checks the archive checksum and creates a new SQLite database in a temporary directory. Edge verified the Flow Board, proposed schedule and FIFO comparison, keyboard access to operation details, an outage of `PUBLIC-TEXTILE-M1`, and reset. All 100 orders appeared exactly once in each of the four plans. The baseline used the selected machine, the outage plan avoided it, and the reset plan matched the optimized timeline. The optimizer reported a heuristic result. The Chromium accessibility tree exposed the scenario completion message.
+The runner checks the archive checksum and creates a new SQLite database in a temporary directory. Edge verified the Flow Board, proposed schedule and FIFO comparison, keyboard access to operation details, an outage of `PUBLIC-TEXTILE-M1`, and reset. All 100 orders appeared exactly once in each of the four plans. The baseline used the selected machine, the outage plan avoided it, and the reset plan matched the optimized timeline. The optimizer reported a heuristic result. The Chromium accessibility tree exposed the assertive error after a simulated HTTP 503 and the polite completion message after a successful retry against the API.
 
-The axe-core 4.14.1 run found an accessible name issue on the stage Help buttons that was corrected. In the repeat run, the timeline's proportional bars had an equivalent action in the adjacent operation list. The browser verified that the larger list targets fit the minimum size, open the same details and restore focus. The scan reports the chart targets covered by this exception and continues to check all other targets. Axe also flagged contrast and ARIA checks for manual review on the populated timelines. Narrator review with approved plant data remains open. [WCAG 2.2 target-size guidance](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html)
+The first axe-core 4.14.1 run found an accessible name issue on the stage Help buttons. The buttons now include their visible label in their accessible names. The timeline filters also expose a named group. The browser verified that the larger targets in the operation list meet the minimum size, open the same details as the proportional bars and restore focus. The scan reports the chart targets covered by this exception and continues to check all other targets. Axe marked contrast on the populated timelines for manual review. Narrator review with approved plant data remains open. [WCAG 2.2 target-size guidance](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html)
+
+Use the [public-order rehearsal](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) to open the same workspace in a visible Edge window.
+
+## Published MIM process evidence
+
+- A published study of stainless steel 17-4PH reports 90 minutes of solvent debinding, a 60-minute thermal debinding hold and a 90-minute sintering hold. Use these as examples of individual lab steps. A plant calendar needs the full time a resource is reserved, including any loading, heating and cooling. [Supriadi et al.](https://scholar.ui.ac.id/en/publications/argon-atmospheric-sintering-process-of-stainless-steel-17-4-preci/)
+- A separate MIM study conducted thermal debinding and sintering in the same furnace. Ask the plant planner whether these stages share a continuous furnace reservation for each route, and when the next batch can start. These decisions affect the model's capacity and outage behavior. [Mas’ooda et al.](https://www.ukm.my/jkukm/wp-content/uploads/2020/3204/07.pdf)
+
+The public sources reviewed did not include a MIM order book with matching routes, due dates, capacities, and operating calendars. These studies support planner review questions. Plant records supply scheduling inputs, and the planner confirms how they map to IndoFlow.
 
 ## Verify an approved historical snapshot
 

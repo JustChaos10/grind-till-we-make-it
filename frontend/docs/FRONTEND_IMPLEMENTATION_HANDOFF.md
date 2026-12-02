@@ -2,7 +2,9 @@
 
 ## Current state
 
-- The populated Edge check passed against the real local API and a temporary SQLite database loaded with 100 orders from a public textile case. The FIFO reference, proposed schedule, outage, and reset each covered all orders. Keyboard access and focus return passed for both timeline controls. Axe flagged populated timeline contrast and ARIA checks for manual review. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
+- The populated Edge check passed against the real local API and 100 public textile orders in a temporary SQLite database. FIFO, the proposed schedule, the outage and reset each covered all orders. Reset restored the proposed timeline. Edge exposed the scenario error and the completion message after a successful retry. The timeline filters now expose a named group. Axe left populated timeline contrast for manual review. See the [data mapping, verification and limits](PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders).
+
+- The [founder walkthrough](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) now includes a public-data practice session in a temporary workspace. The [published MIM evidence](PUBLIC_DATA_VALIDATION.md#published-mim-process-evidence) supports planner review of debinding and sintering routes and furnace reservations. Approved plant browser and Narrator checks, and the presenter rehearsal, remain open.
 
 - The populated Flow Board accessibility scan found that the stage Help buttons omitted their visible label from their accessible names. The buttons now expose names such as “Help for Molding.” The populated board scan, seven stage-flow tests and frontend lint passed.
 

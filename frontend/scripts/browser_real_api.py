@@ -3,6 +3,7 @@
 Run from frontend: python scripts/browser_real_api.py
 Use --historical-db with an approved SQLite snapshot to verify populated workflows.
 Use --public-textile-archive with the Zenodo archive to test a public-data adaptation.
+Add --public-rehearsal to open that public workspace for a manual walkthrough.
 Use --synthetic to opt in to the legacy synthetic demo smoke test.
 Requires Python Playwright, Edge, npm dependencies, and the root .venv.
 Starts private API/Vite processes on ephemeral ports. A historical source is opened read-only.
@@ -143,6 +144,9 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     if check_public_timeline:
         assert_public_order_coverage(outage['gantt'], public_orders)
         assert_public_order_coverage(reset['gantt'], public_orders)
+        assert reset['gantt'] == comparison['gantt']['optimized'], (
+            'Clearing scenario inputs did not restore the optimized timeline.'
+        )
         assert any(row['resource_id'] == outage_resource_id for row in reset['gantt']), (
             'The active machine did not return to the schedule after the reset.'
         )
@@ -154,7 +158,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
 
 
 def check_operation_list(page, order_number):
-    order_filter = page.locator('[aria-label="Timeline filters"]').get_by_label('Work order')
+    order_filter = page.get_by_role('group', name='Timeline filters').get_by_label('Work order')
     order_filter.select_option(order_number)
     bar = page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first
     details = page.get_by_role('region', name='Selected operation details')
@@ -185,6 +189,30 @@ def assert_public_order_coverage(timeline, public_orders):
     assert len(timeline) == len(public_orders) and {row['work_order_id'] for row in timeline} == public_orders, (
         'The adapted single-stage schedule must contain one operation per public order.'
     )
+
+
+def check_public_scenario_retry(page, public_orders):
+    scenario_path = '**/api/schedule/simulate'
+    message = 'Scenario service is temporarily unavailable.'
+
+    def fail_scenario(route):
+        route.fulfill(status=503, json={'detail': message})
+
+    session = page.context.new_cdp_session(page)
+    try:
+        page.route(scenario_path, fail_scenario, times=1)
+        run = page.get_by_role('button', name='Run scenario')
+        run.focus()
+        page.keyboard.press('Enter')
+        expect(page.get_by_role('alert')).to_contain_text(message)
+        check_live_region(session, 'alert', 'assertive', message)
+        expect(run).to_be_enabled()
+        assert_public_order_coverage(run_scenario(page, [])['gantt'], public_orders)
+        expect(page.get_by_role('alert')).to_have_count(0)
+        check_live_region(session, 'status', 'polite', 'Simulation complete. Results are available below.')
+    finally:
+        session.detach()
+    print('PASS: scenario API error uses an assertive alert and a successful retry announces completion.')
 
 
 def check_schedule_requests(seen, outage_resource_id):
@@ -475,6 +503,8 @@ def main():
     parser.add_argument('--outage-resource-id', help='Active resource with a feasible outage, required for --historical-db.')
     parser.add_argument('--screenshots', type=Path, help='Directory for screenshots. Historical mode captures only when supplied.')
     parser.add_argument('--axe-script', type=Path, help='Local axe.min.js for empty, historical or public WCAG scans.')
+    parser.add_argument('--public-rehearsal', action='store_true',
+                        help='Open the public textile workspace in Edge until the page closes.')
     parser.add_argument('--system-reduced-motion', action='store_true',
                         help='Use the OS reduced-motion setting in headed Edge. Requires --empty-only and reduced motion enabled.')
     parser.add_argument('--backend-root', type=Path, default=ROOT,
@@ -496,6 +526,11 @@ def main():
         if not args.public_textile_archive.is_file():
             parser.error('--public-textile-archive must point to the published Dataset.rar file')
         args.outage_resource_id = TEXTILE_OUTAGE_RESOURCE
+    if args.public_rehearsal:
+        if not args.public_textile_archive:
+            parser.error('--public-rehearsal requires --public-textile-archive')
+        if args.axe_script is not None or args.screenshots is not None:
+            parser.error('Run automated axe checks and screenshots without --public-rehearsal')
     if args.axe_script is not None:
         if args.synthetic:
             parser.error('--axe-script requires empty, historical or public mode')
@@ -545,7 +580,7 @@ def main():
             with sync_playwright() as playwright:
                 browser = playwright.chromium.launch(
                     channel=os.environ.get('BROWSER_CHANNEL', 'msedge'),
-                    headless=not args.system_reduced_motion,
+                    headless=not (args.system_reduced_motion or args.public_rehearsal),
                 )
                 if empty_only:
                     check_unseeded(browser, web_url, api_url, args.screenshots or SCREENSHOTS,
@@ -577,6 +612,14 @@ def main():
                     route.fulfill(response=response)
                 page.route('**/api/**', route_api)
                 page.goto(web_url)
+                if args.public_rehearsal:
+                    expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
+                    expect(page.get_by_role('heading', name='No open work orders')).to_have_count(0)
+                    print(f'Public textile rehearsal is ready. Outage resource: {TEXTILE_OUTAGE_RESOURCE}. '
+                          'Close the Edge page to end the session.', flush=True)
+                    page.wait_for_event('close', timeout=0)
+                    browser.close()
+                    return
                 if args.synthetic:
                     expect(page.get_by_role('alert')).to_contain_text('Smoke test outage')
                     expect(page.get_by_role('button', name='Load synthetic demo data')).to_have_count(0)
@@ -592,8 +635,10 @@ def main():
                 if args.synthetic and screenshots is None:
                     screenshots = SCREENSHOTS
                 check_populated(page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders)
-                assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 check_schedule_requests(seen, args.outage_resource_id)
+                if public_orders is not None:
+                    check_public_scenario_retry(page, public_orders)
+                assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1
                 browser.close()

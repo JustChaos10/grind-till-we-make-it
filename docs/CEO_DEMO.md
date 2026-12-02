@@ -5,7 +5,7 @@
 - Start the API and frontend with the [local review commands](../frontend/docs/FRONTEND_IMPLEMENTATION_HANDOFF.md#local-run-commands-powershell). Use an isolated database and keep demo seeding disabled.
 - For a populated walkthrough, have the backend owner prepare an [approved historical metal injection molding snapshot](../frontend/docs/BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot). Confirm the dates, order count, route, and resource calendars with the plant data owner.
 - Rehearse the comparison and outage in the browser before presenting. Record the displayed snapshot date, model horizon, and selected resource. Choose an active furnace or CNC machine from the catalog.
-- If the approved snapshot is pending, use the empty workspace to show how the app connects, refreshes, and guides users. Show the [public data validation report](../frontend/docs/PUBLIC_DATA_VALIDATION.md) as evidence that the timeline layout handled observed intervals. Leave the optimizer and scenario idle.
+- While the approved snapshot is pending, rehearse with the public textile workspace below. Use the unseeded narration to show a workspace before the plant supplies records. See [public data validation](../frontend/docs/PUBLIC_DATA_VALIDATION.md) for the source records and checks.
 
 ## Five-minute walkthrough with approved records
 
@@ -17,6 +17,24 @@
 | 4:00–5:00 | Discussion | Ask the plant planner to validate a specific route, resource calendar, or order constraint. Confirm which records the planner needs before deciding whether to use the proposed schedule. |
 
 Queue depth describes where work is waiting. Throughput counts orders completed in the displayed model horizon. Furnace batch fill measures how much batch capacity the model uses. The large-order scheduling path can use a dispatch heuristic. Optimization and scenarios leave source work orders unchanged, and a planner decides whether to accept a plan.
+
+## Five-minute practice with public orders
+
+Download the textile archive and prepare the local environment using the [public data instructions](../frontend/docs/PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders). From the repository root, run:
+
+```powershell
+$textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
+python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --public-rehearsal
+```
+
+The runner opens Edge on an isolated workspace and removes the temporary database when you close the page. Use the following timing to practice the flow before the presenter rehearses with approved plant records.
+
+| Time | What to show |
+| --- | --- |
+| 0:00–1:00 | Show the 100 public textile orders on the Flow Board. Explain that the fixture maps each order to one Finishing operation. |
+| 1:00–2:30 | Run the schedule comparison. Read the method reported by the optimizer. Compare FIFO with the proposed schedule and open operation details. |
+| 2:30–4:00 | In Scenario Lab, select `PUBLIC-TEXTILE-M1` and run the outage. Read the submitted resource and the returned results. Reset the inputs and run again. |
+| 4:00–5:00 | Explain the fixture uses one modeled minute per source unit and assumes ten interchangeable machines. Discuss the route or calendar you would ask the MIM planner to verify first. |
 
 ## Unseeded narration
 

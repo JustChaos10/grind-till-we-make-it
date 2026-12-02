@@ -245,7 +245,7 @@ export function Gantt({
       <div className="sr-only" role="status">
         {selectionUnavailable && 'The selected operation is no longer available in this schedule.'}
       </div>
-      <div className="gantt-controls" aria-label="Timeline filters">
+      <div className="gantt-controls" role="group" aria-label="Timeline filters">
         <label>
           Stage
           <select
