@@ -153,6 +153,45 @@ def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypat
     assert cnc["resource_id"] == locked_resource_id
     assert cnc["start_hour"] >= 12
 
+    outage = {
+        "resource_id": locked_resource_id,
+        "start_hour": cnc["start_hour"] - 0.25,
+        "end_hour": cnc["end_hour"] + 1,
+    }
+    with sqlite3.connect(database_path) as connection:
+        calendar = connection.execute(
+            "SELECT blackout_windows FROM resources WHERE id = ?", (locked_resource_id,)
+        ).fetchone()
+    changed = client.post(
+        "/api/schedule/simulate", json={"resource_outages": [outage], "time_limit_seconds": 0.1}
+    )
+    assert changed.status_code == 200, changed.text
+    result = changed.json()
+    assert result["scenario_inputs"]["resource_outages"] == [outage]
+    assert result["provenance"]["input_snapshot_id"] == response.json()["provenance"]["input_snapshot_id"]
+    assert all(
+        operation["end_hour"] <= outage["start_hour"] or operation["start_hour"] >= outage["end_hour"]
+        for operation in result["gantt"]
+        if operation["resource_id"] == locked_resource_id
+    )
+    assert any(
+        operation["work_order_id"] == locked_order_id
+        and operation["resource_id"] == locked_resource_id
+        and operation["start_hour"] >= outage["end_hour"]
+        for operation in result["gantt"]
+    )
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT blackout_windows FROM resources WHERE id = ?", (locked_resource_id,)
+        ).fetchone() == calendar
+    for inputs in (
+        {"resource_outages": [{**outage, "end_hour": outage["start_hour"]}]},
+        {"resource_outages": [{**outage, "start_hour": outage["start_hour"] + 0.1}]},
+        {"resource_outages": [{**outage, "resource_id": "missing-machine"}]},
+        {"resource_outages": [outage], "down_resource_ids": [locked_resource_id]},
+    ):
+        assert client.post("/api/schedule/simulate", json=inputs).status_code == 422
+
 
 def test_incomplete_part_master_is_rejected_before_solver_runs(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)

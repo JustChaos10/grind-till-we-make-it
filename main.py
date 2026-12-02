@@ -17,13 +17,13 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
 from database import get_session, init_db
-from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
+from domain import ALLOYS, SEGMENTS, TICKS_PER_HOUR, OrderSpec, STAGES
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
@@ -31,7 +31,7 @@ from published_schedules import PublishedScheduleInput, router as published_sche
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, MAX_TIME_TICKS, OBJECTIVE_WEIGHTS,
     ObjectiveProfile, SchedulingError, solve as run_solver,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
@@ -93,8 +93,21 @@ class OptimizeRequest(StrictModel):
     objective_profile: ObjectiveProfile = "balanced"
 
 
+class ResourceOutage(StrictModel):
+    resource_id: str = Field(min_length=1, max_length=80)
+    start_hour: float = Field(ge=0, lt=MAX_TIME_TICKS / TICKS_PER_HOUR, multiple_of=1 / TICKS_PER_HOUR)
+    end_hour: float = Field(gt=0, le=MAX_TIME_TICKS / TICKS_PER_HOUR, multiple_of=1 / TICKS_PER_HOUR)
+
+    @model_validator(mode="after")
+    def end_follows_start(self) -> ResourceOutage:
+        if self.end_hour <= self.start_hour:
+            raise ValueError("Outage end must be after its start")
+        return self
+
+
 class ScenarioRequest(StrictModel):
     down_resource_ids: list[str] = Field(default_factory=list)
+    resource_outages: list[ResourceOutage] = Field(default_factory=list, max_length=50)
     rush_order_ids: list[str] = Field(default_factory=list)
     demand_spike_pct: float = Field(default=0.0, ge=0.0, le=300.0)
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
@@ -805,6 +818,25 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
     if unavailable_orders:
         raise HTTPException(status_code=422, detail=f"Unschedulable rush_order_ids: {unavailable_orders}")
 
+    active_resource_ids = {resource.id for resource in resources if resource.status == "ACTIVE"}
+    outage_windows: dict[str, list[list[float]]] = {}
+    for index, outage in enumerate(request.resource_outages):
+        if outage.resource_id not in active_resource_ids or outage.resource_id in request.down_resource_ids:
+            raise HTTPException(status_code=422, detail=[{
+                "loc": ["body", "resource_outages", index, "resource_id"],
+                "msg": "Choose an active machine without a full-horizon outage",
+            }])
+        outage_windows.setdefault(outage.resource_id, []).append([outage.start_hour, outage.end_hour])
+    scenario_resources = [
+        Resource(
+            id=resource.id, name=resource.name, stage=resource.stage, plant=resource.plant,
+            capacity_units=resource.capacity_units, alloy_compatibility=resource.alloy_compatibility,
+            recipe_compatibility=resource.recipe_compatibility, setup_changeover_mins=resource.setup_changeover_mins,
+            status=resource.status, blackout_windows=[*(resource.blackout_windows or []), *outage_windows[resource.id]],
+        ) if resource.id in outage_windows else resource
+        for resource in resources
+    ]
+
     original_specs = _order_specs(work_orders)
     rush_ids = set(request.rush_order_ids)
     factor = 1.0 + request.demand_spike_pct / 100.0
@@ -830,7 +862,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
             ),
             _timed_schedule(
-                run_solver, scenario_specs, resources, part_map,
+                run_solver, scenario_specs, scenario_resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
                 objective_profile=request.objective_profile,
@@ -846,7 +878,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
         scenario,
         scenario_specs,
         parts,
-        resources,
+        scenario_resources,
         unavailable_resource_ids=set(request.down_resource_ids),
     )
 
@@ -885,6 +917,8 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
                        "scenario_cp_sat_status": scenario.metrics["cp_sat_status"]},
         "scenario_inputs": {
             "down_resource_ids": request.down_resource_ids,
+            **({"resource_outages": [outage.model_dump() for outage in request.resource_outages]}
+               if request.resource_outages else {}),
             "rush_order_ids": request.rush_order_ids,
             "demand_spike_pct": request.demand_spike_pct,
         },

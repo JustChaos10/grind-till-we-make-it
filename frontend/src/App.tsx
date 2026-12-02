@@ -47,6 +47,7 @@ type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
 type ScenarioInputs = {
   downId: string
+  outage: { start: string; end: string } | null
   rushId: string
   demand: number
   objectiveProfile: ObjectiveProfile
@@ -157,6 +158,7 @@ function App() {
   const [optimizationFailed, setOptimizationFailed] = useState(false)
   const [scenarioFailed, setScenarioFailed] = useState(false)
   const [downId, setDownId] = useState('')
+  const [outage, setOutage] = useState<ScenarioInputs['outage']>(null)
   const [rushId, setRushId] = useState('')
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
@@ -221,10 +223,24 @@ function App() {
         return order ? `${order.wo_number} (${id})` : id
       })
       .join(', ') || 'none'
-  const scenarioInputs = { downId, rushId, demand, objectiveProfile: scenarioProfile }
+  const scenarioInputs = { downId, outage, rushId, demand, objectiveProfile: scenarioProfile }
+  const outageStart = Number(outage?.start)
+  const outageEnd = Number(outage?.end)
+  const invalidOutage = Boolean(
+    outage &&
+    (!outage.start ||
+      !outage.end ||
+      !Number.isInteger(outageStart * 4) ||
+      !Number.isInteger(outageEnd * 4) ||
+      outageStart < 0 ||
+      outageEnd > 1000 ||
+      outageEnd <= outageStart),
+  )
   const scenarioIsStale = Boolean(
     scenarioRun &&
     (scenarioRun.inputs.downId !== downId ||
+      scenarioRun.inputs.outage?.start !== outage?.start ||
+      scenarioRun.inputs.outage?.end !== outage?.end ||
       scenarioRun.inputs.rushId !== rushId ||
       scenarioRun.inputs.demand !== demand ||
       scenarioRun.inputs.objectiveProfile !== scenarioProfile),
@@ -367,7 +383,8 @@ function App() {
       scheduleRequestInFlight.current ||
       orders.length === 0 ||
       missingDownSelection ||
-      missingRushSelection
+      missingRushSelection ||
+      invalidOutage
     )
       return
     scheduleRequestInFlight.current = true
@@ -382,7 +399,13 @@ function App() {
       const result = await api<Simulation>('/api/schedule/simulate', {
         method: 'POST',
         body: JSON.stringify({
-          down_resource_ids: submittedInputs.downId ? [submittedInputs.downId] : [],
+          down_resource_ids:
+            submittedInputs.downId && !submittedInputs.outage ? [submittedInputs.downId] : [],
+          ...(submittedInputs.outage && {
+            resource_outages: [
+              { resource_id: submittedInputs.downId, start_hour: outageStart, end_hour: outageEnd },
+            ],
+          }),
           rush_order_ids: submittedInputs.rushId ? [submittedInputs.rushId] : [],
           demand_spike_pct: submittedInputs.demand,
           time_limit_seconds: 3,
@@ -413,7 +436,12 @@ function App() {
           const field =
             Array.isArray(entry.loc) &&
             entry.loc.find((part: unknown) =>
-              ['down_resource_ids', 'rush_order_ids', 'demand_spike_pct'].includes(String(part)),
+              [
+                'down_resource_ids',
+                'resource_outages',
+                'rush_order_ids',
+                'demand_spike_pct',
+              ].includes(String(part)),
             )
           const message =
             typeof entry.msg === 'string'
@@ -451,6 +479,7 @@ function App() {
 
   function resetScenarioInputs() {
     setDownId('')
+    setOutage(null)
     setRushId('')
     setDemand(0)
     setScenarioProfile('balanced')
@@ -1179,7 +1208,9 @@ function App() {
                       value={downId}
                       onChange={(e) => {
                         setDownId(e.target.value)
+                        if (!e.target.value) setOutage(null)
                         clearScenarioFieldError('down_resource_ids')
+                        clearScenarioFieldError('resource_outages')
                       }}
                     >
                       <option value="">No machine outage</option>
@@ -1196,7 +1227,7 @@ function App() {
                     <ChevronDown size={15} />
                   </div>
                   <p className="field-help" id="machine-down-help">
-                    Select up to one active resource. It is removed from the scenario schedule.
+                    Select an active machine to simulate a full or timed outage.
                   </p>
                   {(fieldErrors.down_resource_ids || missingDownSelection) && (
                     <p className="field-error" id="machine-down-error">
@@ -1205,6 +1236,62 @@ function App() {
                         ? 'This machine is no longer available. Choose another option.'
                         : fieldErrors.down_resource_ids}
                     </p>
+                  )}
+                  {downId && (
+                    <label className="field-label scenario-outage-toggle">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(outage)}
+                        onChange={(event) => {
+                          setOutage(event.target.checked ? { start: '', end: '' } : null)
+                          clearScenarioFieldError('resource_outages')
+                        }}
+                      />
+                      Limit outage to a time window
+                    </label>
+                  )}
+                  {outage && (
+                    <>
+                      <div className="scenario-outage-hours">
+                        {(['start', 'end'] as const).map((endpoint) => (
+                          <label className="field-label" key={endpoint}>
+                            {endpoint === 'start' ? 'Outage start hour' : 'Outage end hour'}
+                            <input
+                              value={outage[endpoint]}
+                              type="number"
+                              min={0}
+                              max={1000}
+                              step={0.25}
+                              aria-invalid={Boolean(
+                                (invalidOutage && outage.start && outage.end) ||
+                                fieldErrors.resource_outages,
+                              )}
+                              aria-describedby={
+                                fieldErrors.resource_outages ||
+                                (invalidOutage && outage.start && outage.end)
+                                  ? 'outage-hours-help outage-hours-error'
+                                  : 'outage-hours-help'
+                              }
+                              onChange={(event) => {
+                                setOutage({ ...outage, [endpoint]: event.target.value })
+                                clearScenarioFieldError('resource_outages')
+                              }}
+                            />
+                          </label>
+                        ))}
+                      </div>
+                      <p className="field-help" id="outage-hours-help">
+                        Enter hours from the start of the model. Use 15-minute steps from 0 to
+                        1,000, with the end after the start.
+                      </p>
+                      {(fieldErrors.resource_outages ||
+                        (invalidOutage && outage.start && outage.end)) && (
+                        <p className="field-error" id="outage-hours-error">
+                          {fieldErrors.resource_outages ||
+                            'Enter a valid start and end hour using the limits above.'}
+                        </p>
+                      )}
+                    </>
                   )}
                   <label className="field-label" htmlFor="rush-order">
                     Priority rush order
@@ -1339,7 +1426,8 @@ function App() {
                         busy !== null ||
                         orders.length === 0 ||
                         missingDownSelection ||
-                        missingRushSelection
+                        missingRushSelection ||
+                        invalidOutage
                       }
                     >
                       <Zap size={15} fill="currentColor" />
@@ -1398,8 +1486,16 @@ function App() {
                           <b>Scenario inputs returned by the API</b>
                           <small>
                             Resource outages:{' '}
-                            {describeResources(simulation.scenario_inputs.down_resource_ids)} ·
-                            Priority orders:{' '}
+                            {[
+                              ...(simulation.scenario_inputs.down_resource_ids.length
+                                ? [describeResources(simulation.scenario_inputs.down_resource_ids)]
+                                : []),
+                              ...(simulation.scenario_inputs.resource_outages ?? []).map(
+                                (window) =>
+                                  `${describeResources([window.resource_id])}, hours ${window.start_hour}–${window.end_hour}`,
+                              ),
+                            ].join(', ') || describeResources([])}{' '}
+                            · Priority orders:{' '}
                             {describeOrders(simulation.scenario_inputs.rush_order_ids)} · Demand
                             increase: {simulation.scenario_inputs.demand_spike_pct}%
                           </small>
@@ -1407,6 +1503,12 @@ function App() {
                             Submitted inputs: Resource outage:{' '}
                             {describeResources(
                               scenarioRun?.inputs.downId ? [scenarioRun.inputs.downId] : [],
+                            )}
+                            {scenarioRun?.inputs.outage && (
+                              <>
+                                , hours {scenarioRun.inputs.outage.start}–
+                                {scenarioRun.inputs.outage.end}
+                              </>
                             )}{' '}
                             · Priority order:{' '}
                             {describeOrders(
@@ -1585,7 +1687,8 @@ function App() {
                         <div>
                           <b>How to read this</b>
                           <small>
-                            {simulation.scenario_inputs.down_resource_ids.length
+                            {simulation.scenario_inputs.down_resource_ids.length ||
+                            simulation.scenario_inputs.resource_outages?.length
                               ? 'The API reports resource outages for this scenario. '
                               : 'The API reports no resource outage for this scenario. '}
                             The simulation does not update source work orders.

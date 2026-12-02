@@ -114,11 +114,15 @@ export type OptimizeResponse = {
   why_late: { baseline: LateOrder[]; optimized: LateOrder[] }
 }
 
+export type ResourceOutage = { resource_id: string; start_hour: number; end_hour: number }
+
 export type ScenarioRequest = {
   down_resource_ids: string[]
+  resource_outages?: ResourceOutage[]
   rush_order_ids: string[]
   demand_spike_pct: number
   time_limit_seconds: number
+  objective_profile?: ObjectiveProfile
 }
 
 export type DueDateImpact = {
@@ -141,6 +145,7 @@ export type ScenarioResponse = {
   }
   scenario_inputs: {
     down_resource_ids: string[]
+    resource_outages?: ResourceOutage[]
     rush_order_ids: string[]
     demand_spike_pct: number
   }

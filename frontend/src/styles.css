@@ -1359,6 +1359,28 @@ a {
 .solver-objective .select-wrap {
   margin-top: 8px;
 }
+.scenario-outage-toggle {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+}
+
+.scenario-outage-hours {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.75rem;
+}
+
+.scenario-outage-hours input {
+  display: block;
+  width: 100%;
+  min-height: 2.75rem;
+  margin-top: 0.25rem;
+  padding: 0.5rem;
+  font: inherit;
+}
+
 .field-help {
   font-size: var(--font-size-secondary);
   color: var(--muted);

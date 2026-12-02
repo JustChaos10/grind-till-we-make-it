@@ -167,6 +167,7 @@ Request:
 ```ts
 type ScenarioRequest = {
   down_resource_ids: string[]
+  resource_outages?: { resource_id: string; start_hour: number; end_hour: number }[]
   rush_order_ids: string[]
   demand_spike_pct: number      // 0 to 300
   time_limit_seconds: number    // 0.1 to 5
@@ -185,6 +186,8 @@ Example safe no-change request:
 ```
 
 The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rounds up. Eligible rush orders become priority 5 and get a due time capped at 24 relative hours. The API returns HTTP 422 for unknown, completed and quality-hold rush order IDs. It excludes down resources and preserves resource assignment and lock time for locked work in progress.
+
+Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 through 10.5 on the model clock. Each interval must use 15-minute steps within hours 0 to 1,000 and reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 intervals, and Scenario Lab exposes one interval for the selected machine.
 
 Response:
 
@@ -205,6 +208,7 @@ type DueDateImpact = {
 type ScenarioResponse = {
   scenario_inputs: {
     down_resource_ids: string[]
+    resource_outages?: { resource_id: string; start_hour: number; end_hour: number }[]
     rush_order_ids: string[]
     demand_spike_pct: number
   }

@@ -2,6 +2,7 @@
 
 ## Current state
 
+- Scenario Lab can simulate a timed outage on an active machine in 15-minute steps. The modified run respects the outage, existing machine calendar, and resource locks. The reference run uses the original snapshot. Verified with 58 backend tests, 77 frontend tests, and a production build exercised in Edge against the API and temporary synthetic data.
 - Optimize and Scenario Lab offer three solver objectives. Run details and saved history show the objective weights, CP-SAT score and best bound, and the relative gap when the solver produced a schedule. Scenario reference and modified runs use the same objective. The populated Edge check passed with an alternate objective, along with 58 backend and 77 frontend tests.
 
 - A planner can select a saved run as the comparison reference and download a run’s operations as CSV. The comparison shows order and stage coverage across both runs. It reports completion differences for matching stages on the same verified snapshot and time origin. Older runs can still be downloaded. The populated Edge check passed for selecting two versions and downloading the selected run’s CSV.

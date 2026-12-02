@@ -231,6 +231,13 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     record(value) &&
     record(value.scenario_inputs) &&
     strings(value.scenario_inputs.down_resource_ids) &&
+    (value.scenario_inputs.resource_outages === undefined ||
+      list(
+        value.scenario_inputs.resource_outages,
+        (outage) =>
+          fields(outage, ['resource_id'], string) &&
+          fields(outage, ['start_hour', 'end_hour'], number),
+      )) &&
     strings(value.scenario_inputs.rush_order_ids) &&
     number(value.scenario_inputs.demand_spike_pct) &&
     metrics(value.reference_metrics) &&

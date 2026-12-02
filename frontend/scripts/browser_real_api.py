@@ -44,7 +44,7 @@ def capture_screen(page, screenshots, name):
         page.screenshot(path=str(screenshots / f'{name}.png'), full_page=True)
 
 
-def run_scenario(page, down_resource_ids, *, objective="balanced"):
+def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None):
     with page.expect_response(
         lambda response: response.url.endswith('/api/schedule/simulate') and response.request.method == 'POST',
         timeout=120000,
@@ -54,17 +54,25 @@ def run_scenario(page, down_resource_ids, *, objective="balanced"):
     response = result.value
     assert response.ok, f'Scenario request failed with HTTP {response.status}.'
     scenario = response.json()
-    assert scenario['scenario_inputs'] == {
+    expected = {
         'down_resource_ids': down_resource_ids,
         'rush_order_ids': [],
         'demand_spike_pct': 0,
-    }, 'The API returned different inputs from those submitted.'
+    }
+    if resource_outages:
+        expected['resource_outages'] = resource_outages
+    assert scenario['scenario_inputs'] == expected, 'The API returned different inputs from those submitted.'
     assert scenario['gantt'], 'The API returned no scenario operations.'
     for run in ('reference', 'scenario'):
         assert scenario['provenance'][run]['objective_profile'] == objective
     assert all(operation['resource_id'] not in down_resource_ids for operation in scenario['gantt']), (
         'The scenario assigned an operation to an unavailable resource.'
     )
+    for outage in resource_outages or ():
+        assert all(
+            operation['end_hour'] <= outage['start_hour'] or operation['start_hour'] >= outage['end_hour']
+            for operation in scenario['gantt'] if operation['resource_id'] == outage['resource_id']
+        ), 'An operation overlaps a timed outage on its resource.'
     expect(page.get_by_role('status', name='Scenario run status')).to_have_text(
         'Simulation complete. Results are available below.',
     )
@@ -292,6 +300,20 @@ def check_public_scenario_retry(page, public_orders):
     finally:
         session.detach()
     print('PASS: scenario API error uses an assertive alert and a successful retry announces completion.')
+
+
+def check_timed_outage(page):
+    machine = page.get_by_label('Machine unavailable')
+    machine.select_option(index=1)
+    resource_id = machine.input_value()
+    page.get_by_role('checkbox', name='Limit outage to a time window').check()
+    page.get_by_label('Outage start hour').fill('0.25')
+    expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
+    page.get_by_label('Outage end hour').fill('0')
+    expect(page.get_by_text('Enter a valid start and end hour using the limits above.')).to_be_visible()
+    page.get_by_label('Outage end hour').fill('4.5')
+    run_scenario(page, [], resource_outages=[{'resource_id': resource_id, 'start_hour': 0.25, 'end_hour': 4.5}])
+    expect(page.get_by_text('hours 0.25–4.5').first).to_be_visible()
 
 
 def check_schedule_requests(seen, outage_resource_id):
@@ -719,6 +741,7 @@ def main():
                 )
                 check_schedule_requests(seen, args.outage_resource_id)
                 if args.synthetic:
+                    check_timed_outage(page)
                     check_published_comparison(page, api_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                 if public_orders is not None:
