@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can preview ERP CSV imports with the same validation and row outcomes as a live import. The preview leaves factory data and import history intact. Both endpoints enforce the same file and row limits. All 74 backend tests and Ruff passed.
+
 - ERP cancellation updates retain the work-order record and remove it from active WIP, queue, FIFO, optimization and scenario inputs. Omitted status retains the current order state. All 73 backend tests and Ruff passed.
 
 - Timeline operation details and saved schedule operations show local start and end dates when the run records the resource's calendar time zone. The UTC planning clock remains available. All 72 backend and 78 frontend tests, lint, production build, and the populated Edge check passed.

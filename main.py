@@ -11,6 +11,7 @@ import json
 import math
 import os
 import logging
+from itertools import islice
 from time import perf_counter
 import uuid
 from datetime import datetime, timezone
@@ -318,26 +319,41 @@ async def import_published_schedule(request: Request, session: AsyncSession = De
 
 @app.post("/api/import/erp-csv", dependencies=[Depends(require_admin)])
 async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
-    """Import valid ERP work orders from a UTF-8 CSV request body.
+    """Commit valid ERP rows and report the reasons for rejected rows."""
+    return await _reconcile_erp_csv(request, session, preview=False)
 
-    Invalid rows are isolated and returned with row numbers and actionable
-    reasons; valid rows in the same file are committed.
-    """
+
+@app.post("/api/import/erp-csv/preview", dependencies=[Depends(require_admin)])
+async def preview_erp_csv(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    """Check an ERP CSV against the current factory revision without importing it."""
+    return await _reconcile_erp_csv(request, session, preview=True)
+
+
+async def _reconcile_erp_csv(request: Request, session: AsyncSession, *, preview: bool) -> dict:
     body = await _read_import_body(request, "CSV")
     try:
         text_body = body.decode("utf-8-sig")
-        reader = csv.DictReader(io.StringIO(text_body))
+        if "\x00" in text_body:
+            raise HTTPException(status_code=400, detail="CSV must not contain NUL characters")
+        reader = csv.DictReader(io.StringIO(text_body, newline=""), strict=True)
+        headers = reader.fieldnames
     except (UnicodeDecodeError, csv.Error) as exc:
         raise HTTPException(status_code=400, detail=f"Invalid UTF-8 CSV: {exc}") from exc
-    if not reader.fieldnames:
+    if not headers:
         raise HTTPException(status_code=422, detail="CSV must include a header row")
-    normalized_headers = [name.strip().casefold() for name in reader.fieldnames if name is not None]
-    if len(normalized_headers) != len(reader.fieldnames) or len(set(normalized_headers)) != len(normalized_headers):
+    normalized_headers = [name.strip().casefold() for name in headers]
+    if "" in normalized_headers or len(set(normalized_headers)) != len(normalized_headers):
         raise HTTPException(status_code=422, detail="CSV headers must be non-empty and unique")
     required_headers = {"wo_number", "sku_code", "plant", "segment", "alloy_family", "quantity", "due_date_hours", "current_stage"}
     missing_headers = sorted(required_headers - set(normalized_headers))
     if missing_headers:
         raise HTTPException(status_code=422, detail=f"CSV is missing required columns: {', '.join(missing_headers)}")
+    try:
+        rows = list(islice(reader, MAX_ERP_CSV_ROWS + 1))
+    except csv.Error as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid CSV: {exc}") from exc
+    if len(rows) > MAX_ERP_CSV_ROWS:
+        raise HTTPException(status_code=413, detail="CSV exceeds the 10000 row import limit")
 
     def canonical(value: str | None, values: tuple[str, ...]) -> str | None:
         key = (value or "").strip().casefold().replace("_", "-")
@@ -345,9 +361,15 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
 
     recipe_by_alloy = {alloy: RECIPES[alloy] for alloy in ALLOYS}
     recipe_aliases = {recipe.casefold(): recipe for recipe in RECIPES.values()}
-    from factory_import import begin_batch, finish_batch, parse_timestamp
+    from factory_import import begin_batch, finish_batch, parse_timestamp, require_fresh_import_timestamp
 
-    batch = await begin_batch(session, "erp", request.headers.get("x-source-timestamp"))
+    timestamp = request.headers.get("x-source-timestamp")
+    batch = None
+    if preview:
+        source_timestamp = await require_fresh_import_timestamp(session, "erp", timestamp)
+    else:
+        batch = await begin_batch(session, "erp", timestamp)
+        source_timestamp = batch.source_timestamp
     existing_parts = {
         part.sku_code.casefold(): part
         for part in (await session.scalars(select(Part))).all()
@@ -362,9 +384,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
     })
     imported = created = updated = unchanged = 0
     rejected = []
-    for row_number, raw in enumerate(reader, start=2):
-        if row_number > MAX_ERP_CSV_ROWS + 1:
-            raise HTTPException(status_code=413, detail="CSV exceeds the 10000 row import limit")
+    for row_number, raw in enumerate(rows, start=2):
         row = {
             key.strip().casefold(): str(value or "").strip()
             for key, value in raw.items() if key is not None
@@ -382,11 +402,21 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
             errors.append(f"duplicate work-order ID '{wo_number}'")
         if wo_number:
             seen_orders.add(wo_number.casefold())
+        for field, value, limit in (
+            ("wo_number", wo_number, 40),
+            ("sku_code", sku_code, 40),
+            ("part_name", row.get("part_name", ""), 160),
+            ("tool_id", row.get("tool_id", ""), 80),
+        ):
+            if len(value) > limit:
+                errors.append(f"{field} must have at most {limit} characters")
         quantity_text = row.get("quantity", "")
         try:
             quantity = int(quantity_text)
             if quantity <= 0:
                 errors.append("quantity must be greater than zero")
+            elif quantity > 2_147_483_647:
+                errors.append("quantity must be at most 2147483647")
         except (TypeError, ValueError):
             quantity = 0
             errors.append("quantity must be a positive integer")
@@ -511,7 +541,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
                 queue_entered_at = parse_timestamp(row["queue_entered_at"], "queue_entered_at")
             except HTTPException as exc:
                 errors.append(exc.detail)
-            if queue_entered_at and batch.source_timestamp and queue_entered_at > batch.source_timestamp:
+            if queue_entered_at and source_timestamp and queue_entered_at > source_timestamp:
                 errors.append("queue_entered_at must be at or before X-Source-Timestamp")
         if existing_order and existing_order.current_stage == stage and existing_order.plant == plant:
             recorded_entry = existing_order.queue_entered_at
@@ -533,7 +563,8 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
         if status not in ORDER_STATUSES:
             errors.append(f"status must be one of: {', '.join(sorted(ORDER_STATUSES))}")
         if errors:
-            logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
+            if batch is not None:
+                logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
             continue
 
@@ -551,28 +582,33 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
                 process_route=process_route,
                 tool_id=row.get("tool_id") or None,
             )
-            session.add(part)
+            if batch is not None:
+                session.add(part)
             existing_parts[sku_code.casefold()] = part
         values = dict(part_id=part.id, plant=plant, quantity=quantity,
                       due_date_hours=due, priority=priority, current_stage=stage,
                       status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at)
         if existing_order:
             if any(getattr(existing_order, key) != value for key, value in values.items()):
-                for key, value in values.items():
-                    setattr(existing_order, key, value)
+                if batch is not None:
+                    for key, value in values.items():
+                        setattr(existing_order, key, value)
                 updated += 1
             else:
                 unchanged += 1
         else:
-            session.add(WorkOrder(id=f"erp-wo-{uuid.uuid4().hex}", wo_number=wo_number, **values))
+            if batch is not None:
+                session.add(WorkOrder(id=f"erp-wo-{uuid.uuid4().hex}", wo_number=wo_number, **values))
             created += 1
         imported += 1
 
+    result = {"created": created, "updated": updated, "unchanged": unchanged,
+              "rejected": len(rejected), "rejected_rows": rejected}
+    if batch is None:
+        return {**result, "preview": True, "accepted": imported}
     finish_batch(session, batch, created, updated, unchanged, rejected)
     await session.commit()
-    return {"imported": imported, "created": created, "updated": updated,
-            "unchanged": unchanged, "rejected": len(rejected), "rejected_rows": rejected,
-            "batch_id": batch.id}
+    return {**result, "imported": imported, "batch_id": batch.id}
 
 
 @app.post("/api/import/resources", dependencies=[Depends(require_admin)])

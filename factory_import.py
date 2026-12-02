@@ -54,11 +54,11 @@ async def lock_factory(session, *, write=False):
         raise HTTPException(status_code=503, detail="Factory locking is not supported by this database")
 
 
-async def begin_batch(session, source, timestamp):
+async def require_fresh_import_timestamp(session, source, timestamp, *, write=False):
     stamp = parse_timestamp(timestamp)
     if not stamp and os.getenv("APP_ENV", "development").lower() == "production":
         raise HTTPException(status_code=422, detail="X-Source-Timestamp is required in production")
-    await lock_factory(session, write=True)
+    await lock_factory(session, write=write)
     previous = (await session.scalars(select(ImportBatch).where(
         ImportBatch.source == source,
         (ImportBatch.created + ImportBatch.updated + ImportBatch.unchanged) > 0,
@@ -71,6 +71,11 @@ async def begin_batch(session, source, timestamp):
             old = old.replace(tzinfo=timezone.utc)
         if stamp and stamp <= old:
             raise HTTPException(status_code=409, detail="Source timestamp must be newer than the last accepted import")
+    return stamp
+
+
+async def begin_batch(session, source, timestamp):
+    stamp = await require_fresh_import_timestamp(session, source, timestamp, write=True)
     return ImportBatch(id=str(uuid.uuid4()), source=source, received_at=datetime.now(timezone.utc),
                        source_timestamp=stamp, created=0, updated=0, unchanged=0, rejected=0, rejected_rows=[])
 

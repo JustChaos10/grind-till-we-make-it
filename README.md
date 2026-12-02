@@ -69,6 +69,7 @@ curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true"
 - `POST /api/schedule/optimize` compares baseline and optimized schedules and persists both runs.
 - `POST /api/schedule/simulate` evaluates a downtime, rush-order, or demand scenario without persisting it.
 - `POST /api/import/erp-csv` imports valid work orders from a `text/csv` request body and reports rejected rows with row numbers and reasons.
+- `POST /api/import/erp-csv/preview` checks the same body and source timestamp against the current factory data. It reports counts and row errors without writing work orders, parts or batch history.
 
 Example local request:
 
@@ -148,6 +149,8 @@ Bootstrap an empty database with `POST /api/import/resources`, sending `applicat
 Use actual resource IDs, names, plants, stage, capacity, alloy and recipe qualifications, and setup times for each plant. The supported stages, alloys, and recipe IDs are defined in `domain.py` and `seed.py`; unmodeled values require a model change. Existing resource plant and stage cannot be changed through import. This endpoint does not replace omitted resources or calendars. Upload absolute blackout windows separately through `POST /api/import/calendar`, for example `{"rows":[{"resource_id":"press-1","blackout_windows":[[8,16]]}]}`. An empty windows array clears the resource calendar. ERP CSV then adds or updates work orders by work-order number; omitted orders are not deleted. Import responses list accepted counts and rejected rows.
 
 To cancel an order, send its row in a newer ERP CSV with `status=CANCELLED` or `status=CANCELED`. The work-order detail remains available with the canonical `CANCELLED` status. New schedules, active queues, and scenario picks exclude the order. A blank or omitted status preserves the recorded status of an existing order.
+
+Use the admin preview endpoint before submitting an unfamiliar file. A successful preview returns `preview: true`, `accepted`, `created`, `updated`, `unchanged`, `rejected` and `rejected_rows`. The import checks the data and timestamp again at submission. A newer source batch can change the outcome between preview and import.
 
 `GET /api/import/freshness` shows batch IDs, source and receipt times, and counts. It returns the latest 100 batches by default. Use `source=erp`, `source=calendar`, or `source=resources` to filter, and `limit` and `offset` to page through results. Administrators can use `GET /api/import/batches/{batch_id}/rejections` with `limit` and `offset` to retrieve up to 100 row errors per page. Import timestamps are source watermarks. Check them against the expected delivery time for each source.
 

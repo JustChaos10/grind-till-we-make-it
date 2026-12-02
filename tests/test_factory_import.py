@@ -33,6 +33,58 @@ def test_erp_repeat_updates_and_rejects_duplicates(client):
     assert stale.status_code == 409
 
 
+def test_erp_csv_preview_matches_import_and_keeps_factory_revision(client, monkeypatch):
+    assert client.post("/api/seed").status_code == 200
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "test-planner")
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin")
+    planner = {"Authorization": "Bearer test-planner"}
+    admin = {"Authorization": "Bearer test-admin"}
+    import_url = "/api/import/erp-csv"
+    preview_url = f"{import_url}/preview"
+    history_url = "/api/import/freshness?source=erp"
+    columns = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+    first_row = "PREVIEW-EXISTING,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+    first = client.post(import_url, headers={**admin, "X-Source-Timestamp": "2026-01-02T00:00:00Z"},
+                        content=columns + first_row)
+    assert first.status_code == 200, first.text
+    history = client.get(history_url, headers=planner).json()
+    metadata = client.get("/api/factory/metadata", headers=planner).json()
+
+    next_columns = columns.rstrip() + ",process_route,requires_machining,finishing_cycle_mins\n"
+    body = next_columns + first_row.rstrip().replace(",10,80,", ",12,80,") + ",,true,\n"
+    body += "PREVIEW-NEW-1,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
+    body += "PREVIEW-NEW-2,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
+    body += "PREVIEW-BAD,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,2147483648,80,Finishing,Finishing,false,5\n"
+    headers = {**admin, "X-Source-Timestamp": "2026-01-03T00:00:00Z"}
+    assert client.post(preview_url, content=body).status_code == 403
+    assert client.post(preview_url, headers=planner, content=body).status_code == 403
+    assert client.post(preview_url, headers=admin, content=body).status_code == 422
+    for endpoint in (preview_url, import_url):
+        malformed = client.post(endpoint, headers=headers, content=next_columns + '"unterminated')
+        assert malformed.status_code == 400, malformed.text
+
+    preview = client.post(preview_url, headers=headers, content=body)
+    assert preview.status_code == 200, preview.text
+    expected = {
+        "created": 2, "updated": 1, "unchanged": 0, "rejected": 1,
+        "rejected_rows": [{"row": 5, "work_order_id": "PREVIEW-BAD", "errors": ["quantity must be at most 2147483647"]}],
+    }
+    assert preview.json() == {"preview": True, "accepted": 3, **expected}
+    assert client.get(history_url, headers=planner).json() == history
+    assert client.get("/api/factory/metadata", headers=planner).json() == metadata
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute("SELECT quantity FROM work_orders WHERE wo_number = 'PREVIEW-EXISTING'").fetchone() == (10,)
+        assert connection.execute("SELECT id FROM parts WHERE sku_code = 'PREVIEW-SKU'").fetchone() is None
+
+    committed = client.post(import_url, headers=headers, content=body)
+    assert committed.status_code == 200, committed.text
+    new_batch = committed.json()["batch_id"]
+    assert committed.json() == {"imported": 3, "batch_id": new_batch, **expected}
+    assert client.get(history_url, headers=planner).json()["batches"][0]["id"] == new_batch
+    assert client.post(preview_url, headers=headers, content=body).status_code == 409
+
+
 def test_erp_queue_entry_timestamp_follows_the_current_stage(client):
     assert client.post("/api/seed").status_code == 200
     headers = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"
