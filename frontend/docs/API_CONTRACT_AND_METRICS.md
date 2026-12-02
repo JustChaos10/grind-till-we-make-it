@@ -242,6 +242,13 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 
 `POST /api/import/erp-csv` requires administrator access and a CSV request body. It returns `imported`, `rejected`, `rejected_rows`; validation can reject individual records. **Never implement a public browser upload that exposes an administrator bearer token.** Treat UI import as blocked pending approved secure server-side integration.
 
+### Factory-published plan comparison
+
+- `POST /api/import/published-schedules` requires the administrator token. Send `schedule_id` from a saved optimized run, `source_system`, `source_revision`, `planning_origin` and `operations`. Each operation has `wo_number`, `stage`, `starts_at` and `ends_at`. Send timestamps with a UTC offset. A source revision can be imported once per input fingerprint.
+- The person preparing the import must supply the actual calendar time that corresponds to model hour zero. Use the same work-order identifiers and stage names as the selected model run.
+- `GET /api/published-schedules?schedule_id=…` lists plans for the run’s input fingerprint. `GET /api/published-schedules/{plan_id}/compare?schedule_id=…` returns coverage counts and paginated order results. Both routes accept `offset` and `limit`.
+- Completion is the last operation end per order. The delta subtracts the published completion hour from the optimized completion hour. A delta is available only when the stage counts match for the order. Orders with missing or mismatched coverage have separate statuses.
+
 ## G. Metrics: precise definitions and recommended copy
 
 | Backend field | Actual definition in code | Recommended UI title | Common misinterpretation to prevent |

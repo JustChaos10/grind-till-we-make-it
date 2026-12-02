@@ -17,7 +17,7 @@ from typing import Annotated
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +27,7 @@ from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from solver import CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, SchedulingError, solve as run_solver
@@ -156,6 +157,7 @@ async def require_admin(
 
 from provenance import factory_fingerprint, router as provenance_router  # noqa: E402
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
+app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
 
 
 @app.get("/health")
@@ -197,6 +199,16 @@ async def _read_import_body(request: Request, label: str) -> bytes:
             raise HTTPException(status_code=413, detail=message)
         body.extend(chunk)
     return bytes(body)
+
+
+@app.post("/api/import/published-schedules", status_code=201, dependencies=[Depends(require_admin)])
+async def import_published_schedule(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+    body = await _read_import_body(request, "Published schedule")
+    try:
+        payload = PublishedScheduleInput.model_validate_json(body)
+    except ValidationError as exc:
+        raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
+    return await save_published_schedule(session, payload)
 
 
 @app.post("/api/import/erp-csv", dependencies=[Depends(require_admin)])

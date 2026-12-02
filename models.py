@@ -5,7 +5,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -99,6 +99,22 @@ class ScheduledOperation(Base):
     batch_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
     is_late: Mapped[bool] = mapped_column(Boolean, default=False)
     delay_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class PublishedSchedule(Base):
+    __tablename__ = "published_schedules"
+    __table_args__ = (
+        UniqueConstraint("input_snapshot_id", "source_system", "source_revision",
+                         name="uq_published_schedules_source"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
+    input_snapshot_id: Mapped[str] = mapped_column(String(71), index=True)
+    source_system: Mapped[str] = mapped_column(String(100))
+    source_revision: Mapped[str] = mapped_column(String(160))
+    planning_origin: Mapped[str] = mapped_column(String(40))
+    imported_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    operations: Mapped[list[dict]] = mapped_column(JSON)
 
 
 class SolveRequest(Base):

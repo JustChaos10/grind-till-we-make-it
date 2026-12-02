@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, fmt, solverSummary } from './api'
+import { PublishedComparison } from './PublishedComparison'
 import type { InputProvenance, SolverProvenance } from './types'
 
 type Order = {
@@ -227,6 +228,9 @@ export function DataDetails() {
                 <code style={{ overflowWrap: 'anywhere' }}>{detail.input_snapshot_id}</code>
               </dd>
             </dl>
+          )}
+          {detail.mode === 'INDOFLOW_OPTIMIZED' && detail.input_snapshot_id && (
+            <PublishedComparison key={detail.id} scheduleId={detail.id} />
           )}
           <div
             className="late-table"

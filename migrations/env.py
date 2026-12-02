@@ -8,6 +8,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from database import DATABASE_URL
+from factory_import import ImportBatch
 from models import Base
 
 config = context.config
@@ -15,6 +16,7 @@ config.set_main_option("sqlalchemy.url", DATABASE_URL.replace("%", "%%"))
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 target_metadata = Base.metadata
+assert ImportBatch.metadata is target_metadata
 
 
 def run_migrations_offline() -> None:

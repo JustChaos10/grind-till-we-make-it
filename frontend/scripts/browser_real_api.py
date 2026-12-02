@@ -10,6 +10,7 @@ Starts private API/Vite processes on ephemeral ports. A historical source is ope
 """
 import argparse
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -155,6 +156,52 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         session.detach()
         method = comparison['comparison']['optimized']['provenance']['method']
         print(f'PASS: all {len(public_orders)} public orders appear once in all four plans; optimizer: {method}')
+    return comparison
+
+
+def check_published_comparison(page, api_url, allowed, comparison):
+    schedule_id = comparison['comparison']['optimized']['schedule_version_id']
+    optimized = comparison['gantt']['optimized']
+    order_number = min(operation['wo_number'] for operation in optimized)
+    origin = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    operations = [
+        {
+            'wo_number': operation['wo_number'],
+            'stage': operation['stage'],
+            'starts_at': (origin + timedelta(hours=operation['start_hour'] + 2)).isoformat(),
+            'ends_at': (origin + timedelta(hours=operation['end_hour'] + 2)).isoformat(),
+        }
+        for operation in optimized if operation['wo_number'] == order_number
+    ]
+    operations.append({**operations[0], 'wo_number': 'EXTERNAL-ONLY'})
+    request = urllib.request.Request(
+        f'{api_url}/api/import/published-schedules',
+        data=json.dumps({
+            'schedule_id': schedule_id, 'source_system': 'Synthetic published plan',
+            'source_revision': 'Shift A', 'planning_origin': origin.isoformat(), 'operations': operations,
+        }).encode(),
+        headers={'Content-Type': 'application/json'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert response.status == 201
+        plan_id = json.load(response)['id']
+    allowed.update({
+        ('GET', '/api/schedules?offset=0&limit=50'),
+        ('GET', f'/api/schedules/{schedule_id}'),
+        ('GET', f'/api/published-schedules?schedule_id={schedule_id}&offset=0'),
+        ('GET', f'/api/published-schedules/{plan_id}/compare?schedule_id={schedule_id}&offset=0'),
+    })
+    page.get_by_role('button', name='Load saved schedules').click()
+    page.get_by_role('button', name=schedule_id, exact=False).click()
+    page.get_by_role('button', name='Find published plans').click()
+    expect(page.get_by_role('combobox', name='Published plan', exact=True)).to_have_value(plan_id)
+    page.get_by_role('button', name='Compare published plan').click()
+    region = page.get_by_role('region', name='Published plan comparison')
+    expect(region.get_by_role('status')).to_contain_text('Earlier 1')
+    expect(region.get_by_role('status')).to_contain_text('Published plan only 1')
+    row = region.get_by_role('row').filter(has=page.get_by_text(order_number, exact=True))
+    expect(row.get_by_role('cell').last).to_have_text('-2')
+    print('PASS: imported published plan source, order coverage and completion delta in saved schedule UI')
 
 
 def check_operation_list(page, order_number):
@@ -634,8 +681,12 @@ def main():
                 screenshots = args.screenshots
                 if args.synthetic and screenshots is None:
                     screenshots = SCREENSHOTS
-                check_populated(page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders)
+                comparison = check_populated(
+                    page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders,
+                )
                 check_schedule_requests(seen, args.outage_resource_id)
+                if args.synthetic:
+                    check_published_comparison(page, api_url, allowed, comparison)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'

@@ -25,6 +25,7 @@ PLANNER_ROUTES = {
     ("GET", "/api/catalog"),
     ("GET", "/api/work-orders"),
     ("GET", "/api/schedules"),
+    ("GET", "/api/published-schedules"),
     ("GET", "/api/provenance/metrics"),
     ("GET", "/api/flow-board"),
     ("GET", "/api/import/freshness"),
@@ -173,7 +174,10 @@ class PlannerWeb:
     async def serve_authenticated(self, scope, receive, secure_send, headers, reject):
         method, path = scope["method"], scope["path"]
         if path.startswith("/api/"):
-            schedule_detail = method == "GET" and re.fullmatch(r"/api/schedules/[A-Za-z0-9_-]{1,128}", path)
+            schedule_detail = method == "GET" and re.fullmatch(
+                r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
+                path,
+            )
             if (method, path) not in PLANNER_ROUTES and not schedule_detail:
                 return await reject(404, "Planner endpoint not found")
             if method == "POST" and (headers.get("origin") != self.origin
