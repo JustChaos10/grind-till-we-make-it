@@ -16,6 +16,16 @@ const utcDateTime = new Intl.DateTimeFormat('en-GB', {
 
 const localFormatters = new Map<string, Intl.DateTimeFormat>()
 
+const observedDateTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'long',
+  timeZone: 'UTC',
+})
+
+export function ObservedTimestamp({ value }: { value: string }) {
+  return <time dateTime={value}>{observedDateTime.format(new Date(value))}</time>
+}
+
 export function LocalOperationTime({
   provenance,
   operation,

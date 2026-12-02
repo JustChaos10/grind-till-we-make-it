@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
-import { api, fmt } from './api'
+import { fmt } from './api'
+import { ObservedTimestamp } from './PlanningClock'
+import { useObservedPage } from './useObservedPage'
 
 type Visit = {
   source: string
@@ -10,48 +11,10 @@ type Visit = {
   queue_hours: number
 }
 
-type HistoryPage = { items: Visit[]; total: number; offset: number; limit: number }
-
-const utc = new Intl.DateTimeFormat(undefined, {
-  dateStyle: 'medium',
-  timeStyle: 'long',
-  timeZone: 'UTC',
-})
-
-export function ObservedTimestamp({ value }: { value: string }) {
-  return <time dateTime={value}>{utc.format(new Date(value))}</time>
-}
-
 export function StageQueueHistory({ orderId }: { orderId: string }) {
-  const [page, setPage] = useState<HistoryPage | null>(null)
-  const [failedOffset, setFailedOffset] = useState<number | null>(null)
-  const [busy, setBusy] = useState(false)
-  const request = useRef<AbortController | null>(null)
-
-  useEffect(() => () => request.current?.abort(), [])
-
-  async function load(offset: number) {
-    request.current?.abort()
-    const controller = new AbortController()
-    request.current = controller
-    setBusy(true)
-    setFailedOffset(null)
-    const query = new URLSearchParams({
-      work_order_id: orderId,
-      offset: String(offset),
-      limit: '10',
-    })
-    try {
-      const result = await api<HistoryPage>(`/api/stage-queue-history?${query}`, {
-        signal: controller.signal,
-      })
-      if (!controller.signal.aborted) setPage(result)
-    } catch {
-      if (!controller.signal.aborted) setFailedOffset(offset)
-    } finally {
-      if (!controller.signal.aborted) setBusy(false)
-    }
-  }
+  const { page, failedOffset, busy, load } = useObservedPage<Visit>('/api/stage-queue-history', {
+    work_order_id: orderId,
+  })
 
   return (
     <div>

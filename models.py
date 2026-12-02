@@ -35,6 +35,25 @@ class Resource(Base):
     status: Mapped[str] = mapped_column(String(16), default="ACTIVE", index=True)
 
 
+class ResourceUtilizationWindow(Base):
+    __tablename__ = "resource_utilization_windows"
+    __table_args__ = (
+        UniqueConstraint("source", "window_id", name="uq_resource_utilization_source_window"),
+        Index("ix_resource_utilization_resource_time", "resource_id", "coverage_start", "id"),
+        CheckConstraint("coverage_start < coverage_end", name="ck_resource_utilization_coverage_order"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String(80))
+    window_id: Mapped[str] = mapped_column(String(120))
+    resource_id: Mapped[str] = mapped_column(ForeignKey("resources.id", ondelete="RESTRICT"))
+    calendar_reference: Mapped[str] = mapped_column(String(120))
+    coverage_start: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    coverage_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    scheduled_windows: Mapped[list[list[str]]] = mapped_column(JSON)
+    running_windows: Mapped[list[list[str]]] = mapped_column(JSON)
+
+
 class Part(Base):
     __tablename__ = "parts"
 

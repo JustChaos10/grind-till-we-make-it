@@ -42,6 +42,7 @@ from solver import (
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
+from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
@@ -227,11 +228,17 @@ from provenance import factory_fingerprint, router as provenance_router, utc_tim
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
 app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)])
+app.include_router(resource_utilization_router, dependencies=[Depends(require_api_access)])
 
 
 @app.post("/api/import/stage-queue-visits", dependencies=[Depends(require_admin)])
 async def save_stage_queue_visits(payload: QueueVisitImport, session: AsyncSession = Depends(get_session)):
     return await import_queue_visits(payload, session)
+
+
+@app.post("/api/import/resource-utilization", dependencies=[Depends(require_admin)])
+async def save_utilization(payload: UtilizationImport, session: AsyncSession = Depends(get_session)):
+    return await import_utilization(payload, session)
 
 
 @app.put("/api/schedules/{schedule_id}/archive", dependencies=[Depends(require_admin)])

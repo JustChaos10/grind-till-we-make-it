@@ -20,7 +20,7 @@ from alembic.script import ScriptDirectory
 ROOT = Path(__file__).resolve().parents[1]
 TABLES = ("resources", "parts", "work_orders", "schedule_versions", "scheduled_operations")
 LEGACY_TABLES = (*TABLES, "import_batches", "solve_requests")
-ALL_TABLES = (*LEGACY_TABLES, "published_schedules")
+ALL_TABLES = (*LEGACY_TABLES, "published_schedules", "stage_queue_visits", "resource_utilization_windows")
 
 
 def run(args, **kwargs):
@@ -74,6 +74,14 @@ async def populate_current(port):
           VALUES ('p1','fixture-snapshot','fixture','rev-1','2026-11-01T00:00:00+00:00',
           '2026-11-01 16:00:00+00','[{"wo_number":"WO-1","stage":"press",
             "starts_at":"2026-11-01T00:00:00+00:00","ends_at":"2026-11-01T02:00:00+00:00"}]');
+        INSERT INTO stage_queue_visits (id,source,visit_id,work_order_id,stage,entered_at,exited_at)
+          VALUES ('q1','fixture MES','visit-1','w1','press','2026-11-01 01:00:00+00','2026-11-01 02:00:00+00');
+        INSERT INTO resource_utilization_windows (id,source,window_id,resource_id,calendar_reference,
+          coverage_start,coverage_end,scheduled_windows,running_windows)
+          VALUES ('u1','fixture machine log','window-1','r1','fixture calendar v1',
+          '2026-11-01 00:00:00+00','2026-11-02 00:00:00+00',
+          '[["2026-11-01T08:00:00+00:00","2026-11-01T16:00:00+00:00"]]',
+          '[["2026-11-01T08:30:00+00:00","2026-11-01T13:30:00+00:00"]]');
         """)
     finally:
         await conn.close()
@@ -146,6 +154,8 @@ def main():
             assert upgraded["schedule_versions"][0]["provenance"] is None
             assert upgraded["schedule_versions"][0]["archived_at"] is None
             assert upgraded["published_schedules"] == []
+            assert upgraded["stage_queue_visits"] == []
+            assert upgraded["resource_utilization_windows"] == []
             asyncio.run(populate_current(port))
             upgraded = asyncio.run(snapshot(port, "legacy"))
             assert [row["plant"] for row in upgraded["work_orders"]] == ["plant-a", None]
@@ -155,6 +165,8 @@ def main():
             assert upgraded["resources"][0]["calendar_coverage"] is not None
             assert upgraded["work_orders"][0]["queue_entered_at"] is not None
             assert len(upgraded["published_schedules"]) == 1
+            assert len(upgraded["stage_queue_visits"]) == 1
+            assert len(upgraded["resource_utilization_windows"]) == 1
             backup = tmp / "legacy.dump"
             run([exe("pg_dump"), *common, "-Fc", "-f", backup, "legacy"])
             run([exe("createdb"), *common, "restored"])

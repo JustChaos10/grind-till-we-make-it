@@ -29,6 +29,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert revision == ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
     assert {"resources", "parts", "work_orders", "schedule_versions", "scheduled_operations"} <= tables
     assert "stage_queue_visits" in tables
+    assert "resource_utilization_windows" in tables
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}

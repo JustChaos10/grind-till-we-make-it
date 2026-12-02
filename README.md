@@ -95,6 +95,12 @@ After importing work orders, administrators can send completed queue visits to `
 
 Each batch accepts up to 500 visits. An identical retry leaves the original visits in place. Reusing a source and visit ID for a different record rejects the batch. Visits are displayed individually, including overlapping records reported by the source. The ERP current-stage queue entry remains the way to report an open queue visit.
 
+Administrators can import measured resource use with `POST /api/import/resource-utilization` and the administrator bearer token. For each window, send `resource_id`, a named `source`, a stable `window_id`, and a `calendar_reference` that identifies the approved historical calendar export. Send `coverage_start` and `coverage_end` for the completed observation period. Set `telemetry_complete` to `true` only after confirming the machine log covers that entire period. `scheduled_windows` and `running_windows` each accept up to 1,000 intervals with `starts_at` and `ends_at` inside the coverage period. Use ISO 8601 timestamps with explicit offsets.
+
+The service combines overlapping intervals. It reports the share of scheduled hours with observed activity and lists runtime outside scheduled hours separately. With zero scheduled hours the percentage is unavailable. Retrying the same source and window with equivalent intervals preserves the original record. A conflicting retry returns HTTP 409.
+
+Planners can read the latest records first with `GET /api/resource-utilization?resource_id=...&offset=0&limit=10`, or open **Measured resource utilization** under **Data details**. Each result shows the reported source and calendar reference. The authorized importer confirms the calendar matches the resource and coverage dates.
+
 ## Tests and lint
 
 ```powershell

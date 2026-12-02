@@ -47,14 +47,14 @@ def test_route_allowlist_and_csrf(web):
     assert web.get("/api/catalog").headers["x-request-id"] == "backend-request-1"
     for path in ["/api/work-orders?offset=0&limit=50", "/api/schedules", "/api/schedules/test-id",
                  "/api/provenance/metrics", "/api/factory/metadata", "/api/import/freshness",
-                 "/api/stage-queue-history?work_order_id=test-id"]:
+                 "/api/stage-queue-history?work_order_id=test-id", "/api/resource-utilization?resource_id=test-id"]:
         assert web.get(path).status_code == 200
         assert web.post(path, json={}).status_code == 404
     assert web.get("/api/schedules/test-id/extra").status_code == 404
     assert web.get("/api/import/batches/test-id/rejections").status_code == 404
     assert web.get("/api/admin/schedule-retention").status_code == 404
     for path in ["/api/seed", "/api/import/erp-csv", "/api/import/calendar", "/api/import/resources",
-                 "/api/import/stage-queue-visits", "/api/unknown"]:
+                 "/api/import/stage-queue-visits", "/api/import/resource-utilization", "/api/unknown"]:
         assert web.post(path, json={}).status_code == 404
     for origin in [None, "https://attacker.test", "null"]:
         headers = {"origin": origin} if origin else {}

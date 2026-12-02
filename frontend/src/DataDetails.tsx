@@ -4,7 +4,8 @@ import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
 import { LocalOperationTime, PlanningClock } from './PlanningClock'
 import { StageQueueHistory } from './StageQueueHistory'
-import type { InputProvenance, ScenarioModifiers, SolverProvenance } from './types'
+import { ResourceUtilization } from './ResourceUtilization'
+import type { InputProvenance, Resource, ScenarioModifiers, SolverProvenance } from './types'
 
 type Order = {
   id: string
@@ -101,6 +102,7 @@ function SavedScenarioInputs({ inputs }: { inputs: ScenarioModifiers }) {
 }
 
 export function DataDetails({
+  resources,
   canReplay,
   onReplay,
   pins,
@@ -110,6 +112,7 @@ export function DataDetails({
   onSetFreezeWindow,
   onOpenOptimizer,
 }: {
+  resources: Resource[]
   canReplay: boolean
   onReplay: (id: string) => void
   pins: OperationPin[]
@@ -244,6 +247,7 @@ export function DataDetails({
       </div>
       {busy && <p role="status">Loading details…</p>}
       {error && <p role="alert">{error}</p>}
+      <ResourceUtilization resources={resources} />
       {batches && (
         <div>
           <h3>Import freshness</h3>

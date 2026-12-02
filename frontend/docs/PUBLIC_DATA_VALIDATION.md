@@ -72,6 +72,12 @@ Edge also verified that the selected operation stayed open after switching to th
 
 Use the [public-order rehearsal](../../docs/CEO_DEMO.md#five-minute-practice-with-public-orders) to open the same workspace in a visible Edge window.
 
+## Observed machine runtime
+
+The NIST Smart Manufacturing Systems testbed publishes MTConnect observations from a Hurco CNC machine. This sample contains 14 `Execution` observations for `Hurco04-path_5` and seven `ACTIVE` intervals with recorded end times. Adding the time from each `ACTIVE` observation to the next observation gives 37 minutes and 24.656250 seconds. IndoFlow's interval and runtime calculation returned the same total. [NIST MTConnect sample](https://github.com/usnistgov/smstestbed/blob/968279f14ebe96c03c8877eeb1901cf6b4c8fbab/tdp/mtc/MTConnect/Cover-Hurco04-01of20.xml)
+
+The downloaded XML has SHA-256 `fb0543402a305067e9f387d21b3a0f8c3176bc844adc29c642c5466d1aa71d92`. The sample provides observed runtime for the closed intervals. A utilization percentage requires confirmed telemetry coverage and the matching historical operating calendar.
+
 ## Published MIM process evidence
 
 - A published study of stainless steel 17-4PH reports 90 minutes of solvent debinding, a 60-minute thermal debinding hold and a 90-minute sintering hold. Use these as examples of individual lab steps. A plant calendar needs the full time a resource is reserved, including any loading, heating and cooling. [Supriadi et al.](https://scholar.ui.ac.id/en/publications/argon-atmospheric-sintering-process-of-stainless-steel-17-4-preci/)

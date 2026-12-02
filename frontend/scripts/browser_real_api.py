@@ -295,6 +295,43 @@ def check_observed_queue_entry(page, api_url, allowed):
     print('PASS: import freshness shows the support batch ID and keeps row details out of the planner response')
 
 
+def check_resource_utilization(page, api_url, allowed):
+    with urllib.request.urlopen(f'{api_url}/api/catalog', timeout=30) as response:
+        resource, other, *_ = json.load(response)['resources']
+    request = urllib.request.Request(
+        f'{api_url}/api/import/resource-utilization', headers={'Content-Type': 'application/json'},
+        data=json.dumps({
+            'source': 'Synthetic machine fixture', 'window_id': 'resource-shift-1',
+            'resource_id': resource['id'], 'calendar_reference': 'test shift log',
+            'coverage_start': '2025-10-15T08:00:00Z', 'coverage_end': '2025-10-15T20:00:00Z',
+            'telemetry_complete': True,
+            'scheduled_windows': [{'starts_at': '2025-10-15T09:00:00Z', 'ends_at': '2025-10-15T17:00:00Z'}],
+            'running_windows': [{'starts_at': '2025-10-15T08:00:00Z', 'ends_at': '2025-10-15T14:00:00Z'}],
+        }).encode(),
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['created'] is True
+    for entry in (resource, other):
+        allowed.add(('GET', f"/api/resource-utilization?resource_id={entry['id']}&offset=0&limit=10"))
+
+    panel = page.locator('details').filter(
+        has=page.locator('summary', has_text='Measured resource utilization'),
+    )
+    panel.locator('summary').press('Enter')
+    selector = panel.get_by_label('Resource', exact=True)
+    selector.select_option(resource['id'])
+    panel.get_by_role('button', name='Load utilization history').press('Enter')
+    rate = panel.get_by_text('62.5% utilization from imported observations', exact=True)
+    expect(rate).to_be_visible()
+    expect(panel.get_by_text('Reported calendar test shift log', exact=False)).to_be_visible()
+    expect(panel.locator('time[datetime="2025-10-15T08:00:00Z"]')).to_contain_text('UTC')
+    selector.select_option(other['id'])
+    expect(rate).to_have_count(0)
+    panel.get_by_role('button', name='Load utilization history').press('Enter')
+    expect(panel.get_by_text('No utilization observations were imported for this resource.')).to_be_visible()
+    print('PASS: measured utilization shows source, UTC bounds, and a separate state for each resource')
+
+
 def check_published_comparison(page, api_url, allowed, comparison):
     schedule_id = comparison['comparison']['optimized']['schedule_version_id']
     optimized = comparison['gantt']['optimized']
@@ -1203,6 +1240,7 @@ def main():
                     check_archived_schedule(page, api_url, allowed, comparison)
                     check_operation_pins(page, database, web_url, allowed)
                     check_observed_queue_entry(page, api_url, allowed)
+                    check_resource_utilization(page, api_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                     check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)

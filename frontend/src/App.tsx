@@ -1880,6 +1880,7 @@ function App() {
           )}
           {board && (
             <DataDetails
+              resources={resources}
               onReplay={(id) => void runScenario(undefined, id)}
               canReplay={!busy && !loading && !refreshFailed}
               pins={operationPins}
