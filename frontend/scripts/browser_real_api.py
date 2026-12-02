@@ -219,6 +219,31 @@ def check_planning_clock(container):
     expect(container.locator(f'time[datetime="{SYNTHETIC_CALENDAR_END}"]')).to_have_text('1 Feb 2026, 00:00 UTC')
 
 
+def check_observed_queue_entry(page, api_url, allowed):
+    csv = (
+        'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,queue_entered_at\n'
+        '000-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,2026-01-01T06:00:45+05:30\n'
+        '001-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,\n'
+    )
+    request = urllib.request.Request(
+        f'{api_url}/api/import/erp-csv', data=csv.encode(),
+        headers={'Content-Type': 'text/csv', 'X-Source-Timestamp': '2026-01-02T00:00:00Z'},
+    )
+    with urllib.request.urlopen(request, timeout=30) as response:
+        assert json.load(response)['created'] == 2
+
+    allowed.add(('GET', '/api/work-orders?offset=0&limit=50'))
+    page.get_by_role('button', name='Load work orders').click()
+    recorded = page.locator('details', has_text='000-QUEUE-ENTRY')
+    recorded.locator('summary').press('Enter')
+    expect(recorded.locator('time')).to_have_attribute('datetime', '2026-01-01T00:30:45+00:00')
+    expect(recorded.locator('time')).to_contain_text('00:30:45 UTC')
+    missing = page.locator('details', has_text='001-QUEUE-ENTRY')
+    missing.locator('summary').press('Enter')
+    expect(missing.get_by_text('Observed queue entry: Unavailable')).to_be_visible()
+    print('PASS: imported queue entry is shown in UTC and missing observations are labeled')
+
+
 def check_published_comparison(page, api_url, allowed, comparison):
     schedule_id = comparison['comparison']['optimized']['schedule_version_id']
     optimized = comparison['gantt']['optimized']
@@ -934,6 +959,7 @@ def main():
                     check_named_scenario(page, allowed)
                     check_archived_schedule(page, api_url, allowed, comparison)
                     check_operation_pins(page, database, web_url, allowed)
+                    check_observed_queue_entry(page, api_url, allowed)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'

@@ -23,7 +23,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/catalog` | none | Resource IDs and schedulable order IDs | Used by scenario controls |
 | `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
 | `GET /api/import/freshness` | none | Recent imports with source and receipt times, counts and row errors | Source timestamps come from the importer |
-| `GET /api/work-orders` | `limit` and `offset` | Orders and route stages across all statuses | Paginated operational detail |
+| `GET /api/work-orders` | `limit` and `offset` | Orders, route stages and observed current-stage queue entry across all statuses | `queue_entered_at` is UTC or null |
 | `GET /api/schedules` and `GET /api/schedules/{id}` | `limit`, `offset` and `status=active`, `archived` or `all` for the list | Saved schedule versions, archive timestamp and per-version modeled operation detail. The list defaults to `all`. | Planners can switch between active and archived history. Direct links, exports and comparison still work. |
 | `PUT /api/schedules/{id}/archive` | JSON `{"archived": true}` or `{"archived": false}` | Sets or clears the archive timestamp on one version. Retrying an archive returns the original timestamp. | Administrator API only |
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
@@ -354,7 +354,7 @@ schedules record the source run and operation IDs under `operation_pins`.
 
 ## J. Audit limits
 
-Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Absolute planning timestamps, observed queue entry and exit times, and calibrated utilization denominators require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
+Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Calendar-backed runs can record the UTC planning origin and coverage end. Work orders can record the observed entry time for their current stage. Historical queue exits and calibrated utilization still require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
 
 ---
 

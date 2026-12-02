@@ -21,10 +21,11 @@ router = APIRouter()
 
 
 def factory_fingerprint(resources, parts, orders):
-    """Hash the loaded model values, including IDs, without storing plant data."""
+    """Hash the loaded scheduling inputs, including IDs, without storing plant data."""
     def records(items):
         return sorted(({column.key: getattr(item, column.key) for column in item.__table__.columns
-                        if column.key != 'calendar_coverage' or item.calendar_coverage is not None}
+                        if column.key != 'queue_entered_at'
+                        and (column.key != 'calendar_coverage' or item.calendar_coverage is not None)}
                        for item in items), key=lambda item: item['id'])
 
     payload = {'resources': records(resources), 'parts': records(parts), 'orders': records(orders)}
@@ -61,10 +62,10 @@ async def work_order_list(offset: int = Query(0, ge=0), limit: int = Query(50, g
             'sku_code': part.sku_code, 'plant': order.plant, 'quantity': order.quantity,
             'status': order.status, 'current_stage': order.current_stage, 'route_stages': route,
             'due_date_hours': order.due_date_hours, 'wip_age_hours': order.wip_age_hours,
-            'queue_entered_at': None,
+            'queue_entered_at': utc_timestamp(order.queue_entered_at) if order.queue_entered_at else None,
         })
     return {'items': items, 'total': total, 'offset': offset, 'limit': limit,
-            'included_statuses': 'all', 'time_origin': 'Due hours are relative to the model planning origin; queue-entry timestamps are not stored.'}
+            'included_statuses': 'all', 'time_origin': 'Due hours are relative to the model planning origin. Observed queue-entry timestamps use UTC.'}
 
 
 def utc_timestamp(value: datetime) -> str:

@@ -81,6 +81,8 @@ The simulation endpoint accepts `down_resource_ids`, `rush_order_ids`, `demand_s
 
 Production CSV imports use the administrator bearer token. Missing recipe IDs are inferred from the normalized alloy family; invalid rows are logged and isolated from valid rows. Files must have unique headers and explicit `plant` and `segment` values, and are limited to 5 MiB and 10,000 rows. Supported columns include `wo_number`, `sku_code`, `plant`, `part_name`, `segment`, `alloy_family`, `sintering_recipe_id`, `quantity`, `due_date_hours`, `priority`, `current_stage`, `process_route`, `molding_cycle_mins`, `debinding_cycle_mins`, `sintering_cycle_mins`, `cnc_machining_cycle_mins`, `finishing_cycle_mins`, `wip_age_hours`, `requires_machining`, and `tool_id`. New SKUs must include valid positive cycle times for every stage in their route; existing SKUs use the registered part master and reject conflicting supplied values. `process_route` is optional and uses `>` between ordered stage names, such as `Molding > Debinding > Sintering > Finishing`.
 
+Use the optional `queue_entered_at` column for the observed time the order entered its current stage queue. Supply an ISO 8601 timestamp with a timezone offset at or before the batch source timestamp when one is provided. The service converts the value to UTC. A blank cell clears it. If the column is omitted, the service keeps the prior value while the plant and stage are unchanged and clears it when either changes. Apply migration `0011_order_queue_entry` to existing databases before using this field.
+
 ## Tests and lint
 
 ```powershell

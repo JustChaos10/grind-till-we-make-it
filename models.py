@@ -66,6 +66,7 @@ class WorkOrder(Base):
     current_stage: Mapped[str] = mapped_column(String(32), index=True)
     status: Mapped[str] = mapped_column(String(24), default="QUEUED", index=True)
     wip_age_hours: Mapped[float] = mapped_column(Float, default=0)
+    queue_entered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_resource_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     locked_until_hour: Mapped[float] = mapped_column(Float, default=0)
 

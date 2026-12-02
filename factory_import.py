@@ -28,7 +28,7 @@ class ImportBatch(Base):
     rejected_rows: Mapped[list] = mapped_column(JSON)
 
 
-def parse_timestamp(value):
+def parse_timestamp(value, field="X-Source-Timestamp"):
     if not value:
         return None
     try:
@@ -36,8 +36,8 @@ def parse_timestamp(value):
         if result.tzinfo is None or result.utcoffset() is None:
             raise ValueError
         return result.astimezone(timezone.utc)
-    except (ValueError, AttributeError):
-        raise HTTPException(status_code=422, detail="X-Source-Timestamp must be an ISO 8601 timestamp with timezone") from None
+    except (ValueError, AttributeError, OverflowError):
+        raise HTTPException(status_code=422, detail=f"{field} must be an ISO 8601 timestamp with timezone") from None
 
 
 async def lock_factory(session, *, write=False):

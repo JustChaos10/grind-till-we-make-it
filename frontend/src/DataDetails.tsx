@@ -16,6 +16,7 @@ type Order = {
   quantity: number
   due_date_hours: number
   wip_age_hours: number
+  queue_entered_at?: string | null
 }
 type Version = {
   id: string
@@ -232,7 +233,7 @@ export function DataDetails({
       {orders && (
         <div>
           <h3>Work orders ({orders.total})</h3>
-          <p>All statuses. Due hours use the model origin; queue entry times are not stored.</p>
+          <p>All statuses. Due hours use the model origin.</p>
           {orders.items.map((o) => (
             <details key={o.id}>
               <summary>
@@ -243,6 +244,20 @@ export function DataDetails({
                 {fmt(o.due_date_hours)} h · Recorded WIP age: {fmt(o.wip_age_hours)} h
               </p>
               <p>Route: {o.route_stages.join(' → ')}</p>
+              <p>
+                Observed queue entry:{' '}
+                {o.queue_entered_at ? (
+                  <time dateTime={o.queue_entered_at}>
+                    {new Date(o.queue_entered_at).toLocaleString('en-GB', {
+                      dateStyle: 'medium',
+                      timeStyle: 'long',
+                      timeZone: 'UTC',
+                    })}
+                  </time>
+                ) : (
+                  'Unavailable'
+                )}
+              </p>
             </details>
           ))}
           <p>

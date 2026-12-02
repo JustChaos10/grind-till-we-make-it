@@ -36,7 +36,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert {"blackout_windows", "calendar_coverage"} <= resource_columns
     assert "tool_id" in part_columns
     assert "process_route" in part_columns
-    assert {"locked_resource_id", "locked_until_hour"} <= work_order_columns
+    assert {"locked_resource_id", "locked_until_hour", "queue_entered_at"} <= work_order_columns
     assert "plant" in work_order_columns
     assert "archived_at" in schedule_columns
 

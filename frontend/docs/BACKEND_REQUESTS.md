@@ -9,7 +9,7 @@
 | Rush order validation | The API rejects unknown, completed and quality-hold order IDs with HTTP 422. Scenario preparation preserves resource assignments and lock deadlines for locked work in progress. |
 | Metric and comparison provenance | `GET /api/provenance/metrics` explains units, population and model time origin. Comparisons include per-run provenance and an input fingerprint. |
 | Saved schedule history | `GET /api/schedules` and `GET /api/schedules/{id}` expose saved results, stable IDs and timestamps. Schedules from before provenance tracking display a history note. The plant owner still needs to agree a retention policy. |
-| Operational drill-down | `GET /api/work-orders` exposes paginated orders, route stages and WIP age. Saved schedules show modeled operation intervals and waits. Observed stage entry times and a capacity calendar with validated utilization denominators require additional plant data and modeling. |
+| Operational drill-down | `GET /api/work-orders` exposes paginated orders, route stages, WIP age and the optional observed current-stage queue entry from ERP CSV. Saved schedules show modeled operation intervals and waits. Historical stage events and plant-validated utilization denominators still require plant data and modeling. |
 
 ## Production access boundary
 

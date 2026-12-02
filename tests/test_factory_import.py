@@ -33,6 +33,42 @@ def test_erp_repeat_updates_and_rejects_duplicates(client):
     assert stale.status_code == 409
 
 
+def test_erp_queue_entry_timestamp_follows_the_current_stage(client):
+    assert client.post("/api/seed").status_code == 200
+    headers = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"
+    order_id = "000-QUEUE-ENTRY"
+    row = f"{order_id},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,"
+
+    def import_orders(day, content):
+        response = client.post("/api/import/erp-csv", content=content, headers={
+            "X-Source-Timestamp": f"2026-01-{day:02d}T00:00:00Z",
+        })
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def order():
+        response = client.get("/api/work-orders?limit=50")
+        assert response.status_code == 200
+        return next(order for order in response.json()["items"] if order["wo_number"] == order_id)
+
+    timestamp_headers = headers + ",queue_entered_at\n"
+    imported = import_orders(2, timestamp_headers + row + "Molding,2026-01-01T06:00:45+05:30\n"
+        + row.replace(order_id, "BAD-NAIVE") + "Molding,2026-01-01T00:00:00\n"
+        + row.replace(order_id, "BAD-FUTURE") + "Molding,2026-01-02T00:00:01Z\n")
+    assert (imported["created"], imported["rejected"]) == (1, 2)
+    assert "with timezone" in imported["rejected_rows"][0]["errors"][0]
+    assert "at or before" in imported["rejected_rows"][1]["errors"][0]
+    assert order()["queue_entered_at"] == "2026-01-01T00:30:45+00:00"
+    assert import_orders(3, timestamp_headers + row + "Molding,2026-01-01T00:30:45Z\n")["unchanged"] == 1
+    assert import_orders(4, headers + "\n" + row + "Molding\n")["unchanged"] == 1
+    assert order()["queue_entered_at"] == "2026-01-01T00:30:45+00:00"
+    assert import_orders(5, headers + "\n" + row + "Debinding\n")["updated"] == 1
+    assert order()["queue_entered_at"] is None
+    assert import_orders(6, timestamp_headers + row + "Debinding,2026-01-05T00:30:45Z\n")["updated"] == 1
+    assert import_orders(7, timestamp_headers + row + "Debinding,\n")["updated"] == 1
+    assert order()["queue_entered_at"] is None
+
+
 def test_calendar_reconciliation_and_history(client):
     assert client.post("/api/seed").status_code == 200
     rows = [{"resource_id": "M-1", "blackout_windows": [[4, 8]]},

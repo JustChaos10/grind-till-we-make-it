@@ -308,7 +308,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
 
     recipe_by_alloy = {alloy: RECIPES[alloy] for alloy in ALLOYS}
     recipe_aliases = {recipe.casefold(): recipe for recipe in RECIPES.values()}
-    from factory_import import begin_batch, finish_batch
+    from factory_import import begin_batch, finish_batch, parse_timestamp
 
     batch = await begin_batch(session, "erp", request.headers.get("x-source-timestamp"))
     existing_parts = {
@@ -468,6 +468,24 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
                 if registered is None or abs(float(registered) - cycle_value) > 1e-6:
                     errors.append(f"SKU {sku_code} has a different registered {cycle_stage} cycle time")
         existing_order = existing_orders.get(wo_number.casefold())
+        queue_entered_at = None
+        if "queue_entered_at" in row:
+            try:
+                queue_entered_at = parse_timestamp(row["queue_entered_at"], "queue_entered_at")
+            except HTTPException as exc:
+                errors.append(exc.detail)
+            if queue_entered_at and batch.source_timestamp and queue_entered_at > batch.source_timestamp:
+                errors.append("queue_entered_at must be at or before X-Source-Timestamp")
+        if existing_order and existing_order.current_stage == stage and existing_order.plant == plant:
+            recorded_entry = existing_order.queue_entered_at
+            if "queue_entered_at" not in row:
+                queue_entered_at = recorded_entry
+            elif recorded_entry and queue_entered_at:
+                # SQLite returns naive datetimes even for timezone-aware columns.
+                if recorded_entry.tzinfo is None:
+                    recorded_entry = recorded_entry.replace(tzinfo=timezone.utc)
+                if recorded_entry == queue_entered_at:
+                    queue_entered_at = existing_order.queue_entered_at
         if existing_order and existing_part and existing_order.part_id != existing_part.id:
             errors.append("existing work order belongs to a different SKU")
         if stage and stage not in (process_route or (existing_part.process_route if existing_part else None) or full_route):
@@ -498,7 +516,7 @@ async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_s
             existing_parts[sku_code.casefold()] = part
         values = dict(part_id=part.id, plant=plant, quantity=quantity,
                       due_date_hours=due, priority=priority, current_stage=stage,
-                      status=status, wip_age_hours=wip_age)
+                      status=status, wip_age_hours=wip_age, queue_entered_at=queue_entered_at)
         if existing_order:
             if any(getattr(existing_order, key) != value for key, value in values.items()):
                 for key, value in values.items():
