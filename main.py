@@ -14,8 +14,8 @@ import logging
 from time import perf_counter
 import uuid
 from datetime import datetime, timezone
-from typing import Annotated
-from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from typing import Annotated, Literal
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
@@ -580,9 +580,23 @@ async def import_recurring_calendar(request: Request, session: AsyncSession = De
 
 
 @app.get("/api/import/freshness", dependencies=[Depends(require_api_access)])
-async def import_freshness(session: AsyncSession = Depends(get_session)) -> dict:
-    from factory_import import freshness
-    return await freshness(session)
+async def import_freshness(
+    source: Literal["erp", "calendar", "resources"] | None = None,
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    return await factory_import.freshness(session, source=source, offset=offset, limit=limit)
+
+
+@app.get("/api/import/batches/{batch_id}/rejections", dependencies=[Depends(require_admin)])
+async def import_batch_rejections(
+    batch_id: str,
+    offset: Annotated[int, Query(ge=0, le=2147483647)] = 0,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    return await factory_import.batch_rejections(session, batch_id, offset=offset, limit=limit)
 
 
 @app.get("/api/factory/metadata", dependencies=[Depends(require_api_access)])

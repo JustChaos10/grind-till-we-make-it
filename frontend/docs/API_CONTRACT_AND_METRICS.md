@@ -22,7 +22,8 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/flow-board` | none | WIP counters, queue data, alerts | May return valid zero-filled board with empty database |
 | `GET /api/catalog` | none | Resource IDs and schedulable order IDs | Used by scenario controls |
 | `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
-| `GET /api/import/freshness` | none | Recent imports with source and receipt times, counts and row errors | Source timestamps come from the importer |
+| `GET /api/import/freshness` | optional `source=erp`, `calendar` or `resources`, `limit` and `offset` | Recent imports with IDs, source and receipt times, and counts | Source timestamps come from the importer. Planners can share a batch ID with an administrator. |
+| `GET /api/import/batches/{batch_id}/rejections` | batch ID, `limit` up to 100, `offset` | Row numbers, relevant source IDs, error reasons, and total rejected rows | Administrator API only |
 | `GET /api/work-orders` | `limit` and `offset` | Orders, route stages and observed current-stage queue entry across all statuses | `queue_entered_at` is UTC or null |
 | `GET /api/schedules` and `GET /api/schedules/{id}` | `limit`, `offset` and `status=active`, `archived` or `all` for the list | Saved schedule versions, archive timestamp and per-version modeled operation detail. The list defaults to `all`. | Planners can switch between active and archived history. Direct links, exports and comparison still work. |
 | `PUT /api/schedules/{id}/archive` | JSON `{"archived": true}` or `{"archived": false}` | Sets or clears the archive timestamp on one version. Retrying an archive returns the original timestamp. | Administrator API only |

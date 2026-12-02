@@ -224,13 +224,15 @@ def check_observed_queue_entry(page, api_url, allowed):
         'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,queue_entered_at\n'
         '000-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,2026-01-01T06:00:45+05:30\n'
         '001-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,\n'
+        'PRIVATE-INVALID-ORDER,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,invalid\n'
     )
     request = urllib.request.Request(
         f'{api_url}/api/import/erp-csv', data=csv.encode(),
         headers={'Content-Type': 'text/csv', 'X-Source-Timestamp': '2026-01-02T00:00:00Z'},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        assert json.load(response)['created'] == 2
+        batch = json.load(response)
+        assert batch['created'] == 2 and batch['rejected'] == 1
 
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50'))
     page.get_by_role('button', name='Load work orders').click()
@@ -242,6 +244,16 @@ def check_observed_queue_entry(page, api_url, allowed):
     missing.locator('summary').press('Enter')
     expect(missing.get_by_text('Observed queue entry: Unavailable')).to_be_visible()
     print('PASS: imported queue entry is shown in UTC and missing observations are labeled')
+
+    allowed.add(('GET', '/api/import/freshness'))
+    with page.expect_response(lambda response: response.url.endswith('/api/import/freshness')) as summary:
+        page.get_by_role('button', name='Load import freshness').click()
+    report = summary.value.json()
+    actual_batch = next(item for item in report['batches'] if item['id'] == batch['batch_id'])
+    assert actual_batch['rejected'] == 1 and 'rejected_rows' not in actual_batch
+    expect(page.get_by_text(batch['batch_id'], exact=True)).to_be_visible()
+    expect(page.get_by_text('PRIVATE-INVALID-ORDER')).to_have_count(0)
+    print('PASS: import freshness shows the support batch ID and keeps row details out of the planner response')
 
 
 def check_published_comparison(page, api_url, allowed, comparison):

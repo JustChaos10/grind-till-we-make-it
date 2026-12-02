@@ -2,6 +2,8 @@
 
 ## Current state
 
+- The planner import view shows batch IDs and counts. Administrators can page through detailed error rows by batch ID. Filter and page controls are available in the freshness API. The real-API Edge check verified the planner response and UI with one rejected fixture row. All 71 backend tests, 77 frontend tests, Ruff, frontend lint and the production build passed.
+
 - Work-order details show the imported current-stage queue entry in UTC or indicate when it is unavailable. The ERP importer validates timestamp offsets and keeps the observation tied to the reported stage. Verified with 70 backend tests, 77 frontend tests, Ruff, frontend lint and build, and an isolated populated Edge check.
 
 - The Optimizer, Scenario Lab and Saved Schedule details show the UTC planning origin and calendar coverage end when a run records them. The populated Edge check verified the same dates in all three views. All 77 frontend tests, lint and the production build passed.

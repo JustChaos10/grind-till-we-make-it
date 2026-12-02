@@ -84,6 +84,49 @@ def test_calendar_reconciliation_and_history(client):
     assert any(batch["id"] == response.json()["batch_id"] and batch["rejected"] == 2 for batch in history)
 
 
+def test_import_audit_limits_diagnostics_to_administrators(client, monkeypatch):
+    assert client.post("/api/seed").status_code == 200
+    marker = client.get("/api/factory/metadata").json()["dataset_id"]
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "test-planner")
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin")
+    planner = {"Authorization": "Bearer test-planner"}
+    admin = {"Authorization": "Bearer test-admin", "X-Source-Timestamp": "2026-01-02T00:00:00Z"}
+    first = client.post("/api/import/calendar", headers=admin, json={"rows": [
+        {"resource_id": "M-1", "blackout_windows": []},
+        {"resource_id": "invalid-resource-a", "blackout_windows": []},
+        {"resource_id": "invalid-resource-b", "blackout_windows": []},
+    ]})
+    assert first.status_code == 200, first.text
+    first_batch = first.json()
+    second = client.post("/api/import/resources", headers=admin, json={"rows": []})
+    assert second.status_code == 200, second.text
+    second_id = second.json()["batch_id"]
+    url = "/api/import/freshness"
+    assert client.get(url).status_code == 401
+    recent = client.get(url, headers=planner, params={"limit": 1}).json()
+    assert recent["offset"] == 0 and recent["limit"] == 1
+    assert [batch["id"] for batch in recent["batches"]] == [second_id]
+    older = client.get(url, headers=planner, params={"offset": 1}).json()["batches"]
+    assert [batch["id"] for batch in older] == [first_batch["batch_id"]]
+    filtered = client.get(url, headers=planner, params={"source": "calendar"})
+    assert filtered.json()["batches"] == older
+    assert older[0]["rejected"] == 2 and "rejected_rows" not in older[0]
+    assert "invalid-resource" not in filtered.text
+    assert client.get(url, headers=planner, params={"source": "demo_seed"}).status_code == 422
+
+    rejections = f"/api/import/batches/{first_batch['batch_id']}/rejections"
+    assert client.get(rejections, headers=planner).status_code == 403
+    assert client.get(rejections, headers=admin, params={"limit": 101}).status_code == 422
+    assert client.get(rejections, headers=admin, params={"offset": -1}).status_code == 422
+    response = client.get(rejections, headers=admin, params={"offset": 1, "limit": 1})
+    assert response.json() == {"batch_id": first_batch["batch_id"], "items": first_batch["rejected_rows"][1:],
+                               "total": 2, "offset": 1, "limit": 1}
+    assert client.get(f"/api/import/batches/{second_id}/rejections", headers=admin).json()["items"] == []
+    for missing in (marker, "unknown-batch"):
+        assert client.get(f"/api/import/batches/{missing}/rejections", headers=admin).status_code == 404
+
+
 def test_unstamped_cannot_follow_stamped(client):
     payload = {"rows": [{"resource_id": "M-1", "blackout_windows": []}]}
     assert client.post("/api/seed").status_code == 200

@@ -224,7 +224,8 @@ export function DataDetails({
               <p key={batch.id}>
                 {batch.source} � Received: {batch.received_at} � Source time:{' '}
                 {batch.source_timestamp ?? 'Unknown'} � Created: {batch.created}, updated:{' '}
-                {batch.updated}, unchanged: {batch.unchanged}, rejected: {batch.rejected}
+                {batch.updated}, unchanged: {batch.unchanged}, rejected: {batch.rejected}. Batch ID{' '}
+                <code>{batch.id}</code>
               </p>
             ))
           )}

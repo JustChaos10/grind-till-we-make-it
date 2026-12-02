@@ -185,13 +185,27 @@ async def import_recurring_calendars(session, payload: CalendarImport, timestamp
             "model_hour_zero": coverage["model_hour_zero"], "coverage_end": coverage["coverage_end"]}
 
 
-async def freshness(session):
-    batches = (await session.scalars(select(ImportBatch).where(ImportBatch.source != "demo_seed")
-                                     .order_by(ImportBatch.received_at.desc()).limit(100))).all()
-    return {"batches": [{"id": b.id, "source": b.source, "received_at": b.received_at.isoformat(),
-                         "source_timestamp": b.source_timestamp.isoformat() if b.source_timestamp else None,
-                         "created": b.created, "updated": b.updated, "unchanged": b.unchanged,
-                         "rejected": b.rejected, "rejected_rows": b.rejected_rows} for b in batches]}
+async def freshness(session, *, source, offset, limit):
+    query = select(
+        ImportBatch.id, ImportBatch.source, ImportBatch.received_at, ImportBatch.source_timestamp,
+        ImportBatch.created, ImportBatch.updated, ImportBatch.unchanged, ImportBatch.rejected,
+    ).where(ImportBatch.source != "demo_seed")
+    if source is not None:
+        query = query.where(ImportBatch.source == source)
+    batches = (await session.execute(
+        query.order_by(ImportBatch.received_at.desc(), ImportBatch.id.desc()).offset(offset).limit(limit)
+    )).mappings().all()
+    return {"batches": [dict(batch) for batch in batches], "offset": offset, "limit": limit}
+
+
+async def batch_rejections(session, batch_id, *, offset, limit):
+    rows = await session.scalar(select(ImportBatch.rejected_rows).where(
+        ImportBatch.id == batch_id, ImportBatch.source != "demo_seed",
+    ))
+    if rows is None:
+        raise HTTPException(404, "Import batch not found")
+    return {"batch_id": batch_id, "items": rows[offset:offset + limit], "total": len(rows),
+            "offset": offset, "limit": limit}
 
 
 async def dataset_origin(session):
