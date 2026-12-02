@@ -297,17 +297,20 @@ gap. Saved schedules retain the original solver provenance.
 `POST /api/schedule/optimize` accepts `pin_operation_ids` with up to 20 distinct
 IDs from one saved FIFO or optimized schedule. The saved run must have the same
 input fingerprint as the current factory. Pins keep the machine and both hours
-for the selected operations in the proposed schedule. The FIFO comparison run
-uses its regular rules. Sintering batches and runs with 300 or more active
-orders cannot use pins. A rejected run saves neither schedule. Saved proposed
-schedules record the source run and operation IDs under `operation_pins`.
+for the selected operations in the proposed schedule. Selecting any sintering
+operation includes all members of its saved furnace cycle. The proposed run
+keeps the cycle's membership, furnace, start and end. Each member counts toward
+the 20-operation limit. The FIFO comparison run uses its regular rules.
+Pinning requires fewer than 300 active orders. A rejected run saves neither
+schedule. Saved proposed schedules record the source run and all preserved
+operation IDs under `operation_pins`.
 
 The same endpoint accepts `freeze_window` with `source_schedule_id` and
 `before_hour`. The cutoff uses the source schedule's model clock, in positive
 15-minute increments of up to 1,000 hours. The optimizer pins every operation
-whose start hour is strictly below the cutoff. The window must contain 1 to 20
-operations and cannot include a sintering batch. The same input fingerprint and
-solver size limits apply. Send either `freeze_window` or a nonempty
+whose start hour is strictly below the cutoff. A batch whose start falls before
+the cutoff is preserved in full. The window must contain 1 to 20 operations.
+The same input fingerprint and solver size limits apply. Send either `freeze_window` or a nonempty
 `pin_operation_ids` array. Saved proposed schedules also record the cutoff as
 `operation_pins.freeze_before_hour`.
 

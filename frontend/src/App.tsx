@@ -20,7 +20,7 @@ import {
   X,
   Zap,
 } from 'lucide-react'
-import { api, ApiError, fmt, objectiveLabels, solverSummary } from './api'
+import { api, ApiError, fmt, furnaceCycleKey, objectiveLabels, solverSummary } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
@@ -928,25 +928,36 @@ function App() {
                 <div className="panel" aria-label="Operation pins">
                   <h2>Operation pins</h2>
                   <ul>
-                    {operationPins.map((pin) => (
-                      <li key={pin.id}>
-                        {pin.work_order_id} · {pin.stage} · {pin.resource_id} · Hours{' '}
-                        {fmt(pin.start_hour)}–{fmt(pin.end_hour)}{' '}
-                        <button
-                          type="button"
-                          className="link-button"
-                          aria-label={`Remove pin for ${pin.stage} on ${pin.work_order_id}`}
-                          disabled={busy !== null || optimizationFailed}
-                          onClick={() =>
-                            setOperationPins((current) =>
-                              current.filter((item) => item.id !== pin.id),
-                            )
-                          }
-                        >
-                          Remove
-                        </button>
-                      </li>
-                    ))}
+                    {operationPins.map((pin) => {
+                      const cycle = furnaceCycleKey(pin)
+                      return (
+                        <li key={pin.id}>
+                          {pin.work_order_id} · {pin.stage} · {pin.resource_id} · Hours{' '}
+                          {fmt(pin.start_hour)}–{fmt(pin.end_hour)}{' '}
+                          <button
+                            type="button"
+                            className="link-button"
+                            aria-label={
+                              cycle
+                                ? `Remove batch pin for ${pin.work_order_id}`
+                                : `Remove pin for ${pin.stage} on ${pin.work_order_id}`
+                            }
+                            disabled={busy !== null || optimizationFailed}
+                            onClick={() =>
+                              setOperationPins((current) =>
+                                current.filter((item) =>
+                                  cycle === null
+                                    ? item.id !== pin.id
+                                    : furnaceCycleKey(item) !== cycle,
+                                ),
+                              )
+                            }
+                          >
+                            {cycle ? 'Remove batch pin' : 'Remove'}
+                          </button>
+                        </li>
+                      )
+                    })}
                   </ul>
                   <button
                     type="button"
@@ -1875,12 +1886,14 @@ function App() {
               freezeWindow={freezeWindow}
               canEditPins={!busy && !optimizationFailed}
               onSetFreezeWindow={setFreezeWindow}
-              onTogglePin={(pin) =>
-                setOperationPins((current) =>
-                  current.some((item) => item.id === pin.id)
-                    ? current.filter((item) => item.id !== pin.id)
-                    : [...current, pin],
-                )
+              onTogglePin={(group) =>
+                setOperationPins((current) => {
+                  const selected = new Set(current.map((item) => item.id))
+                  const additions = group.filter((item) => !selected.has(item.id))
+                  if (additions.length > 0) return [...current, ...additions]
+                  const groupIds = new Set(group.map((item) => item.id))
+                  return current.filter((item) => !groupIds.has(item.id))
+                })
               }
               onOpenOptimizer={() => navigateTo('optimizer')}
             />

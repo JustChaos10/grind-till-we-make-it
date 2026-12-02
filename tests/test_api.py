@@ -306,6 +306,81 @@ def test_optimize_freezes_complete_cutoff_and_rejects_invalid_windows(client):
         assert connection.execute('SELECT COUNT(*) FROM schedule_versions').fetchone()[0] == 4
 
 
+def test_optimize_preserves_a_saved_furnace_cohort_and_enforces_its_limit(client):
+    assert client.post('/api/seed').status_code == 200
+    database = client.app.state.database_path
+    with sqlite3.connect(database) as connection:
+        orders = connection.execute(
+            "SELECT w.id FROM work_orders w JOIN parts p ON p.id = w.part_id "
+            "WHERE w.status != 'COMPLETED' AND w.current_stage IN ('Molding', 'Debinding', 'Sintering') "
+            "AND (w.plant, p.sintering_recipe_id) = ("
+            "SELECT w2.plant, p2.sintering_recipe_id FROM work_orders w2 JOIN parts p2 ON p2.id = w2.part_id "
+            "WHERE w2.status != 'COMPLETED' AND w2.current_stage IN ('Molding', 'Debinding', 'Sintering') "
+            "GROUP BY w2.plant, p2.sintering_recipe_id HAVING COUNT(*) >= 2 "
+            "ORDER BY w2.plant, p2.sintering_recipe_id LIMIT 1) ORDER BY w.id LIMIT 2"
+        ).fetchall()
+        assert len(orders) == 2
+        ids = tuple(row[0] for row in orders)
+        connection.execute("UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN (?, ?)", ids)
+        connection.execute(
+            "UPDATE work_orders SET current_stage = 'Sintering', locked_resource_id = NULL, locked_until_hour = 0 "
+            "WHERE id IN (?, ?)", ids,
+        )
+    endpoint = '/api/schedule/optimize'
+    result = client.post(endpoint, json={'time_limit_seconds': 3})
+    assert result.status_code == 200, result.text
+    comparison = result.json()['comparison']
+
+    def sintering(schedule_id):
+        return [
+            row for row in client.get(f'/api/schedules/{schedule_id}').json()['operations']
+            if row['stage'] == 'Sintering'
+        ]
+
+    def placement(row):
+        return row['resource_id'], row['start_hour'], row['end_hour']
+
+    for name in ('baseline', 'optimized'):
+        source_id = comparison[name]['schedule_version_id']
+        first, second = sintering(source_id)
+        same_cycle = name == 'optimized'
+        assert (placement(first) == placement(second)) == same_cycle
+        response = client.post(endpoint, json={'pin_operation_ids': [first['id']], 'time_limit_seconds': 3})
+        assert response.status_code == 200, response.text
+        run = response.json()['comparison']['optimized']
+        assert run['provenance']['operation_pins']['source_operation_ids'] == (
+            [first['id'], second['id']] if same_cycle else [first['id']]
+        )
+        actual = {row['work_order_id']: row for row in sintering(run['schedule_version_id'])}
+        assert placement(actual[first['work_order_id']]) == placement(first)
+        assert (actual[first['work_order_id']]['batch_id'] == actual[second['work_order_id']]['batch_id']) == same_cycle
+        if same_cycle:
+            assert placement(actual[second['work_order_id']]) == placement(second)
+
+    source_id = comparison['optimized']['schedule_version_id']
+    first, second = sintering(source_id)
+    cutoff = first['start_hour'] + 0.25
+    frozen = client.post(endpoint, json={
+        'freeze_window': {'source_schedule_id': source_id, 'before_hour': cutoff},
+        'time_limit_seconds': 3,
+    })
+    assert frozen.status_code == 200, frozen.text
+    run = frozen.json()['comparison']['optimized']
+    assert set(run['provenance']['operation_pins']['source_operation_ids']) >= {first['id'], second['id']}
+    assert {placement(row) for row in sintering(run['schedule_version_id'])} == {placement(first)}
+
+    with sqlite3.connect(database) as connection:
+        connection.executemany(
+            'INSERT INTO scheduled_operations (id, schedule_version_id, work_order_id, resource_id, '
+            'stage, start_hour, end_hour, batch_id, is_late) '
+            'SELECT ?, schedule_version_id, work_order_id, resource_id, stage, start_hour, end_hour, batch_id, is_late '
+            'FROM scheduled_operations WHERE id = ?',
+            [(f'cycle-overflow-{index}', first['id']) for index in range(19)],
+        )
+    overflow = client.post(endpoint, json={'pin_operation_ids': [first['id']]})
+    assert overflow.status_code == 422 and 'more than 20' in overflow.json()['detail']
+
+
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)

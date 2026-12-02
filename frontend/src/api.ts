@@ -1,4 +1,19 @@
-import type { ObjectiveProfile, SolverProvenance } from './types'
+import type { ObjectiveProfile, ScheduledOperation, SolverProvenance } from './types'
+
+export function furnaceCycleKey(
+  operation: Pick<
+    ScheduledOperation,
+    'stage' | 'batch_id' | 'resource_id' | 'start_hour' | 'end_hour'
+  >,
+) {
+  if (operation.stage !== 'Sintering' || operation.batch_id == null) return null
+  return JSON.stringify([
+    operation.batch_id,
+    operation.resource_id,
+    operation.start_hour,
+    operation.end_hour,
+  ])
+}
 
 export const objectiveLabels: Record<ObjectiveProfile, string> = {
   balanced: 'Balanced',

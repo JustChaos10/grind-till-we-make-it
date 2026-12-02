@@ -20,7 +20,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from baseline import schedule as run_baseline
@@ -934,13 +934,36 @@ async def _load_operation_pins(
         if len(rows) > MAX_OPERATION_PINS:
             raise HTTPException(status_code=422, detail=f"The freeze window includes more than {MAX_OPERATION_PINS} operations")
         operation_ids = [row.id for row in rows]
-    if any(row.batch_id is not None or row.stage == "Sintering" for row in rows):
-        raise HTTPException(status_code=422, detail="Sintering batch operations cannot be pinned")
+    if any((row.batch_id is not None) != (row.stage == "Sintering") for row in rows):
+        raise HTTPException(status_code=422, detail="The saved operation has incomplete or invalid furnace batch data")
+    if freeze is None:
+        cycles = {
+            (row.batch_id, row.resource_id, row.start_hour, row.end_hour)
+            for row in rows if row.stage == "Sintering"
+        }
+        if cycles:
+            additional = (await session.scalars(
+                select(ScheduledOperation).where(
+                    ScheduledOperation.schedule_version_id == version_id,
+                    ScheduledOperation.stage == "Sintering",
+                    ScheduledOperation.id.not_in(operation_ids),
+                    tuple_(
+                        ScheduledOperation.batch_id, ScheduledOperation.resource_id,
+                        ScheduledOperation.start_hour, ScheduledOperation.end_hour,
+                    ).in_(cycles),
+                ).order_by(ScheduledOperation.start_hour, ScheduledOperation.id).limit(MAX_OPERATION_PINS + 1)
+            )).all()
+            if len(rows) + len(additional) > MAX_OPERATION_PINS:
+                raise HTTPException(
+                    status_code=422, detail=f"The selection includes more than {MAX_OPERATION_PINS} operations with full furnace batches",
+                )
+            rows = [*rows, *additional]
+            operation_ids = [*operation_ids, *(row.id for row in additional)]
     provenance = {"source_schedule_id": version_id, "source_operation_ids": operation_ids}
     if freeze is not None:
         provenance["freeze_before_hour"] = freeze.before_hour
     return provenance, tuple(
-        OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour)
+        OperationResult(row.work_order_id, row.resource_id, row.stage, row.start_hour, row.end_hour, row.batch_id)
         for row in rows
     )
 

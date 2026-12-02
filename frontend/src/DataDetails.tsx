@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from 'react'
-import { api, fmt, solverSummary } from './api'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { api, fmt, furnaceCycleKey, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
 import { LocalOperationTime, PlanningClock } from './PlanningClock'
@@ -114,7 +114,7 @@ export function DataDetails({
   pins: OperationPin[]
   freezeWindow: FreezeWindow | null
   canEditPins: boolean
-  onTogglePin: (pin: OperationPin) => void
+  onTogglePin: (group: OperationPin[]) => void
   onSetFreezeWindow: (window: FreezeWindow) => void
   onOpenOptimizer: () => void
 }) {
@@ -123,6 +123,18 @@ export function DataDetails({
   const [versions, setVersions] = useState<ScheduleHistory | null>(null)
   const [detail, setDetail] = useState<ScheduleDetail | null>(null)
   const [freezeCutoff, setFreezeCutoff] = useState('')
+  const furnaceCycles = useMemo(() => {
+    const cycles = new Map<string, Operation[]>()
+    for (const operation of detail?.operations ?? []) {
+      const key = furnaceCycleKey(operation)
+      if (key === null) continue
+      const members = cycles.get(key)
+      if (members) members.push(operation)
+      else cycles.set(key, [operation])
+    }
+    return cycles
+  }, [detail])
+  const pinnedIds = new Set(pins.map((pin) => pin.id))
   const canPinSchedule = Boolean(
     detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
   )
@@ -131,15 +143,15 @@ export function DataDetails({
   const freezeOperations = validCutoff
     ? (detail?.operations.filter((operation) => operation.start_hour < beforeHour) ?? [])
     : []
-  const freezeIncludesBatch = freezeOperations.some(
-    (operation) => operation.batch_id != null || operation.stage === 'Sintering',
+  const freezeHasInvalidBatch = freezeOperations.some(
+    (operation) => (operation.batch_id !== null) !== (operation.stage === 'Sintering'),
   )
   const canSetFreeze =
     canEditPins &&
     pins.length === 0 &&
     freezeOperations.length > 0 &&
     freezeOperations.length <= 20 &&
-    !freezeIncludesBatch
+    !freezeHasInvalidBatch
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
   const [batches, setBatches] = useState<Batch[] | null>(null)
@@ -445,7 +457,8 @@ export function DataDetails({
             <>
               <p>
                 Pin up to 20 operations from one schedule. The next optimization will preserve each
-                operation’s machine and hours. Sintering batches are excluded.{' '}
+                operation’s machine and hours. A furnace batch is pinned as a group and each member
+                counts toward the limit.{' '}
                 <span role="status">
                   {freezeWindow
                     ? `A freeze before hour ${fmt(freezeWindow.beforeHour)} is selected.`
@@ -484,7 +497,11 @@ export function DataDetails({
                           freezeOperations.length > 20
                             ? ' Select an earlier cutoff to include at most 20.'
                             : ''
-                        }${freezeIncludesBatch ? ' Choose a cutoff that excludes sintering batches.' : ''}`
+                        }${
+                          freezeHasInvalidBatch
+                            ? ' Choose an earlier cutoff to exclude incomplete furnace batch records.'
+                            : ''
+                        }`
                       : 'Enter a cutoff in 15-minute increments. Only operations starting before it are included.'}
                 </p>
               </form>
@@ -510,42 +527,61 @@ export function DataDetails({
                 </tr>
               </thead>
               <tbody>
-                {detail.operations.map((o) => (
-                  <tr key={o.id}>
-                    <td>{o.work_order_id}</td>
-                    <td>{o.resource_id}</td>
-                    <td>{o.stage}</td>
-                    <td>{fmt(o.start_hour)}</td>
-                    <td>{fmt(o.end_hour)}</td>
-                    {detail.provenance?.resource_calendar_timezones && (
-                      <td>
-                        <LocalOperationTime provenance={detail.provenance} operation={o} />
-                      </td>
-                    )}
-                    <td>{fmt(o.modeled_wait_hours)}</td>
-                    {canPinSchedule && (
-                      <td>
-                        {o.stage !== 'Sintering' && o.batch_id == null && (
-                          <button
-                            type="button"
-                            className="link-button"
-                            aria-label={`Pin ${o.stage} for ${o.work_order_id}`}
-                            aria-pressed={pins.some((pin) => pin.id === o.id)}
-                            disabled={
-                              !canEditPins ||
-                              freezeWindow !== null ||
-                              (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
-                              (pins.length >= 20 && !pins.some((pin) => pin.id === o.id))
-                            }
-                            onClick={() => onTogglePin({ ...o, scheduleId: detail.id })}
-                          >
-                            Pin
-                          </button>
-                        )}
-                      </td>
-                    )}
-                  </tr>
-                ))}
+                {detail.operations.map((o) => {
+                  const cycle = furnaceCycleKey(o)
+                  const group =
+                    cycle !== null
+                      ? furnaceCycles.get(cycle)
+                      : o.stage !== 'Sintering' && o.batch_id === null
+                        ? [o]
+                        : undefined
+                  const missing = group?.filter((member) => !pinnedIds.has(member.id)).length
+                  const pressed = missing === 0
+                  return (
+                    <tr key={o.id}>
+                      <td>{o.work_order_id}</td>
+                      <td>{o.resource_id}</td>
+                      <td>{o.stage}</td>
+                      <td>{fmt(o.start_hour)}</td>
+                      <td>{fmt(o.end_hour)}</td>
+                      {detail.provenance?.resource_calendar_timezones && (
+                        <td>
+                          <LocalOperationTime provenance={detail.provenance} operation={o} />
+                        </td>
+                      )}
+                      <td>{fmt(o.modeled_wait_hours)}</td>
+                      {canPinSchedule && (
+                        <td>
+                          {group && missing !== undefined && (
+                            <button
+                              type="button"
+                              className="link-button"
+                              aria-label={
+                                cycle
+                                  ? `Pin batch for ${o.work_order_id} (${group.length} operations)`
+                                  : `Pin ${o.stage} for ${o.work_order_id}`
+                              }
+                              aria-pressed={pressed}
+                              disabled={
+                                !canEditPins ||
+                                freezeWindow !== null ||
+                                (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
+                                pins.length + missing > 20
+                              }
+                              onClick={() =>
+                                onTogglePin(
+                                  group.map((member) => ({ ...member, scheduleId: detail.id })),
+                                )
+                              }
+                            >
+                              {cycle ? 'Pin batch' : 'Pin'}
+                            </button>
+                          )}
+                        </td>
+                      )}
+                    </tr>
+                  )
+                })}
               </tbody>
             </table>
           </div>

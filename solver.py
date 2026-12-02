@@ -316,8 +316,13 @@ def solve(
         result.metrics["objective_profile"] = objective_profile
         return result
     pins = {(pin.work_order_id, pin.stage): pin for pin in pinned_operations}
-    if len(pins) != len(pinned_operations) or any(stage == "Sintering" for _, stage in pins):
-        raise SchedulingError("Pins must refer to distinct operations outside sintering batches")
+    if len(pins) != len(pinned_operations):
+        raise SchedulingError("Pins must refer to distinct operations")
+    for pin in pinned_operations:
+        if (pin.batch_id is not None) != (pin.stage == "Sintering"):
+            raise SchedulingError("A sintering pin must identify its saved furnace batch")
+        if any(ticks_to_hours(hours_to_ticks(hour)) != hour for hour in (pin.start_hour, pin.end_hour)):
+            raise SchedulingError("Pinned hours must match the 15-minute planning grid")
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
     routes: dict[str, tuple[str, ...]] = {}
@@ -412,8 +417,6 @@ def solve(
                     raise SchedulingError("A pinned resource is ineligible for its operation")
                 start_tick = hours_to_ticks(pin.start_hour)
                 end_tick = hours_to_ticks(pin.end_hour)
-                if (ticks_to_hours(start_tick), ticks_to_hours(end_tick)) != (pin.start_hour, pin.end_hour):
-                    raise SchedulingError("Pinned hours must match the 15-minute planning grid")
                 model.Add(task["start"] == start_tick)
                 model.Add(task["end"] == end_tick)
                 model.Add(assignment == 1)
@@ -426,11 +429,19 @@ def solve(
     # deterministic first-fit packing keeps orders with early due dates in the
     # earliest compatible lots while avoiding interchangeable empty slots.
     sinter_ids_by_recipe: dict[str, list[str]] = {}
+    pinned_cycles_by_recipe: dict[str, dict[tuple[str, str, float, float], list[str]]] = {}
+    recipe_by_cycle: dict[tuple[str, str, float, float], str] = {}
     for order in orders:
         if "Sintering" in routes[order.id]:
             part = parts_by_id[order.part_id]
             group = f"{part.sintering_recipe_id}@@{order.plant or ''}"
             sinter_ids_by_recipe.setdefault(group, []).append(order.id)
+            pin = pins.get((order.id, "Sintering"))
+            if pin is not None and pin.batch_id is not None:
+                cycle = (pin.batch_id, pin.resource_id, pin.start_hour, pin.end_hour)
+                if recipe_by_cycle.setdefault(cycle, group) != group:
+                    raise SchedulingError("A pinned furnace batch must share one recipe and plant")
+                pinned_cycles_by_recipe.setdefault(group, {}).setdefault(cycle, []).append(order.id)
 
     batch_resource: dict[tuple[str, int], dict[str, object]] = {}
     order_batch_slots: dict[str, tuple[str, int]] = {}
@@ -448,6 +459,8 @@ def solve(
         max_capacity = max(resource.capacity_units for resource in candidates)
         packed: list[dict] = []
         for order_id in order_ids:
+            if (order_id, "Sintering") in pins:
+                continue
             quantity = order_map[order_id].quantity
             batch = next((item for item in packed if item["load"] + quantity <= max_capacity), None)
             if batch is None:
@@ -455,11 +468,35 @@ def solve(
                 packed.append(batch)
             batch["orders"].append(order_id)
             batch["load"] += quantity
+        for members in pinned_cycles_by_recipe.get(recipe_and_plant, {}).values():
+            packed.append({
+                "orders": members,
+                "load": sum(order_map[order_id].quantity for order_id in members),
+                "pin": pins[(members[0], "Sintering")],
+            })
 
         for slot, batch in enumerate(packed):
             key = (recipe_and_plant, slot)
             safe_recipe = _safe_name(recipe_and_plant)
-            batch_candidates = [resource for resource in candidates if resource.capacity_units >= batch["load"]]
+            pin = batch.get("pin")
+            if pin is None:
+                batch_candidates = [resource for resource in candidates if resource.capacity_units >= batch["load"]]
+            else:
+                batch_candidates = [
+                    resource for resource in available
+                    if resource.id == pin.resource_id and resource.capacity_units >= batch["load"]
+                ]
+                for order_id in batch["orders"]:
+                    order = order_map[order_id]
+                    if order.current_stage == "Sintering" and (
+                        (order.locked_resource_id and order.locked_resource_id != pin.resource_id)
+                        or hours_to_ticks(order.locked_until_hour) > hours_to_ticks(pin.start_hour)
+                    ):
+                        raise SchedulingError("A pinned furnace batch conflicts with a work order lock")
+                    part = parts_by_id[order.part_id]
+                    batch_candidates = eligible_resources(batch_candidates, part, "Sintering", plant=plant)
+                if not batch_candidates:
+                    raise SchedulingError("A pinned furnace cannot process every member or the total batch load")
             if not batch_candidates:
                 raise SchedulingError(
                     f"No compatible furnace has capacity for {batch['load']} parts of recipe {recipe_id}"
@@ -468,6 +505,12 @@ def solve(
             start = model.NewIntVar(0, MAX_TIME_TICKS, f"batch_s_{safe_recipe}_{slot}")
             end = model.NewIntVar(0, MAX_TIME_TICKS, f"batch_e_{safe_recipe}_{slot}")
             model.Add(end == start + duration)
+            if pin is not None:
+                start_tick, end_tick = hours_to_ticks(pin.start_hour), hours_to_ticks(pin.end_hour)
+                if end_tick - start_tick != duration:
+                    raise SchedulingError("A pinned furnace batch has a different cycle duration")
+                model.Add(start == start_tick)
+                model.Add(end == end_tick)
             for order_id in batch["orders"]:
                 order_batch_slots[order_id] = key
                 task = task_vars[(order_id, "Sintering")]

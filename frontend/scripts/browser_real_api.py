@@ -612,10 +612,24 @@ def check_named_scenario(page, allowed):
 
 def check_operation_pins(page, database, web_url, allowed):
     with closing(sqlite3.connect(database)) as connection, connection:
+        batch_orders = tuple(row[0] for row in connection.execute(
+            "SELECT w.id FROM work_orders w JOIN parts p ON p.id = w.part_id "
+            "WHERE w.status != 'COMPLETED' AND w.current_stage IN ('Molding', 'Debinding', 'Sintering') "
+            "AND (w.plant, p.sintering_recipe_id) = ("
+            "SELECT w2.plant, p2.sintering_recipe_id FROM work_orders w2 JOIN parts p2 ON p2.id = w2.part_id "
+            "WHERE w2.status != 'COMPLETED' AND w2.current_stage IN ('Molding', 'Debinding', 'Sintering') "
+            "GROUP BY w2.plant, p2.sintering_recipe_id HAVING COUNT(*) >= 2 "
+            "ORDER BY w2.plant, p2.sintering_recipe_id LIMIT 1) ORDER BY w.id LIMIT 2"
+        ))
+        assert len(batch_orders) == 2
         connection.execute(
-            "UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN ("
+            "UPDATE work_orders SET status = 'COMPLETED' WHERE id NOT IN (?, ?) AND id NOT IN ("
             "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND status != 'COMPLETED' "
-            "ORDER BY id LIMIT 3)"
+            "ORDER BY id LIMIT 1)", batch_orders,
+        )
+        connection.execute(
+            "UPDATE work_orders SET current_stage = 'Sintering', locked_resource_id = NULL, locked_until_hour = 0 "
+            "WHERE id IN (?, ?)", batch_orders,
         )
     page.goto(web_url)
     with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
@@ -629,7 +643,9 @@ def check_operation_pins(page, database, web_url, allowed):
         page.goto(f'{web_url}?schedule={selected}#board')
     saved_operations = loaded.value.json()['operations']
     operations = page.get_by_role('region', name='Saved schedule operations')
-    pin = operations.get_by_role('button', name=re.compile('^Pin ')).first
+    pin = operations.get_by_role('button', name=re.compile('^Pin Finishing')).first
+    cycle_pins = operations.get_by_role('button', name=re.compile('^Pin batch '))
+    expect(cycle_pins).to_have_count(2)
     expect(pin).to_have_attribute('aria-pressed', 'false')
     pin.click()
     expect(pin).to_have_attribute('aria-pressed', 'true')
@@ -646,6 +662,34 @@ def check_operation_pins(page, database, web_url, allowed):
     }
     expect(page.get_by_text('Pins preserved in this run 1')).to_be_visible()
     print('PASS: pin a saved operation in Edge and confirm its provenance in the new optimization')
+
+    page.get_by_role('button', name='Clear pins').click()
+    page.goto(f'{web_url}?schedule={selected}#board')
+    cycle_pins.first.click()
+    for button in cycle_pins.all():
+        expect(button).to_have_attribute('aria-pressed', 'true')
+    cycle_pins.last.click()
+    for button in cycle_pins.all():
+        expect(button).to_have_attribute('aria-pressed', 'false')
+    cycle_pins.last.click()
+    page.get_by_role('button', name='Go to optimizer').click()
+    page.get_by_role('button', name=re.compile('^Remove batch pin ')).first.click()
+    expect(page.get_by_role('button', name=re.compile('^Remove batch pin '))).to_have_count(0)
+    page.goto(f'{web_url}?schedule={selected}#board')
+    cycle_pins.first.click()
+    page.get_by_role('button', name='Go to optimizer').click()
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Run optimization').click()
+    response = submitted.value
+    assert response.ok, response.text()
+    cycle_ids = {row['id'] for row in saved_operations if row['stage'] == 'Sintering'}
+    assert set(response.request.post_data_json['pin_operation_ids']) == cycle_ids
+    provenance = response.json()['comparison']['optimized']['provenance']['operation_pins']
+    assert provenance['source_schedule_id'] == selected
+    assert set(provenance['source_operation_ids']) == cycle_ids
+    expect(page.get_by_text('Pins preserved in this run 2')).to_be_visible()
+    print('PASS: select, clear and preserve a complete saved furnace cycle in Edge')
 
     page.get_by_role('button', name='Clear pins').click()
     page.goto(f'{web_url}?schedule={selected}#board')
