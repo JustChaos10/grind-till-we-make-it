@@ -9,12 +9,16 @@ import os
 import re
 import time
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
+import httpx
+from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import Headers, MutableHeaders
-from starlette.responses import JSONResponse
+from starlette.requests import ClientDisconnect, Request
+from starlette.responses import JSONResponse, StreamingResponse
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.staticfiles import StaticFiles
 
@@ -215,3 +219,117 @@ class PlannerWeb:
 
 
 app = PlannerWeb()
+
+
+class TenantPlannerWeb:
+    """Route approved public hosts to independent, private factory API processes."""
+
+    def __init__(self, *, config_path=None, static_dir=None, transport=None):
+        self.config_path = config_path
+        self.static_dir = static_dir
+        self.transport = transport
+        self.sites = {}
+        self.lifespan_app = Starlette(lifespan=self.lifespan)
+
+    @asynccontextmanager
+    async def lifespan(self, _app):
+        path = Path(self.config_path or os.environ["INDOFLOW_PLANNER_TENANTS_FILE"])
+        records = json.loads(path.read_text(encoding="utf-8"))
+        if not isinstance(records, list) or not 1 <= len(records) <= 64:
+            raise RuntimeError("Configure between 1 and 64 planner tenants")
+        async with httpx.AsyncClient(
+            trust_env=False, follow_redirects=False, timeout=30,
+            limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
+            transport=self.transport,
+        ) as client:
+            sites = {}
+            ports = set()
+            tokens = set()
+            for record in records:
+                if not isinstance(record, dict) or record.keys() != {"origin", "api_port", "api_token", "users"}:
+                    raise RuntimeError("Each planner tenant needs an origin, API port, API token and users")
+                origin, port, token = record["origin"], record["api_port"], record["api_token"]
+                if (not isinstance(origin, str) or type(port) is not int or not 1024 <= port <= 65535
+                        or not isinstance(token, str) or not re.fullmatch(r"[!-~]{32,256}", token)):
+                    raise RuntimeError("Invalid planner tenant origin, private API port or token")
+                host = urlsplit(origin).netloc
+                if host != host.lower() or host in sites or port in ports or token in tokens:
+                    raise RuntimeError("Planner tenant hosts, private API ports and tokens must be distinct")
+                site = PlannerWeb(
+                    origin=origin, users=record["users"], token=token, static_dir=self.static_dir,
+                    backend=TenantAPI(client, port),
+                )
+                site.configure()
+                sites[host] = site
+                ports.add(port)
+                tokens.add(token)
+            self.sites = sites
+            try:
+                yield
+            finally:
+                self.sites = {}
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "lifespan":
+            return await self.lifespan_app(scope, receive, send)
+        if scope["type"] == "websocket":
+            return await send({"type": "websocket.close", "code": 1008})
+        if scope["type"] == "http":
+            hosts = Headers(scope=scope).getlist("host")
+            site = self.sites.get(hosts[0]) if len(hosts) == 1 else None
+            if site is None:
+                response = JSONResponse(
+                    {"detail": "Unrecognized planner host"}, status_code=400,
+                    headers={"Cache-Control": "no-store"},
+                )
+                return await response(scope, receive, send)
+            return await site(scope, receive, send)
+
+
+class TenantAPI:
+    """Forward only requests already accepted by the planner route allowlist."""
+
+    def __init__(self, client, port):
+        self.client = client
+        self.base_url = f"http://127.0.0.1:{port}"
+
+    async def __call__(self, scope, receive, send):
+        request = Request(scope, receive)
+        body = bytearray()
+        if request.method == "POST":
+            try:
+                async for chunk in request.stream():
+                    if len(body) + len(chunk) > 65536:
+                        response = JSONResponse({"detail": "Planner request is too large"}, status_code=413)
+                        return await response(scope, receive, send)
+                    body.extend(chunk)
+            except ClientDisconnect:
+                return
+        headers = {
+            key: value for key, value in request.headers.items()
+            if key in {"authorization", "idempotency-key", "content-type"}
+        }
+        url = httpx.URL(self.base_url + scope["path"]).copy_with(query=scope["query_string"])
+        forwarded = httpx.Request(request.method, url, content=bytes(body), headers=headers)
+        try:
+            result = await self.client.send(forwarded, stream=True)
+        except httpx.RequestError:
+            response = JSONResponse({"detail": "Factory API is unavailable"}, status_code=502)
+            return await response(scope, receive, send)
+        try:
+            if 300 <= result.status_code < 400:
+                response = JSONResponse({"detail": "Unexpected factory API response"}, status_code=502)
+            else:
+                response = StreamingResponse(
+                    result.aiter_bytes(), status_code=result.status_code,
+                    headers={
+                        key: value for key, value in result.headers.items()
+                        if key in {"content-type", "content-disposition", "x-request-id", "retry-after"}
+                    },
+                )
+            await response(scope, receive, send)
+        finally:
+            await result.aclose()
+
+
+multi_tenant_app = TenantPlannerWeb()

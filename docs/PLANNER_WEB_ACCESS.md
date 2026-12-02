@@ -23,6 +23,14 @@ Each worker limits failed password checks to five per minute for each configured
 5. Run `uvicorn planner_web:app --host 127.0.0.1 --port 8000 --proxy-headers --forwarded-allow-ips 127.0.0.1` behind a TLS reverse proxy on that machine. Preserve the original Host and set trusted `X-Forwarded-Proto: https`. Restrict forwarded-header trust to the actual proxy IP, and keep the backend port private. Plain HTTP requests to the application are rejected. Redirect public HTTP to HTTPS at the proxy.
 6. Set proxy request-size and connection limits and login rate limits before public access. Password verification has a deliberate CPU/memory cost. Do not log Authorization headers. Keep standalone `main:app` private if it is also run for integrations; it is not the browser entrypoint.
 
+## Multiple customer workspaces
+
+`planner_web:multi_tenant_app` serves multiple HTTPS hostnames from one frontend build. Set `INDOFLOW_PLANNER_TENANTS_FILE` to a restricted JSON file outside the repository and web root. Supply 1 to 64 records. Each record has `origin`, `api_port`, `api_token`, and `users`. Use a distinct lowercase hostname, private port, and API token for each record. The `users` value has the same account and role format as the single-factory users file. Startup fails if any workspace has invalid access settings.
+
+Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. Each workspace checks its own credentials and request origin. The gateway controls planner and reviewer traffic. Keep administrator access for each backend on the trusted operator network.
+
+Verify all workspace hostnames, approved accounts and database assignments through the intended ingress before granting users access.
+
 ## Verification
 
 `python -m pytest tests/test_planner_web.py -q` checks correct/wrong/unknown users, protected HTML, server-only bearer injection, cookie removal, solve idempotency header passthrough, the API allowlist, Origin/JSON rejection, cross-site and host rejection, HTTPS, blocked docs, bounded failed-login throttling, concurrent authenticated browser requests, and credential cache expiry. If `frontend/dist` exists it also checks the real built HTML/assets and real planner APIs against the test fixture database. A missing build skips only that integration test.

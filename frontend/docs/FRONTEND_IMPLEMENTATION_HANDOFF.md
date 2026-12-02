@@ -2,6 +2,8 @@
 
 ## Current state
 
+- A separate planner gateway entry point routes each approved factory hostname to its own private API and database. Each workspace has its own accounts, roles and API token. Twelve gateway tests passed. In a separate local smoke test, one real API returned its 150 work orders, the other returned zero, and each rejected the other site's account. See the [workspace configuration](../../docs/PLANNER_WEB_ACCESS.md#multiple-customer-workspaces).
+
 - Administrators can preview and import a configured ERP HTTPS CSV feed from the trusted API. The feed uses a separate read-only bearer credential and the same row rules, history and freshness watermark as CSV uploads. The plant ERP must supply a matching endpoint, credential and export timestamp. The integration check uses a simulated ERP endpoint.
 
 - New saved scenarios replay against the original factory inputs, planning time and solve budget even after an import changes live data. Older scenarios replay against the current inputs. Saved detail labels show which source will be used. Reopen a saved schedule to see the exact stored result. Migration `0016_factory_snapshots` adds the input store. The API, migration, provenance and frontend checks passed.

@@ -1,9 +1,92 @@
 """Boundary checks use fake identities and never touch plant data."""
+import json
+
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
-from planner_web import PlannerWeb, password_hash
+from planner_web import PlannerWeb, TenantPlannerWeb, password_hash
+
+
+def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    config = tmp_path / "tenants.json"
+    config.write_text(json.dumps([
+        {
+            "origin": "https://north.test", "api_port": 8101, "api_token": "n" * 32,
+            "users": {"sam": password_hash("north-secret")},
+        },
+        {
+            "origin": "https://south.test", "api_port": 8102, "api_token": "s" * 32,
+            "users": {"sam": {"role": "reviewer", "password_hash": password_hash("south-secret")}},
+        },
+    ]))
+    calls = []
+
+    def backend(request):
+        port = request.url.port
+        calls.append(port)
+        assert request.url.host == "127.0.0.1"
+        assert request.headers["authorization"] == "Bearer " + ("n" if port == 8101 else "s") * 32
+        assert request.headers["host"] == f"127.0.0.1:{port}"
+        assert "cookie" not in request.headers
+        assert "x-forwarded-host" not in request.headers
+        if request.method == "POST":
+            assert port == 8101
+            assert json.loads(request.content) == {"time_limit_seconds": 1}
+            assert request.headers["idempotency-key"] == "north-solve-1"
+        if request.url.path.endswith(".csv"):
+            assert request.url.params["tz"] == "UTC"
+            return httpx.Response(200, text="work_order\nN-1", headers={
+                "Content-Disposition": "attachment; filename=schedule.csv",
+            })
+        return httpx.Response(200, json={"factory_port": port}, headers={"Set-Cookie": "api-cookie=private"})
+
+    app = TenantPlannerWeb(config_path=config, static_dir=tmp_path, transport=httpx.MockTransport(backend))
+    with TestClient(app, base_url="https://north.test") as web:
+        north = ("sam", "north-secret")
+        south = ("sam", "south-secret")
+        assert web.get("/", auth=north).status_code == 200
+        first = web.get("/api/catalog", auth=north, headers={"X-Forwarded-Host": "south.test", "Cookie": "x=1"})
+        assert first.json() == {"factory_port": 8101}
+        assert first.headers["x-indoflow-access"] == "planner"
+        assert "set-cookie" not in first.headers
+        assert web.get("https://south.test/api/catalog", auth=north).status_code == 401
+        second = web.get("https://south.test/api/catalog", auth=south)
+        assert second.json() == {"factory_port": 8102}
+        assert second.headers["x-indoflow-access"] == "reviewer"
+        assert web.get("/api/catalog", auth=south).status_code == 401
+        assert web.get("https://unknown.test/api/catalog", auth=north).status_code == 400
+        assert web.get("/api/catalog", auth=north, headers=[("host", "north.test"), ("host", "south.test")]).status_code == 400
+        assert web.post("https://south.test/api/schedule/optimize", auth=south, json={}).status_code == 403
+        assert web.post("/api/schedule/optimize", auth=north, json={},
+                        headers={"Origin": "https://south.test"}).status_code == 403
+        assert web.post("/api/import/erp-feed", auth=north, json={}).status_code == 404
+        assert web.post("/api/schedule/optimize", auth=north, json={"x": "a" * 66000},
+                        headers={"Origin": "https://north.test"}).status_code == 413
+        solved = web.post("/api/schedule/optimize", auth=north, json={"time_limit_seconds": 1}, headers={
+            "Origin": "https://north.test", "Idempotency-Key": "north-solve-1",
+        })
+        assert solved.json() == {"factory_port": 8101}
+        csv = web.get("/api/schedules/example/operations.csv?tz=UTC", auth=north)
+        assert csv.text == "work_order\nN-1"
+        assert csv.headers["content-disposition"] == "attachment; filename=schedule.csv"
+        assert calls == [8101, 8102, 8101, 8101]
+
+
+@pytest.mark.parametrize("repeated", ["origin", "api_port", "api_token"])
+def test_factory_hosts_reject_shared_routing_configuration(tmp_path, repeated):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    config = tmp_path / "tenants.json"
+    north = {"origin": "https://north.test", "api_port": 8101, "api_token": "n" * 32,
+             "users": {"sam": password_hash("north-secret")}}
+    south = {**north, "origin": "https://south.test", "api_port": 8102, "api_token": "s" * 32}
+    south[repeated] = north[repeated]
+    config.write_text(json.dumps([north, south]))
+    app = TenantPlannerWeb(config_path=config, static_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="must be distinct"), TestClient(app):
+        pass
 
 
 @pytest.fixture
