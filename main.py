@@ -424,8 +424,7 @@ async def liveness() -> dict[str, str]:
 @app.post("/api/seed", response_model=SeedResponse, dependencies=[Depends(require_admin)])
 async def seed(only_safe: bool = False) -> SeedResponse:
     """Reset and repopulate the deterministic demo dataset."""
-    if (os.getenv("APP_ENV", "development").lower() == "production"
-            and os.getenv("ENABLE_PRODUCTION_SEED", "false").lower() != "true"):
+    if os.getenv("APP_ENV", "development").lower() == "production":
         raise HTTPException(status_code=404, detail="Seed endpoint disabled in production")
     counts = await seed_database(only_safe=only_safe)
     if counts is None:

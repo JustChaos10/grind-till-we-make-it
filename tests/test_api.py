@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import sqlite3
+from unittest.mock import AsyncMock, Mock
+
+import pytest
 
 import main
+import seed
 
 
 def test_scenario_changes_an_order_without_changing_the_reference_or_database(client, monkeypatch):
@@ -156,13 +160,35 @@ def test_admin_token_does_not_open_or_authorize_normal_api(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
 
 
-def test_seed_is_disabled_in_production_by_default(client, monkeypatch):
+@pytest.mark.parametrize("legacy_override", [False, True])
+def test_seed_api_is_disabled_in_production(client, monkeypatch, legacy_override):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
+    if legacy_override:
+        monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")
+    else:
+        monkeypatch.delenv("ENABLE_PRODUCTION_SEED", raising=False)
+    seed_database = AsyncMock()
+    monkeypatch.setattr(main, "seed_database", seed_database)
     response = client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"})
     assert response.status_code == 404
-    monkeypatch.setenv("APP_ENV", "development")
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
+    seed_database.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_seed_command_refuses_production_before_database_access(monkeypatch):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")
+    init_db = AsyncMock()
+    session_factory = Mock()
+    monkeypatch.setattr(seed, "init_db", init_db)
+    monkeypatch.setattr(seed, "SessionLocal", session_factory)
+
+    with pytest.raises(RuntimeError, match="Demo seeding is disabled in production"):
+        await seed.seed_database()
+
+    init_db.assert_not_called()
+    session_factory.assert_not_called()
 
 
 def test_optimize_persists_comparable_schedules_without_mutating_work_orders(client, monkeypatch):

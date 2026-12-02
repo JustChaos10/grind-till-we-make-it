@@ -119,7 +119,7 @@ The repository includes a Render Blueprint (`render.yaml`), Dockerfile, PostgreS
 3. Review the service and managed PostgreSQL plans and region in the Blueprint before applying it. Render may charge for these resources.
 4. Render generates separate `INDOFLOW_API_TOKEN` and `INDOFLOW_ADMIN_TOKEN` secrets. Keep them private; do not place either token in frontend JavaScript, source control, or logs.
 5. The container runs database migrations before starting the API. Render uses `/health` as the readiness check.
-6. The API starts with an empty database. Connect a trusted production data import before using it for scheduling; `/api/seed` is disabled in production. The included seed records are synthetic and are only for local development.
+6. The API starts with an empty database. Connect a trusted production data import before using it for scheduling. Both `/api/seed` and `python seed.py` block demo seeding when `APP_ENV=production`. The included seed records are synthetic and are only for local development.
 
 The Render Blueprint starts with only local development CORS origins. Set `CORS_ORIGINS` to the exact trusted frontend or proxy origin when you deploy that layer. A browser app cannot safely hold the shared API bearer token: put a trusted server-side proxy or proper user authentication in front of browser requests before exposing the API to a public frontend.
 

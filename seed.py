@@ -144,13 +144,12 @@ def make_work_orders(parts: list[Part], rng: random.Random, resources: list[Reso
 
 
 async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
+    if os.getenv("APP_ENV", "development").lower() == "production":
+        raise RuntimeError("Demo seeding is disabled in production")
+
     from factory_import import ImportBatch, dataset_metadata, finish_batch, lock_factory
 
-    production = os.getenv("APP_ENV", "development").lower() == "production"
-    if production and os.getenv("ENABLE_PRODUCTION_SEED", "false").lower() != "true":
-        raise RuntimeError("Production seeding is disabled; set ENABLE_PRODUCTION_SEED=true explicitly")
-    if not production:
-        await init_db()
+    await init_db()
     async with SessionLocal() as session:
         await lock_factory(session, write=True)
         if only_safe and not (await dataset_metadata(session))["seed_safe"]:

@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Production mode blocks demo resets from both the API and the seed command, including when the legacy override is present. All 95 backend tests and Ruff passed. An isolated PostgreSQL 16.16 production-mode check confirmed that both reset paths refused the request and preserved the schedule and audit rows. Concurrent archive and restore requests each recorded one transition.
+
 - Administrators can read archive and restore history through `/api/admin/schedule-lifecycle`. Each change records its source and UTC time. Retention changes also record the applied cutoff. History starts with migration `0014_schedule_lifecycle`. The shared administrator credential does not identify individual operators. All 93 backend tests and Ruff passed. A PostgreSQL 16.16 recovery drill restored the audit row and all 11 application tables exactly.
 
 - The factory gateway supports read-only reviewer accounts alongside planners. Reviewers can inspect and download saved schedules. The gateway denies reviewer writes and the app disables editing controls. Verified with 93 backend tests, 83 frontend tests, Ruff, frontend lint, the production build, and a local HTTPS Edge check with separate accounts and synthetic records. Verify the approved accounts through the factory's ingress before release.

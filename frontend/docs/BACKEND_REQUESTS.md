@@ -4,16 +4,16 @@
 
 | Request | Implemented behavior |
 | --- | --- |
-| Dataset and seed safety | `GET /api/factory/metadata` reports dataset identity, type and seed safety. The local browser action requires explicit enablement and calls `POST /api/seed?only_safe=true`. The backend rechecks safety before replacing rows. |
+| Dataset and seed safety | `GET /api/factory/metadata` reports dataset identity, type and seed safety. The local browser action requires explicit enablement and calls `POST /api/seed?only_safe=true`. The backend rechecks safety before replacing rows. Production mode blocks both the seed endpoint and the seed command. |
 | Solver provenance | Optimize and simulate report the actual method, status, elapsed time and configured limit. Saved runs include the solver and metric definitions used. |
 | Rush order validation | The API rejects unknown, completed and quality-hold order IDs with HTTP 422. Scenario preparation preserves resource assignments and lock deadlines for locked work in progress. |
 | Metric and comparison provenance | `GET /api/provenance/metrics` explains units, population and model time origin. Comparisons include per-run provenance and an input fingerprint. |
-| Saved schedule history | `GET /api/schedules` and `GET /api/schedules/{id}` expose saved results, stable IDs and timestamps. Schedules from before provenance tracking display a history note. The administrator retention report lists archived versions through a selected cutoff for the plant owner's review. The plant owner still needs to approve a retention policy. |
+| Saved schedule history | `GET /api/schedules` and `GET /api/schedules/{id}` expose saved results, stable IDs and timestamps. Schedules from before provenance tracking display a history note. Administrators can preview or apply retention archival using a selected cutoff. `GET /api/admin/schedule-lifecycle` records archive and restore activity after migration `0014_schedule_lifecycle`. The plant owner still needs to approve the retention policy. |
 | Operational drill-down | `GET /api/work-orders` exposes paginated orders, route stages, WIP age and the optional observed current-stage queue entry from ERP CSV. `GET /api/stage-queue-history` reads completed visits imported from a named source. Saved schedules show modeled operation intervals and waits. `GET /api/resource-utilization` reports measured use from imported machine activity and historical scheduled windows. Plant acceptance requires confirming the matching calendar and complete machine log. |
 
 ## Production access boundary
 
-The [planner gateway](../../docs/PLANNER_WEB_ACCESS.md) authenticates named planners over HTTPS and keeps the backend bearer credentials server-side. A local Edge run against isolated PostgreSQL in production mode verified authentication, allowed planner calls and denied seed access. The production integration owner needs to confirm the approved identities, verify allowed and denied access through the real ingress, and exercise a representative plant workload.
+The [planner gateway](../../docs/PLANNER_WEB_ACCESS.md) authenticates named planners and read-only reviewers over HTTPS and keeps the backend bearer credentials server-side. Local Edge checks verified planner access, denied seed access, and confirmed that reviewers can inspect saved schedules and cannot submit writes. The production integration owner needs to confirm the approved identities, verify allowed and denied access through the real ingress, and exercise a representative plant workload.
 
 ## Permission-cleared historical MIM snapshot
 
