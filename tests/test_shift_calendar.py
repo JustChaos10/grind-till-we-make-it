@@ -71,9 +71,9 @@ def test_recurring_calendar_import_safeguards_scheduling_and_published_plan_alig
     payload = {
         "model_hour_zero": "2026-01-05T00:00:00Z", "coverage_end": "2026-02-05T00:00:00Z",
         "rows": [
-            {"resource_id": rid, "timezone": "UTC", "shifts": [
+            {"resource_id": rid, "timezone": zone, "shifts": [
                 {"weekday": day, "start": "00:00", "end": "24:00"} for day in range(7)
-            ]} for rid in ("M-1", "M-2")
+            ]} for rid, zone in (("M-1", "America/Chicago"), ("M-2", "Asia/Kolkata"))
         ],
     }
     options = {"time_limit_seconds": 0.1}
@@ -96,6 +96,10 @@ def test_recurring_calendar_import_safeguards_scheduling_and_published_plan_alig
         optimized = run.json()["comparison"]["optimized"]
         assert optimized["provenance"]["model_hour_zero"] == "2026-01-05T00:00:00+00:00"
         assert optimized["provenance"]["calendar_coverage_end"] == "2026-02-05T00:00:00+00:00"
+        expected_zones = {"M-1": "America/Chicago", "M-2": "Asia/Kolkata"}
+        assert optimized["provenance"]["resource_calendar_timezones"] == expected_zones
+        saved = client.get(f'/api/schedules/{optimized["schedule_version_id"]}')
+        assert saved.json()["provenance"]["resource_calendar_timezones"] == expected_zones
         proposed = run.json()["gantt"]["optimized"][0]
         published = {
             "schedule_id": optimized["schedule_version_id"], "source_system": "Test ERP", "source_revision": "1",

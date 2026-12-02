@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { api, fmt, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
 import { SavedScheduleComparison } from './SavedScheduleComparison'
-import { PlanningClock } from './PlanningClock'
+import { LocalOperationTime, PlanningClock } from './PlanningClock'
 import type { InputProvenance, ScenarioModifiers, SolverProvenance } from './types'
 
 type Order = {
@@ -441,6 +441,7 @@ export function DataDetails({
                   <th>Stage</th>
                   <th>Start h</th>
                   <th>End h</th>
+                  {detail.provenance?.resource_calendar_timezones && <th>Resource local time</th>}
                   <th>Modeled wait h</th>
                   {canPinSchedule && <th>Operation pin</th>}
                 </tr>
@@ -453,6 +454,11 @@ export function DataDetails({
                     <td>{o.stage}</td>
                     <td>{fmt(o.start_hour)}</td>
                     <td>{fmt(o.end_hour)}</td>
+                    {detail.provenance?.resource_calendar_timezones && (
+                      <td>
+                        <LocalOperationTime provenance={detail.provenance} operation={o} />
+                      </td>
+                    )}
                     <td>{fmt(o.modeled_wait_hours)}</td>
                     {canPinSchedule && (
                       <td>

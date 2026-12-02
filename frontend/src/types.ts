@@ -65,6 +65,7 @@ export type InputProvenance = {
   time_origin: string
   model_hour_zero?: string
   calendar_coverage_end?: string
+  resource_calendar_timezones?: Record<string, string>
 }
 
 export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion'

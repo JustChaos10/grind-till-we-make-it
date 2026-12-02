@@ -127,7 +127,10 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     expect(bar).to_be_visible()
     bar.focus()
     page.keyboard.press('Enter')
-    expect(page.get_by_role('region', name='Selected operation details')).to_be_focused()
+    details = page.get_by_role('region', name='Selected operation details')
+    expect(details).to_be_focused()
+    if select_objective:
+        check_resource_local_time(details)
     check_accessibility(
         page, axe_script, 'populated operation details', private=True, timeline_list_verified=check_public_timeline,
     )
@@ -164,6 +167,10 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
     expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
+    if select_objective:
+        page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first.click()
+        check_resource_local_time(page.get_by_role('region', name='Selected operation details'))
+        page.keyboard.press('Escape')
     if check_public_timeline:
         check_operation_list(page, outage['gantt'][0]['wo_number'])
     check_accessibility(
@@ -196,20 +203,27 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
 
 
 def install_synthetic_calendar(api_url):
+    with urllib.request.urlopen(f'{api_url}/api/catalog', timeout=30) as response:
+        resources = json.load(response)['resources']
     request = urllib.request.Request(
         f'{api_url}/api/import/calendar/recurring',
         data=json.dumps({
             'model_hour_zero': SYNTHETIC_PLANNING_ORIGIN,
             'coverage_end': SYNTHETIC_CALENDAR_END,
             'rows': [{
-                'resource_id': 'M-1', 'timezone': 'UTC',
+                'resource_id': resource['id'], 'timezone': 'Asia/Kolkata',
                 'shifts': [{'weekday': day, 'start': '00:00', 'end': '24:00'} for day in range(7)],
-            }],
+            } for resource in resources],
         }).encode(),
         headers={'Content-Type': 'application/json'},
     )
     with urllib.request.urlopen(request, timeout=30) as response:
-        assert json.load(response)['updated'] == 1
+        assert json.load(response)['updated'] == len(resources)
+
+
+def check_resource_local_time(container):
+    expect(container.locator('time').first).to_contain_text('GMT+5:30')
+    expect(container.locator('time').first).to_have_attribute('datetime', re.compile(r'^2026-01-.*Z$'))
 
 
 def check_planning_clock(container):
@@ -291,7 +305,10 @@ def check_published_comparison(page, api_url, allowed, comparison):
     page.get_by_role('button', name='Load saved schedules').click()
     page.get_by_role('button', name=schedule_id, exact=False).click()
     check_planning_clock(page)
-    print('PASS: live optimizer, scenario and saved run show the same UTC planning clock and coverage end')
+    operations = page.get_by_role('region', name='Saved schedule operations')
+    expect(operations.get_by_role('columnheader', name='Resource local time')).to_be_visible()
+    check_resource_local_time(operations)
+    print('PASS: live optimizer, scenario and saved run show the UTC planning clock and resource-local operation times')
     page.get_by_role('button', name='Find published plans').click()
     expect(page.get_by_role('combobox', name='Published plan', exact=True)).to_have_value(plan_id)
     page.get_by_role('button', name='Compare published plan').click()

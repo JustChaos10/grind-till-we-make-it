@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Wrench } from 'lucide-react'
 import { fmt } from './api'
+import { LocalOperationTime } from './PlanningClock'
 import { layoutScheduleRow } from './scheduleRange'
-import type { ScheduledOperation } from './types'
+import type { InputProvenance, ScheduledOperation } from './types'
 import { stages } from './stages'
 import './Gantt.css'
 
@@ -37,10 +38,12 @@ function revealFocusedBar(bar: HTMLButtonElement) {
 export function Gantt({
   operations,
   maxHour,
+  provenance,
   focusWorkOrderRequest,
 }: {
   operations: Operation[]
   maxHour: number
+  provenance?: InputProvenance | null
   focusWorkOrderRequest?: { order: string; sequence: number }
 }) {
   const emptyFilters = { stage: '', plant: '', resource: '', order: '', status: '' }
@@ -624,6 +627,11 @@ export function Gantt({
             </span>
             <span id={`${detailId}-time`}>
               {fmt(displayedOperation.start_hour)}–{fmt(displayedOperation.end_hour)}h
+              <LocalOperationTime
+                className="gantt-local-time"
+                provenance={provenance}
+                operation={displayedOperation}
+              />
             </span>
             <span id={`${detailId}-duration`}>
               Duration: {fmt(displayedOperation.end_hour - displayedOperation.start_hour)} hours

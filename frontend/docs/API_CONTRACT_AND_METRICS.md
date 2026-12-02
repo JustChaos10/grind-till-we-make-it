@@ -356,7 +356,7 @@ schedules record the source run and operation IDs under `operation_pins`.
 
 ## J. Audit limits
 
-Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Calendar-backed runs can record the UTC planning origin and coverage end. Work orders can record the observed entry time for their current stage. Historical queue exits and calibrated utilization still require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
+Schedule creation timestamps describe when a run was saved. Modeled operations and gaps use hours relative to the start of planning. Calendar-backed runs can record the UTC planning origin and coverage end. New runs also record `resource_calendar_timezones` for resources with a recurring calendar. Timeline operation details and saved schedule details display those resources' local dates and UTC offsets. Work orders can record the observed entry time for their current stage. Historical queue exits and calibrated utilization still require additional plant evidence. See the [implemented requests and release checks](BACKEND_REQUESTS.md).
 
 ---
 

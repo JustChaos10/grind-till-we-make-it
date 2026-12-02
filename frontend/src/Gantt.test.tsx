@@ -30,6 +30,38 @@ const second: ScheduledOperation = {
 afterEach(cleanup)
 
 describe('Gantt controls', () => {
+  it('shows separate offsets for repeated resource-local hours and skips unknown zones', () => {
+    render(
+      <Gantt
+        operations={[
+          { ...first, end_hour: 1 },
+          { ...second, resource_id: 'r2', resource_name: 'Second furnace' },
+        ]}
+        maxHour={24}
+        provenance={{
+          input_snapshot_id: 'snapshot',
+          captured_at: '2026-11-01T06:30:00Z',
+          metric_definition_version: 'v1',
+          time_origin: 'planning_snapshot_relative_hours',
+          model_hour_zero: '2026-11-01T06:30:00Z',
+          resource_calendar_timezones: { r1: 'America/Chicago' },
+        }}
+      />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    const detail = screen.getByRole('region', { name: 'Selected operation details' })
+    expect(within(detail).getByText('1 Nov 2026, 01:30 GMT-5')).toHaveAttribute(
+      'datetime',
+      '2026-11-01T06:30:00.000Z',
+    )
+    expect(within(detail).getByText('1 Nov 2026, 01:30 GMT-6')).toHaveAttribute(
+      'datetime',
+      '2026-11-01T07:30:00.000Z',
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^WO-2, B/ }))
+    expect(detail.querySelector('time')).toBeNull()
+  })
+
   it('shows the stage on bars and in details for narrow operations', () => {
     const narrow = { ...first, end_hour: 0.1 }
     render(<Gantt operations={[narrow]} maxHour={24} />)

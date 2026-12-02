@@ -897,7 +897,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     optimized_result, optimized_ms = optimized_run
     _validate_generated_schedule(baseline_result, specs, parts, resources, calendar_coverage=calendar_coverage)
     _validate_generated_schedule(optimized_result, specs, parts, resources, calendar_coverage=calendar_coverage)
-    common = _input_provenance(input_snapshot_id, captured_at, calendar_coverage)
+    common = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
     baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, baseline=True)}
     optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms)}
     if pin_source_id is not None:
@@ -943,7 +943,7 @@ def _timed_schedule(method, *args, **kwargs):
     return result, round((perf_counter() - start) * 1_000, 2)
 
 
-def _input_provenance(input_snapshot_id, captured_at, calendar_coverage):
+def _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources):
     provenance = {
         "input_snapshot_id": input_snapshot_id,
         "captured_at": captured_at,
@@ -953,6 +953,10 @@ def _input_provenance(input_snapshot_id, captured_at, calendar_coverage):
     if calendar_coverage:
         provenance["model_hour_zero"] = calendar_coverage["model_hour_zero"]
         provenance["calendar_coverage_end"] = calendar_coverage["coverage_end"]
+        provenance["resource_calendar_timezones"] = {
+            resource.id: resource.calendar_coverage["timezone"]
+            for resource in resources if resource.calendar_coverage
+        }
     return provenance
 
 
@@ -1165,7 +1169,7 @@ async def _simulate_run(request: ScenarioRequest, session: AsyncSession) -> dict
            if request.order_overrides else {}),
         "demand_spike_pct": request.demand_spike_pct,
     }
-    input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage)
+    input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
     reference_provenance = _solver_provenance(reference, reference_ms)
     scenario_provenance = _solver_provenance(scenario, scenario_ms)
     saved_scenario = None

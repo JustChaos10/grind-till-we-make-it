@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Timeline operation details and saved schedule operations show local start and end dates when the run records the resource's calendar time zone. The UTC planning clock remains available. All 72 backend and 78 frontend tests, lint, production build, and the populated Edge check passed.
+
 - Administrators can review archived schedules through a read-only retention report. The report takes an inclusive cutoff with a timezone offset and returns paged archive records. All 72 backend tests passed, including authorization, pagination, cutoff boundaries and preservation of saved runs.
 
 - The planner import view shows batch IDs and counts. Administrators can page through detailed error rows by batch ID. Filter and page controls are available in the freshness API. The real-API Edge check verified the planner response and UI with one rejected fixture row. All 71 backend tests, 77 frontend tests, Ruff, frontend lint and the production build passed.

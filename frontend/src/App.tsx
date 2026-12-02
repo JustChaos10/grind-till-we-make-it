@@ -1206,6 +1206,7 @@ function App() {
                     <Gantt
                       operations={shownOperations}
                       maxHour={maxHour}
+                      provenance={optimization.comparison.optimized.provenance}
                       focusWorkOrderRequest={focusWorkOrderRequest}
                     />
                   </section>
@@ -1938,6 +1939,7 @@ function App() {
                         <Gantt
                           operations={simulation.gantt}
                           maxHour={scheduleEndHour(simulation.gantt)}
+                          provenance={simulation.provenance}
                         />
                       </section>
                     </>
