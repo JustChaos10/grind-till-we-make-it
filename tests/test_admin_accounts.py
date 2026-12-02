@@ -49,6 +49,37 @@ def test_named_admins_authenticate_and_attribute_lifecycle(client, monkeypatch, 
     ]
 
 
+def test_factory_imports_attribute_the_authenticated_admin(client, monkeypatch, tmp_path):
+    path = tmp_path / "admins.json"
+    token = "a" * 64
+    path.write_text(json.dumps({"alice": sha256(token.encode()).hexdigest()}), encoding="utf-8")
+    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "legacy-admin")
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "planner-test")
+    alice = {"Authorization": f"Bearer {token}", "X-Actor-Id": "forged"}
+    legacy = {"Authorization": "Bearer legacy-admin", "X-Actor-Id": "forged"}
+    planner = {"Authorization": "Bearer planner-test"}
+
+    response = client.post("/api/import/resources", json={"rows": []}, headers=alice)
+    assert response.status_code == 200, response.text
+    named_batch = response.json()["batch_id"]
+    response = client.post("/api/import/calendar", json={"rows": []}, headers=legacy)
+    assert response.status_code == 200, response.text
+    legacy_batch = response.json()["batch_id"]
+    csv = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+    assert client.post("/api/import/erp-csv", content=csv, headers=planner).status_code == 403
+    response = client.post("/api/import/erp-csv", content=csv, headers=alice)
+    assert response.status_code == 200, response.text
+    erp_batch = response.json()["batch_id"]
+
+    response = client.get("/api/import/freshness", headers=planner)
+    assert response.status_code == 200, response.text
+    actors = {batch["id"]: batch["actor_id"] for batch in response.json()["batches"]}
+    assert actors[named_batch] == "alice"
+    assert actors[legacy_batch] is None
+    assert actors[erp_batch] == "alice"
+
+
 @pytest.mark.parametrize("content", ["{}", '{"alice":"bad"}', "duplicate", "matches planner"])
 def test_invalid_named_configuration_prevents_startup(monkeypatch, tmp_path, content):
     path = tmp_path / "admins.json"

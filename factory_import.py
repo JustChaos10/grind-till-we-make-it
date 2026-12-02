@@ -19,6 +19,7 @@ class ImportBatch(Base):
     __tablename__ = "import_batches"
     id: Mapped[str] = mapped_column(String(80), primary_key=True)
     source: Mapped[str] = mapped_column(String(32), index=True)
+    actor_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     source_timestamp: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created: Mapped[int] = mapped_column(Integer)
@@ -74,9 +75,9 @@ async def require_fresh_import_timestamp(session, source, timestamp, *, write=Fa
     return stamp
 
 
-async def begin_batch(session, source, timestamp):
+async def begin_batch(session, source, timestamp, *, actor_id=None):
     stamp = await require_fresh_import_timestamp(session, source, timestamp, write=True)
-    return ImportBatch(id=str(uuid.uuid4()), source=source, received_at=datetime.now(timezone.utc),
+    return ImportBatch(id=str(uuid.uuid4()), source=source, actor_id=actor_id, received_at=datetime.now(timezone.utc),
                        source_timestamp=stamp, created=0, updated=0, unchanged=0, rejected=0, rejected_rows=[])
 
 
@@ -86,12 +87,12 @@ def finish_batch(session, batch, created, updated, unchanged, rejected):
     session.add(batch)
 
 
-async def import_calendar_rows(session, payload, timestamp):
+async def import_calendar_rows(session, payload, timestamp, *, actor_id=None):
     if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
         raise HTTPException(status_code=422, detail="Expected an object with a rows array")
     if len(payload["rows"]) > 10000:
         raise HTTPException(status_code=413, detail="Calendar exceeds the 10000 row import limit")
-    batch = await begin_batch(session, "calendar", timestamp)
+    batch = await begin_batch(session, "calendar", timestamp, actor_id=actor_id)
     resources = {r.id: r for r in (await session.scalars(select(Resource))).all()}
     seen, rejected = set(), []
     updated = unchanged = 0
@@ -157,9 +158,9 @@ def _expand_calendar_rows(payload: CalendarImport):
     return calendars
 
 
-async def import_recurring_calendars(session, payload: CalendarImport, timestamp):
+async def import_recurring_calendars(session, payload: CalendarImport, timestamp, *, actor_id=None):
     calendars = await run_in_threadpool(_expand_calendar_rows, payload)
-    batch = await begin_batch(session, "calendar", timestamp)
+    batch = await begin_batch(session, "calendar", timestamp, actor_id=actor_id)
     resources = {resource.id: resource for resource in (await session.scalars(select(Resource))).all()}
     if missing := calendars.keys() - resources.keys():
         raise HTTPException(422, f"Unknown resource_id: {sorted(missing)[0]}")
@@ -192,7 +193,7 @@ async def import_recurring_calendars(session, payload: CalendarImport, timestamp
 
 async def freshness(session, *, source, offset, limit):
     query = select(
-        ImportBatch.id, ImportBatch.source, ImportBatch.received_at, ImportBatch.source_timestamp,
+        ImportBatch.id, ImportBatch.source, ImportBatch.received_at, ImportBatch.source_timestamp, ImportBatch.actor_id,
         ImportBatch.created, ImportBatch.updated, ImportBatch.unchanged, ImportBatch.rejected,
     ).where(ImportBatch.source != "demo_seed")
     if source is not None:
@@ -238,13 +239,13 @@ async def dataset_metadata(session):
         "seed_safe": kind in {"empty", "synthetic"} and os.getenv("APP_ENV", "development").lower() != "production",
     }
 
-async def import_resource_rows(session, payload, timestamp):
+async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
     """Upsert resource master records; calendars are managed separately."""
     if not isinstance(payload, dict) or not isinstance(payload.get("rows"), list):
         raise HTTPException(status_code=422, detail="Expected an object with a rows array")
     if len(payload["rows"]) > 10000:
         raise HTTPException(status_code=413, detail="Resource import exceeds the 10000 row limit")
-    batch = await begin_batch(session, "resources", timestamp)
+    batch = await begin_batch(session, "resources", timestamp, actor_id=actor_id)
     resources = {r.id: r for r in (await session.scalars(select(Resource))).all()}
     names = {r.name.casefold(): r.id for r in resources.values()}
     seen = set()

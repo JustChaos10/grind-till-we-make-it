@@ -58,6 +58,7 @@ type Batch = {
   source: string
   received_at: string
   source_timestamp: string | null
+  actor_id?: string | null
   created: number
   updated: number
   unchanged: number
@@ -274,7 +275,7 @@ export function DataDetails({
                 {batch.source} � Received: {batch.received_at} � Source time:{' '}
                 {batch.source_timestamp ?? 'Unknown'} � Created: {batch.created}, updated:{' '}
                 {batch.updated}, unchanged: {batch.unchanged}, rejected: {batch.rejected}. Batch ID{' '}
-                <code>{batch.id}</code>
+                <code>{batch.id}</code>. Imported by {batch.actor_id ?? 'Unknown'}.
               </p>
             ))
           )}

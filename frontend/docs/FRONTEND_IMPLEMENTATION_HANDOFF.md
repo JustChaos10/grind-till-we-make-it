@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Factory import history records the authenticated administrator for ERP CSV, ERP feed, resource, and calendar imports. Data Details shows the account ID, with older and shared-token batches marked unknown. Migration `0019_import_actor`, 26 backend tests, Ruff, frontend lint, and the production build passed.
+
 - ERP orders can specify future transfers between plants. FIFO, CP-SAT, and large-workload dispatch reserve the transit time and use qualified resources at the destination. Work order details show the plan. Migration `0018_stage_transfers` preserves existing orders and adds transfer data to new replay snapshots. Targeted routing, qualification, and import tests passed with frontend lint, build, and 83 frontend tests.
 
 - Large schedules score three deterministic dispatch policies against the requested objective and record the winning policy and score. All 12 scheduling stress tests and Ruff passed, including a 1,000-order workload and a 300-order case where changing the objective changes the selected schedule. The dispatch threshold, pin restrictions and 15-minute resolution still apply.

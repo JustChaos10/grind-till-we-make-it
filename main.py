@@ -538,11 +538,15 @@ async def import_published_schedule(request: Request, session: AsyncSession = De
     return await save_published_schedule(session, payload)
 
 
-@app.post("/api/import/erp-csv", dependencies=[Depends(require_admin)])
-async def import_erp_csv(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+@app.post("/api/import/erp-csv")
+async def import_erp_csv(
+    request: Request, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
     """Commit valid ERP rows and report the reasons for rejected rows."""
     body = await _read_import_body(request, "CSV")
-    return await _reconcile_erp_csv(body, request.headers.get("x-source-timestamp"), session, preview=False)
+    return await _reconcile_erp_csv(
+        body, request.headers.get("x-source-timestamp"), session, preview=False, actor_id=actor_id,
+    )
 
 
 @app.post("/api/import/erp-csv/preview", dependencies=[Depends(require_admin)])
@@ -552,10 +556,12 @@ async def preview_erp_csv(request: Request, session: AsyncSession = Depends(get_
     return await _reconcile_erp_csv(body, request.headers.get("x-source-timestamp"), session, preview=True)
 
 
-@app.post("/api/import/erp-feed", dependencies=[Depends(require_admin)])
-async def import_erp_feed(session: AsyncSession = Depends(get_session)) -> dict:
+@app.post("/api/import/erp-feed")
+async def import_erp_feed(
+    actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
     body, timestamp = await fetch_erp_csv()
-    return await _reconcile_erp_csv(body, timestamp, session, preview=False)
+    return await _reconcile_erp_csv(body, timestamp, session, preview=False, actor_id=actor_id)
 
 
 @app.post("/api/import/erp-feed/preview", dependencies=[Depends(require_admin)])
@@ -564,7 +570,9 @@ async def preview_erp_feed(session: AsyncSession = Depends(get_session)) -> dict
     return await _reconcile_erp_csv(body, timestamp, session, preview=True)
 
 
-async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncSession, *, preview: bool) -> dict:
+async def _reconcile_erp_csv(
+    body: bytes, timestamp: str | None, session: AsyncSession, *, preview: bool, actor_id: str | None = None,
+) -> dict:
     try:
         text_body = body.decode("utf-8-sig")
         if "\x00" in text_body:
@@ -599,7 +607,7 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
     if preview:
         source_timestamp = await require_fresh_import_timestamp(session, "erp", timestamp)
     else:
-        batch = await begin_batch(session, "erp", timestamp)
+        batch = await begin_batch(session, "erp", timestamp, actor_id=actor_id)
         source_timestamp = batch.source_timestamp
     existing_parts = {
         part.sku_code.casefold(): part
@@ -928,24 +936,28 @@ async def _reconcile_erp_csv(body: bytes, timestamp: str | None, session: AsyncS
     return {**result, "imported": imported, "batch_id": batch.id}
 
 
-@app.post("/api/import/resources", dependencies=[Depends(require_admin)])
-async def import_resources(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+@app.post("/api/import/resources")
+async def import_resources(
+    request: Request, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
     from factory_import import import_resource_rows
     try:
         payload = json.loads(await _read_import_body(request, "JSON"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON") from exc
-    return await import_resource_rows(session, payload, request.headers.get("x-source-timestamp"))
+    return await import_resource_rows(session, payload, request.headers.get("x-source-timestamp"), actor_id=actor_id)
 
 
-@app.post("/api/import/calendar", dependencies=[Depends(require_admin)])
-async def import_calendar(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+@app.post("/api/import/calendar")
+async def import_calendar(
+    request: Request, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
     from factory_import import import_calendar_rows
     try:
         payload = json.loads(await _read_import_body(request, "JSON"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail="Invalid JSON") from exc
-    return await import_calendar_rows(session, payload, request.headers.get("x-source-timestamp"))
+    return await import_calendar_rows(session, payload, request.headers.get("x-source-timestamp"), actor_id=actor_id)
 
 
 @app.post("/api/import/calendar/preview", dependencies=[Depends(require_admin)])
@@ -961,14 +973,18 @@ async def preview_shift_calendar(request: Request) -> dict:
         raise HTTPException(422, str(exc)) from None
 
 
-@app.post("/api/import/calendar/recurring", dependencies=[Depends(require_admin)])
-async def import_recurring_calendar(request: Request, session: AsyncSession = Depends(get_session)) -> dict:
+@app.post("/api/import/calendar/recurring")
+async def import_recurring_calendar(
+    request: Request, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
     body = await _read_import_body(request, "Shift calendar import")
     try:
         payload = CalendarImport.model_validate_json(body)
     except ValidationError as exc:
         raise HTTPException(422, exc.errors(include_input=False, include_context=False, include_url=False)) from None
-    return await factory_import.import_recurring_calendars(session, payload, request.headers.get("x-source-timestamp"))
+    return await factory_import.import_recurring_calendars(
+        session, payload, request.headers.get("x-source-timestamp"), actor_id=actor_id,
+    )
 
 
 @app.get("/api/import/freshness", dependencies=[Depends(require_api_access)])

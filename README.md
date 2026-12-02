@@ -151,7 +151,8 @@ that file and restart the API after adding, rotating or removing an account. Giv
 only their own bearer token. Remove the shared credential after clients have switched.
 The lifecycle API attributes archive, restore and on-demand retention events to the authenticated
 named account. Events from automatic retention use `system:retention`. Shared-token and older
-events have a null actor. Admin accounts use the trusted API access path.
+events have a null actor. The import freshness API and Data Details show the same account ID for
+factory resource, calendar, ERP CSV and ERP feed imports. Admin accounts use the trusted API access path.
 
 If automatic retention is enabled in multiple API processes, each process attempts a pass.
 The factory write lock serializes individual batches.
