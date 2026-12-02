@@ -51,6 +51,7 @@ def test_route_allowlist_and_csrf(web):
         assert web.post(path, json={}).status_code == 404
     assert web.get("/api/schedules/test-id/extra").status_code == 404
     assert web.get("/api/import/batches/test-id/rejections").status_code == 404
+    assert web.get("/api/admin/schedule-retention").status_code == 404
     for path in ["/api/seed", "/api/import/erp-csv", "/api/import/calendar", "/api/import/resources", "/api/unknown"]:
         assert web.post(path, json={}).status_code == 404
     for origin in [None, "https://attacker.test", "null"]:

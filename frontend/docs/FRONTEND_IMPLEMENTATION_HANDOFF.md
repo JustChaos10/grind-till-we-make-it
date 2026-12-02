@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Administrators can review archived schedules through a read-only retention report. The report takes an inclusive cutoff with a timezone offset and returns paged archive records. All 72 backend tests passed, including authorization, pagination, cutoff boundaries and preservation of saved runs.
+
 - The planner import view shows batch IDs and counts. Administrators can page through detailed error rows by batch ID. Filter and page controls are available in the freshness API. The real-API Edge check verified the planner response and UI with one rejected fixture row. All 71 backend tests, 77 frontend tests, Ruff, frontend lint and the production build passed.
 
 - Work-order details show the imported current-stage queue entry in UTC or indicate when it is unavailable. The ERP importer validates timestamp offsets and keeps the observation tied to the reported stage. Verified with 70 backend tests, 77 frontend tests, Ruff, frontend lint and build, and an isolated populated Edge check.

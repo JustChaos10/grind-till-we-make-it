@@ -8,7 +8,7 @@
 | Solver provenance | Optimize and simulate report the actual method, status, elapsed time and configured limit. Saved runs include the solver and metric definitions used. |
 | Rush order validation | The API rejects unknown, completed and quality-hold order IDs with HTTP 422. Scenario preparation preserves resource assignments and lock deadlines for locked work in progress. |
 | Metric and comparison provenance | `GET /api/provenance/metrics` explains units, population and model time origin. Comparisons include per-run provenance and an input fingerprint. |
-| Saved schedule history | `GET /api/schedules` and `GET /api/schedules/{id}` expose saved results, stable IDs and timestamps. Schedules from before provenance tracking display a history note. The plant owner still needs to agree a retention policy. |
+| Saved schedule history | `GET /api/schedules` and `GET /api/schedules/{id}` expose saved results, stable IDs and timestamps. Schedules from before provenance tracking display a history note. The administrator retention report lists archived versions through a selected cutoff for the plant owner's review. The plant owner still needs to approve a retention policy. |
 | Operational drill-down | `GET /api/work-orders` exposes paginated orders, route stages, WIP age and the optional observed current-stage queue entry from ERP CSV. Saved schedules show modeled operation intervals and waits. Historical stage events and plant-validated utilization denominators still require plant data and modeling. |
 
 ## Production access boundary

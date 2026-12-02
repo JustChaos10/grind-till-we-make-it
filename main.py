@@ -228,6 +228,40 @@ async def set_schedule_archive_status(
     return {"id": schedule_id, "archived_at": utc_timestamp(row.archived_at) if row.archived_at else None}
 
 
+@app.get("/api/admin/schedule-retention", dependencies=[Depends(require_admin)])
+async def schedule_retention_report(
+    archived_through: Annotated[str, Query(min_length=1, max_length=64)],
+    offset: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+    limit: Annotated[int, Query(ge=1, le=200)] = 50,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """List archived schedules at or before the supplied cutoff for owner review."""
+    cutoff = factory_import.parse_timestamp(archived_through, "archived_through")
+    statement = (
+        select(ScheduleVersion.id, ScheduleVersion.mode, ScheduleVersion.created_at, ScheduleVersion.archived_at)
+        .where(ScheduleVersion.archived_at <= cutoff)
+        .order_by(ScheduleVersion.archived_at, ScheduleVersion.id)
+        .offset(offset)
+        .limit(limit + 1)
+    )
+    rows = (await session.execute(statement)).all()
+    return {
+        "archived_through": utc_timestamp(cutoff),
+        "offset": offset,
+        "limit": limit,
+        "has_more": len(rows) > limit,
+        "items": [
+            {
+                "id": row.id,
+                "mode": row.mode,
+                "created_at": utc_timestamp(row.created_at),
+                "archived_at": utc_timestamp(row.archived_at),
+            }
+            for row in rows[:limit]
+        ],
+    }
+
+
 @app.get("/health")
 async def health(session: AsyncSession = Depends(get_session)) -> dict[str, str]:
     try:

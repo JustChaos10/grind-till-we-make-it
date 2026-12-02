@@ -1,4 +1,5 @@
 import csv
+from datetime import datetime, timezone
 from io import StringIO
 import re
 
@@ -90,6 +91,53 @@ def test_saved_schedule_archive_and_restore(client, monkeypatch):
         assert restored.json() == {'id': schedule_id, 'archived_at': None}
     assert client.get('/api/schedules?status=archived', headers=planner).json()['total'] == 0
     assert client.get(detail_url, headers=planner).json() == initial
+
+
+def test_schedule_retention_reports_archived_versions_through_cutoff(client, monkeypatch):
+    async def save_versions():
+        async for session in get_session():
+            for suffix, archive_day in [('b', 2), ('a', 2), ('old', 1), ('later', 3), ('active', None)]:
+                session.add(ScheduleVersion(
+                    id=f'retention-{suffix}',
+                    mode='NAIVE_ERP',
+                    created_at=datetime(2025, 12, 31, tzinfo=timezone.utc),
+                    archived_at=datetime(2026, 1, archive_day, tzinfo=timezone.utc) if archive_day else None,
+                ))
+            await session.commit()
+
+    client.portal.call(save_versions)
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner')
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'admin')
+    planner = {'Authorization': 'Bearer planner'}
+    admin = {'Authorization': 'Bearer admin'}
+    url = '/api/admin/schedule-retention'
+    cutoff = {'archived_through': '2026-01-01T19:00:00-05:00'}
+    assert client.get(url, params=cutoff).status_code == 403
+    assert client.get(url, params=cutoff, headers=planner).status_code == 403
+    for invalid in [{}, {'archived_through': '2026-01-02T00:00:00'}, {'archived_through': 'today'},
+                    {**cutoff, 'limit': 201}, {**cutoff, 'offset': -1}]:
+        assert client.get(url, params=invalid, headers=admin).status_code == 422
+
+    history_before = client.get('/api/schedules', headers=planner).json()
+    first = client.get(url, params={**cutoff, 'limit': 2}, headers=admin)
+    assert first.status_code == 200, first.text
+    assert first.json() == {
+        'archived_through': '2026-01-02T00:00:00+00:00',
+        'offset': 0,
+        'limit': 2,
+        'has_more': True,
+        'items': [
+            {'id': f'retention-{suffix}', 'mode': 'NAIVE_ERP', 'created_at': '2025-12-31T00:00:00+00:00',
+             'archived_at': f'2026-01-0{day}T00:00:00+00:00'}
+            for suffix, day in [('old', 1), ('a', 2)]
+        ],
+    }
+    next_page = client.get(url, params={**cutoff, 'offset': 2, 'limit': 2}, headers=admin).json()
+    assert next_page['has_more'] is False
+    assert [item['id'] for item in next_page['items']] == ['retention-b']
+    assert client.get(url, params={**cutoff, 'offset': 3}, headers=admin).json()['items'] == []
+    assert client.get('/api/schedules', headers=planner).json() == history_before
+    assert client.get('/api/schedules/retention-b', headers=planner).status_code == 200
 
 
 def test_saved_schedule_comparison_and_csv(client, monkeypatch):
