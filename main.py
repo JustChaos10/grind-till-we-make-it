@@ -81,6 +81,12 @@ class ScheduleArchiveRequest(StrictModel):
     archived: bool
 
 
+class ScheduleRetentionRequest(StrictModel):
+    created_through: str = Field(min_length=1, max_length=64)
+    apply: bool = False
+    limit: int = Field(default=50, ge=1, le=200)
+
+
 class SeedResponse(StrictModel):
     message: str
     resources: int
@@ -245,6 +251,7 @@ async def save_utilization(payload: UtilizationImport, session: AsyncSession = D
 async def set_schedule_archive_status(
     schedule_id: str, request: ScheduleArchiveRequest, session: AsyncSession = Depends(get_session),
 ) -> dict[str, str | None]:
+    await factory_import.lock_factory(session, write=True)
     archived_at = func.coalesce(ScheduleVersion.archived_at, datetime.now(timezone.utc)) if request.archived else None
     statement = (
         update(ScheduleVersion)
@@ -289,6 +296,57 @@ async def schedule_retention_report(
                 "archived_at": utc_timestamp(row.archived_at),
             }
             for row in rows[:limit]
+        ],
+    }
+
+
+@app.post("/api/admin/schedule-retention", dependencies=[Depends(require_admin)])
+async def schedule_retention_batch(
+    request: ScheduleRetentionRequest, session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Preview or archive one batch without removing saved operations."""
+    cutoff = factory_import.parse_timestamp(request.created_through, "created_through")
+    if request.apply:
+        await factory_import.lock_factory(session, write=True)
+
+    active_versions = select(
+        ScheduleVersion.id, ScheduleVersion.mode, ScheduleVersion.created_at,
+        func.row_number().over(
+            partition_by=ScheduleVersion.mode,
+            order_by=(ScheduleVersion.created_at.desc(), ScheduleVersion.id.desc()),
+        ).label("rank"),
+    ).where(ScheduleVersion.archived_at.is_(None)).subquery()
+    eligible = (
+        select(active_versions.c.id, active_versions.c.mode, active_versions.c.created_at)
+        .where(active_versions.c.rank > 1, active_versions.c.created_at <= cutoff)
+        .order_by(active_versions.c.created_at, active_versions.c.id)
+        .limit(request.limit + 1)
+    )
+    candidates = (await session.execute(eligible)).all()
+    batch = candidates[:request.limit]
+    archived_at = None
+    if request.apply and batch:
+        archived_at = datetime.now(timezone.utc)
+        await session.execute(
+            update(ScheduleVersion)
+            .where(ScheduleVersion.id.in_([row.id for row in batch]))
+            .values(archived_at=archived_at)
+        )
+        await session.commit()
+
+    return {
+        "created_through": utc_timestamp(cutoff),
+        "applied": request.apply,
+        "limit": request.limit,
+        "has_more": len(candidates) > request.limit,
+        "items": [
+            {
+                "id": row.id,
+                "mode": row.mode,
+                "created_at": utc_timestamp(row.created_at),
+                "archived_at": utc_timestamp(archived_at) if archived_at else None,
+            }
+            for row in batch
         ],
     }
 

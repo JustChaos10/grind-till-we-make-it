@@ -159,6 +159,67 @@ def test_schedule_retention_reports_archived_versions_through_cutoff(client, mon
     assert client.get('/api/schedules/retention-b', headers=planner).status_code == 200
 
 
+def test_schedule_retention_previews_and_archives_old_versions_in_batches(client, monkeypatch):
+    async def save_versions():
+        async for session in get_session():
+            for suffix, mode, day, archived in [
+                ('old', 'RETENTION_TEST', 1, False),
+                ('at-cutoff', 'RETENTION_TEST', 2, False),
+                ('latest', 'RETENTION_TEST', 3, False),
+                ('other-mode', 'RETENTION_OTHER', 1, False),
+                ('already-archived', 'RETENTION_TEST', 1, True),
+            ]:
+                session.add(ScheduleVersion(
+                    id=f'policy-{suffix}', mode=mode,
+                    created_at=datetime(2000, 1, day, tzinfo=timezone.utc),
+                    archived_at=datetime(2000, 2, 1, tzinfo=timezone.utc) if archived else None,
+                ))
+            await session.commit()
+
+    client.portal.call(save_versions)
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner')
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'admin')
+    planner = {'Authorization': 'Bearer planner'}
+    admin = {'Authorization': 'Bearer admin'}
+    url = '/api/admin/schedule-retention'
+    payload = {'created_through': '2000-01-01T19:00:00-05:00', 'limit': 1}
+
+    assert client.post(url, json=payload).status_code == 403
+    assert client.post(url, json={**payload, 'apply': True}, headers=planner).status_code == 403
+    for patch in [{'created_through': ''}, {'created_through': '2000-01-02T00:00:00'},
+                  {'apply': 'true'}, {'limit': 201}]:
+        assert client.post(url, json={**payload, **patch}, headers=admin).status_code == 422
+
+    preview = client.post(url, json=payload, headers=admin)
+    assert preview.status_code == 200, preview.text
+    assert preview.json() == {
+        'created_through': '2000-01-02T00:00:00+00:00', 'applied': False, 'limit': 1, 'has_more': True,
+        'items': [{'id': 'policy-old', 'mode': 'RETENTION_TEST',
+                   'created_at': '2000-01-01T00:00:00+00:00', 'archived_at': None}],
+    }
+    history = {item['id'] for item in client.get('/api/schedules?status=active', headers=planner).json()['items']}
+    assert 'policy-old' in history
+
+    for suffix, has_more in [('old', True), ('at-cutoff', False)]:
+        applied = client.post(url, json={**payload, 'apply': True}, headers=admin).json()
+        assert applied['applied'] is True
+        assert applied['has_more'] is has_more
+        item, = applied['items']
+        assert item['id'] == f'policy-{suffix}'
+        assert item['archived_at'] is not None
+
+    assert client.post(url, json={**payload, 'apply': True}, headers=admin).json()['items'] == []
+    assert client.post(url, json={**payload, 'created_through': '2000-01-04T00:00:00Z'},
+                       headers=admin).json()['items'] == []
+    history = {item['id'] for item in client.get('/api/schedules?status=active', headers=planner).json()['items']}
+    assert {'policy-latest', 'policy-other-mode'} <= history
+    assert 'policy-old' not in history
+    assert client.get('/api/schedules/policy-old', headers=planner).status_code == 200
+    restored = client.put('/api/schedules/policy-old/archive', json={'archived': False}, headers=admin)
+    assert restored.json()['archived_at'] is None
+    assert client.post(url, json=payload, headers=admin).json()['items'][0]['id'] == 'policy-old'
+
+
 def test_saved_schedule_comparison_and_csv(client, monkeypatch):
     monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
     monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
