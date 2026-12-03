@@ -149,6 +149,7 @@ See [.env.example](.env.example) for local settings. Production requires:
 - PostgreSQL `DATABASE_URL`
 - `INDOFLOW_API_TOKEN` for read/scheduling API access, at least 32 characters
 - `INDOFLOW_ADMIN_USERS_FILE` for named administrative API access, or `INDOFLOW_ADMIN_TOKEN` (at least 32 characters, different from the API token) for existing shared-token clients
+- Optional `INDOFLOW_REVIEWER_TOKEN` (at least 32 characters, distinct): a read-only planner credential that the API refuses on optimize, simulate and replay. See [planner access](docs/PLANNER_WEB_ACCESS.md).
 
 `ENABLE_PRODUCTION_SEED` is ignored. Demo seeding is always blocked in production.
 

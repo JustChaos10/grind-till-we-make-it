@@ -116,8 +116,12 @@ async def lifespan(_app: FastAPI):
             raise RuntimeError("Production requires INDOFLOW_API_TOKEN and configured administrator credentials")
         if _matches_configured_token(shared_token, "INDOFLOW_API_TOKEN"):
             raise RuntimeError("Production requires separate API and administrator tokens")
+        reviewer_token = os.getenv("INDOFLOW_REVIEWER_TOKEN", "")
+        if reviewer_token and reviewer_token in {os.getenv("INDOFLOW_API_TOKEN"), shared_token}:
+            raise RuntimeError("Production requires a reviewer token different from the API and administrator tokens")
         for name, value in (("INDOFLOW_API_TOKEN", os.getenv("INDOFLOW_API_TOKEN", "")),
-                            ("INDOFLOW_ADMIN_TOKEN", shared_token)):
+                            ("INDOFLOW_ADMIN_TOKEN", shared_token),
+                            ("INDOFLOW_REVIEWER_TOKEN", reviewer_token)):
             if value and len(value) < MIN_PRODUCTION_TOKEN_LENGTH:
                 raise RuntimeError(
                     f"Production requires {name} to be at least {MIN_PRODUCTION_TOKEN_LENGTH} characters"
@@ -309,20 +313,35 @@ def _matches_configured_token(token: str, variable: str) -> bool:
     return bool(expected) and hmac.compare_digest(token.encode(), expected.encode())
 
 
+def _planner_credential(credentials: HTTPAuthorizationCredentials | None) -> str | None:
+    """Return "planner", "reviewer", or None in open development mode; raise 401 otherwise."""
+    if (
+        os.getenv("APP_ENV", "development").lower() != "production"
+        and not any(os.getenv(name, "") for name in (
+            "INDOFLOW_API_TOKEN", "INDOFLOW_REVIEWER_TOKEN", "INDOFLOW_ADMIN_TOKEN", "INDOFLOW_ADMIN_USERS_FILE",
+        ))
+    ):
+        return None
+    token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
+    if token and _matches_configured_token(token, "INDOFLOW_API_TOKEN"):
+        return "planner"
+    if token and _matches_configured_token(token, "INDOFLOW_REVIEWER_TOKEN"):
+        return "reviewer"
+    raise HTTPException(status_code=401, detail="Valid IndoFlow bearer token required", headers={"WWW-Authenticate": "Bearer"})
+
+
 async def require_api_access(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> None:
-    api_token = os.getenv("INDOFLOW_API_TOKEN", "")
-    if (
-        os.getenv("APP_ENV", "development").lower() != "production"
-        and not api_token and not os.getenv("INDOFLOW_ADMIN_TOKEN", "")
-        and not os.getenv("INDOFLOW_ADMIN_USERS_FILE", "")
-    ):
-        return
-    token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
-    if token and _matches_configured_token(token, "INDOFLOW_API_TOKEN"):
-        return
-    raise HTTPException(status_code=401, detail="Valid IndoFlow bearer token required", headers={"WWW-Authenticate": "Bearer"})
+    _planner_credential(credentials)
+
+
+async def require_schedule_write(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> None:
+    """Planner routes that run or save schedules refuse the read-only reviewer credential."""
+    if _planner_credential(credentials) == "reviewer":
+        raise HTTPException(status_code=403, detail="Reviewer credentials are read-only")
 
 
 async def require_admin(
@@ -2054,7 +2073,7 @@ def _validate_generated_schedule(
     return receipt.as_dict()
 
 
-@app.post("/api/schedule/optimize", dependencies=[Depends(require_api_access)])
+@app.post("/api/schedule/optimize", dependencies=[Depends(require_schedule_write)])
 async def optimize(
     request: OptimizeRequest,
     session: AsyncSession = Depends(get_session),
@@ -2324,7 +2343,7 @@ def _solver_provenance(result, elapsed_ms, *, grid, validation: dict, baseline=F
     }
 
 
-@app.post("/api/schedule/simulate", dependencies=[Depends(require_api_access)])
+@app.post("/api/schedule/simulate", dependencies=[Depends(require_schedule_write)])
 async def simulate(
     request: ScenarioRequest,
     session: AsyncSession = Depends(get_session),
@@ -2348,7 +2367,7 @@ async def simulate(
         return response
 
 
-@app.post("/api/schedule/replay", dependencies=[Depends(require_api_access)])
+@app.post("/api/schedule/replay", dependencies=[Depends(require_schedule_write)])
 async def replay_scenario(
     request: ScenarioReplayRequest, session: AsyncSession = Depends(get_session),
 ) -> dict:

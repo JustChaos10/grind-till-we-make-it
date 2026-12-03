@@ -500,3 +500,30 @@ def test_admin_gateway_forwards_quality_transfer_receipts_and_master_data_change
         ("POST", "/api/admin/quality/transfer-receipts", f"Bearer {admin_token}"),
         ("POST", "/api/admin/master-data-change", f"Bearer {admin_token}"),
     ]
+
+
+def test_reviewer_sessions_forward_the_read_only_reviewer_token(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    planner_auth = ("planner", "plan-secret")
+    reviewer_auth = ("reviewer", "review-secret")
+    users = {name: {"role": name, "password_hash": password_hash(secret)}
+             for name, secret in (planner_auth, reviewer_auth)}
+    seen = []
+
+    async def backend(scope, receive, send):
+        await receive()
+        seen.append(httpx.Headers(scope["headers"])["authorization"])
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    origin = "https://planner.test"
+    reviewer_token = "r" * 40
+    app = PlannerWeb(origin=origin, users=users, token="planner-token-" + "p" * 30, admin_tokens={},
+                     static_dir=tmp_path, backend=backend, reviewer_token=reviewer_token)
+    web = TestClient(app, base_url=origin)
+    assert web.get("/api/catalog", auth=planner_auth).status_code == 200
+    assert web.get("/api/catalog", auth=reviewer_auth).status_code == 200
+    assert seen == ["Bearer planner-token-" + "p" * 30, f"Bearer {reviewer_token}"]
+    with pytest.raises(RuntimeError, match="reviewer API token"):
+        PlannerWeb(origin=origin, users=users, token="planner-token-" + "p" * 30, admin_tokens={},
+                   static_dir=tmp_path, backend=backend, reviewer_token="short").configure()
+

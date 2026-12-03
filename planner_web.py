@@ -98,10 +98,12 @@ def verify_password(password: str, encoded: str) -> bool:
 
 class PlannerWeb:
     def __init__(self, *, origin=None, users=None, token=None, admin_tokens=None, static_dir=None,
-                 backend=api_app, iap_audience=None, iap_keys=None, load_iap_env=False):
+                 backend=api_app, iap_audience=None, iap_keys=None, load_iap_env=False, reviewer_token=None):
         self.origin = origin
         self.users = users
         self.token = token
+        # Optional read-only backend credential for reviewer sessions; the API refuses it on writes.
+        self.reviewer_token = reviewer_token
         self.admin_tokens = admin_tokens
         self.iap_audience = iap_audience
         self.iap_keys = iap_keys
@@ -180,6 +182,13 @@ class PlannerWeb:
         self.token = self.token or os.environ["INDOFLOW_API_TOKEN"]
         if not self.token or self.token == os.getenv("INDOFLOW_ADMIN_TOKEN"):
             raise RuntimeError("Planner API token must be nonempty and different from the administrator token")
+        if self.reviewer_token is None and self.backend is api_app:
+            self.reviewer_token = os.getenv("INDOFLOW_REVIEWER_TOKEN") or None
+        if self.reviewer_token is not None and (
+            not isinstance(self.reviewer_token, str) or not re.fullmatch(r"[!-~]{32,256}", self.reviewer_token)
+            or self.reviewer_token in {self.token, os.getenv("INDOFLOW_ADMIN_TOKEN")}
+        ):
+            raise RuntimeError("The reviewer API token must be 32 to 256 characters and distinct from other tokens")
         admin_ids = {name for name, role in roles.items() if role == "admin"}
         if self.admin_tokens is None:
             path = os.getenv("INDOFLOW_BROWSER_ADMIN_TOKENS_FILE")
@@ -321,7 +330,12 @@ class PlannerWeb:
                 if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access", IAP_HEADER.encode()}
                 and not key.lower().startswith(b"x-goog-authenticated-user-")
             ]
-            token = self.admin_tokens[username] if admin_route else self.token
+            if admin_route:
+                token = self.admin_tokens[username]
+            elif role == "reviewer" and self.reviewer_token:
+                token = self.reviewer_token
+            else:
+                token = self.token
             forwarded["headers"].append((b"authorization", f"Bearer {token}".encode()))
 
             async def send_catalog(message):
@@ -374,7 +388,8 @@ class TenantPlannerWeb:
             iap_keys = IAPKeys()
             for record in records:
                 required = {"origin", "api_port", "api_token", "users"}
-                if not isinstance(record, dict) or record.keys() - {"admin_tokens", "workspace_links", "iap_audience"} != required:
+                optional = {"admin_tokens", "workspace_links", "iap_audience", "reviewer_api_token"}
+                if not isinstance(record, dict) or record.keys() - optional != required:
                     raise RuntimeError("Each planner tenant needs an origin, API port, API token and users")
                 origin, port, token = record["origin"], record["api_port"], record["api_token"]
                 if (not isinstance(origin, str) or type(port) is not int or not 1024 <= port <= 65535
@@ -387,13 +402,14 @@ class TenantPlannerWeb:
                     origin=origin, users=record["users"], token=token, static_dir=self.static_dir,
                     admin_tokens=record.get("admin_tokens", {}), backend=TenantAPI(client, port),
                     iap_audience=record.get("iap_audience"), iap_keys=iap_keys,
+                    reviewer_token=record.get("reviewer_api_token"),
                 )
                 site.configure()
                 if site.iap_audience is not None:
                     if site.iap_audience in audiences:
                         raise RuntimeError("Managed sign-in audiences must be distinct across workspaces")
                     audiences.add(site.iap_audience)
-                site_tokens = {token, *site.admin_tokens.values()}
+                site_tokens = {token, *site.admin_tokens.values(), *([site.reviewer_token] if site.reviewer_token else [])}
                 if tokens & site_tokens:
                     raise RuntimeError("Planner and administrator tokens must be distinct across workspaces")
                 sites[host] = site
