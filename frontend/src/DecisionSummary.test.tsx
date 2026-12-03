@@ -232,6 +232,13 @@ describe('DecisionSummary', () => {
       expect(note).toHaveClass('caution')
       expect(note).toHaveTextContent(caveat)
     }
+    rerender(summary({ status: 'not_checked', detail: 'Lane PA-PB has no capacity', trips: 0 }))
+    note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveClass('caution')
+    expect(note).toHaveTextContent(
+      'Fleet and dock capacity could not be checked for this plan: Lane PA-PB has no capacity.',
+    )
+    expect(note).not.toHaveTextContent('capacity checked')
     rerender(summary())
     expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(caveat)
   })

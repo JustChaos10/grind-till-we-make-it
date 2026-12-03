@@ -69,7 +69,7 @@ def test_optimize_does_not_check_closures_without_a_model_hour_zero(cross_plant_
     config['docks'][0]['closures'] = [{'start': '2026-03-03T00:00:00Z', 'end': '2026-03-10T00:00:00Z'}]
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(config))
     transport = optimize(cross_plant_factory)['transport']
-    assert transport['status'] == 'not_configured'
+    assert transport['status'] == 'not_checked'
     assert 'model hour zero' in transport['detail']
 
 
@@ -89,7 +89,7 @@ def test_optimize_never_claims_feasible_when_the_check_does_not_finish(cross_pla
         'status': 'inconclusive', 'trips': [], 'detail': 'The capacity check reached its time limit.',
     })
     transport = optimize(cross_plant_factory)['transport']
-    assert transport['status'] == 'not_configured'
+    assert transport['status'] == 'not_checked'
     assert 'time limit' in transport['detail']
 
 
@@ -106,7 +106,7 @@ def test_optimize_reports_a_missing_lane_as_not_checked(cross_plant_factory, mon
     config['lanes'] = [{**config['lanes'][0], 'origin': 'Route B', 'destination': 'Route A'}]
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(config))
     transport = optimize(cross_plant_factory)['transport']
-    assert transport['status'] == 'not_configured'
+    assert transport['status'] == 'not_checked'
     assert 'Configure transport capacity for Route A to Route B' in transport['detail']
 
 

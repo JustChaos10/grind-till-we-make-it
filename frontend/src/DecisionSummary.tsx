@@ -174,7 +174,9 @@ export function DecisionSummary({
                 ? `Fleet and dock capacity checked: ${transport.trips} trip${transport.trips === 1 ? ' fits' : 's fit'}. An administrator still confirms capacity when releasing the plan.`
                 : transport?.status === 'over_capacity'
                   ? `Fleet and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
-                  : 'Transfer and handling times are modeled here. Fleet and dock capacity are checked when an administrator releases the plan, not in this comparison.'}
+                  : transport?.status === 'not_checked'
+                    ? `Fleet and dock capacity could not be checked for this plan${transport.detail ? `: ${transport.detail}` : ''}. An administrator checks capacity when releasing the plan.`
+                    : 'Transfer and handling times are modeled here. Fleet and dock capacity are checked when an administrator releases the plan, not in this comparison.'}
             </span>
           </div>
         </div>

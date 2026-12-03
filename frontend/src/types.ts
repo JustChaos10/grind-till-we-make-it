@@ -146,7 +146,7 @@ export type ObjectiveComparison = {
 
 /** Fleet and dock check of the proposed plan, when the plan has cross-plant trips. */
 export type TransportCheck = {
-  status: 'feasible' | 'over_capacity' | 'not_configured' | 'no_transfers'
+  status: 'feasible' | 'over_capacity' | 'not_configured' | 'not_checked' | 'no_transfers'
   detail: string | null
   trips: number
 }

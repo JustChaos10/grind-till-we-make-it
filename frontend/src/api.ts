@@ -201,7 +201,13 @@ const objectiveComparison = (value: unknown) =>
   value.profile in objectiveLabels &&
   fields(value, ['reference_value', 'proposed_value'], number) &&
   typeof value.proposed_worse === 'boolean'
-const transportStatuses = ['feasible', 'over_capacity', 'not_configured', 'no_transfers']
+const transportStatuses = [
+  'feasible',
+  'over_capacity',
+  'not_configured',
+  'not_checked',
+  'no_transfers',
+]
 const transportCheck = (value: unknown) =>
   record(value) &&
   typeof value.status === 'string' &&

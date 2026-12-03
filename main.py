@@ -2312,12 +2312,12 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
     except (HTTPException, KeyError, ValueError) as exc:
         # The check could not run (for example a lane without configured capacity); never report it as passed.
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
-        return {"status": "not_configured", "detail": detail, "trips": 0}
+        return {"status": "not_checked", "detail": detail, "trips": 0}
     if check["status"] == "feasible":
         return {"status": "feasible", "detail": None, "trips": len(check["trips"])}
     if check["status"] == "infeasible":
         return {"status": "over_capacity", "detail": check["detail"], "trips": len(trips)}
-    return {"status": "not_configured", "detail": check["detail"], "trips": len(trips)}
+    return {"status": "not_checked", "detail": check["detail"], "trips": len(trips)}
 
 
 def _objective_comparison(specs, baseline_result, optimized_result, profile: ObjectiveProfile, grid) -> dict:
