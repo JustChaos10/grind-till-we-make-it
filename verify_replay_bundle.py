@@ -16,16 +16,19 @@ FINGERPRINT = re.compile(r"sha256:[a-f0-9]{64}")
 
 def check_bundle(bundle: dict, supported_snapshot_version: int) -> None:
     from provenance import snapshot_fingerprint
+    from replay_verification import REPLAY_VERIFICATION_VERSION
 
     if not isinstance(bundle, dict) or bundle.get("bundle_version") != BUNDLE_VERSION:
         raise ValueError("Unsupported replay bundle version")
     if bundle.get("snapshot_version") != supported_snapshot_version:
         raise ValueError("Unsupported factory snapshot version")
     provenance = bundle.get("verification")
-    if (not isinstance(provenance, dict) or provenance.get("version") != 1
+    if (not isinstance(provenance, dict) or provenance.get("version") not in (1, REPLAY_VERIFICATION_VERSION)
             or any(not FINGERPRINT.fullmatch(str(provenance.get(key)))
                    for key in ("runtime", "reference", "scenario"))):
         raise ValueError("The scenario has no valid runtime and result fingerprints")
+    if provenance["version"] == REPLAY_VERIFICATION_VERSION and provenance.get("reproducible") is not True:
+        raise ValueError("The scenario's search stopped on the wall-clock safety limit and cannot be reproduced")
     if not isinstance(bundle.get("scenario_inputs"), dict) or not isinstance(bundle.get("captured_at"), str):
         raise ValueError("The scenario has incomplete saved inputs")
     snapshot = bundle.get("factory_snapshot")

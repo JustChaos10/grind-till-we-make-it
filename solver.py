@@ -20,6 +20,9 @@ MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serializat
 CP_SAT_MODEL_UNIT_BUDGET = 30_000
 CP_SAT_SEARCH_WORKERS = 4
 CP_SAT_RANDOM_SEED = 29
+# Deterministic search counts solver work, not seconds. Its wall-clock cap is
+# a safety stop; a run that reaches it is recorded as not reproducible.
+DETERMINISTIC_WALL_FACTOR = 4
 ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
 OBJECTIVE_WEIGHTS: dict[ObjectiveProfile, dict[str, int]] = {
     "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80},
@@ -589,6 +592,7 @@ def solve(
     pin_source_operations: tuple[OperationResult, ...] = (),
     calendar_coverage_hours: float | None = None,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID,
+    deterministic: bool = False,
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -612,11 +616,15 @@ def solve(
             raise SchedulingError(f"Pinned hours must match the {grid.step_minutes}-minute planning grid")
     continuous = uses_continuous_furnace(orders, available, parts_by_id)
     if continuous or pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
-        return _solve_scale_fallback(
+        result = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
             grid=grid, pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
             continuous=continuous,
         )
+        # Dispatch never reads the clock, so the same inputs give the same plan.
+        result.metrics["search_mode"] = "dispatch"
+        result.metrics["reproducible"] = True
+        return result
     horizon_ticks = MAX_PLANNING_HOURS * grid.ticks_per_hour
     model = cp_model.CpModel()
     task_vars: dict[tuple[str, str], dict] = {}
@@ -982,9 +990,16 @@ def solve(
 
     cp_solver = cp_model.CpSolver()
     effective_time_limit = max(0.1, min(time_limit_seconds, MAX_SOLVER_SECONDS))
-    cp_solver.parameters.max_time_in_seconds = effective_time_limit
     cp_solver.parameters.num_search_workers = CP_SAT_SEARCH_WORKERS
     cp_solver.parameters.random_seed = CP_SAT_RANDOM_SEED
+    if deterministic:
+        # Interleaved workers with a work limit return the same solution on
+        # every run with the same model and runtime.
+        cp_solver.parameters.interleave_search = True
+        cp_solver.parameters.max_deterministic_time = effective_time_limit
+        cp_solver.parameters.max_time_in_seconds = effective_time_limit * DETERMINISTIC_WALL_FACTOR
+    else:
+        cp_solver.parameters.max_time_in_seconds = effective_time_limit
     status = cp_solver.Solve(model)
     if status == cp_model.INFEASIBLE or status == cp_model.MODEL_INVALID:
         raise SchedulingError(f"CP-SAT could not find a schedule (status={cp_solver.StatusName(status)})")
@@ -1073,6 +1088,13 @@ def solve(
     metrics["cp_sat_status"] = cp_solver.StatusName(status)
     metrics["solver_time_limit_seconds"] = effective_time_limit
     metrics["solver_wall_time_seconds"] = round(cp_solver.WallTime(), 3)
+    metrics["search_mode"] = "deterministic" if deterministic else "parallel_time_limit"
+    # Reproducible only when the search ended on proof or on its work limit,
+    # never on the wall clock.
+    metrics["reproducible"] = deterministic and (
+        status == cp_model.OPTIMAL
+        or cp_solver.ResponseProto().deterministic_time >= effective_time_limit
+    )
     metrics["objective_profile"] = objective_profile
     # Score the plan actually returned. CP-SAT 9.15 can report an objective
     # from an earlier solution than the one its variable values describe.

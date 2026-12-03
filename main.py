@@ -49,7 +49,7 @@ from models import (
 from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
-from replay_verification import schedule_result_fingerprint, solver_runtime
+from replay_verification import REPLAY_VERIFICATION_VERSION, schedule_result_fingerprint, solver_runtime
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
@@ -2402,8 +2402,14 @@ async def replay_scenario(
         expected = None
         if source == "verified":
             expected = provenance.get("replay_verification")
-            if not isinstance(expected, dict) or expected.get("version") != 1:
+            if not isinstance(expected, dict) or expected.get("version") not in (1, REPLAY_VERIFICATION_VERSION):
                 raise HTTPException(409, "This scenario predates verified replay")
+            if expected.get("version") == REPLAY_VERIFICATION_VERSION and not expected.get("reproducible"):
+                raise HTTPException(
+                    409,
+                    "This scenario's search stopped on the wall-clock safety limit, so it cannot be "
+                    "reproduced exactly. Replay it from the saved snapshot instead.",
+                )
             if expected.get("runtime") != solver_runtime():
                 raise HTTPException(409, "Verified replay requires the original scheduling runtime")
         if source in ("saved", "verified"):
@@ -2618,19 +2624,24 @@ async def _simulate_run(
             changes.update(order_overrides[order.id].model_dump(exclude={"work_order_id"}, exclude_none=True))
         scenario_specs.append(replace(order, **changes))
     part_map = {part.id: part for part in parts}
+    # Saved scenarios can be verified later, so they use deterministic search.
+    # Version 1 records came from time-limited parallel search and replay that way.
+    deterministic = request.save_name is not None or (
+        expected_replay is not None and expected_replay.get("version") == REPLAY_VERIFICATION_VERSION
+    )
     try:
         reference_run, scenario_run = await solve_pool.run(lambda: (
             _timed_schedule(
                 run_solver, original_specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
-                grid=grid,
+                grid=grid, deterministic=deterministic,
             ),
             _timed_schedule(
                 run_solver, scenario_specs, scenario_resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
                 objective_profile=request.objective_profile,
-                grid=grid,
+                grid=grid, deterministic=deterministic,
             ),
         ))
     except (SchedulingError, ValueError) as exc:
@@ -2640,8 +2651,14 @@ async def _simulate_run(
     scenario, scenario_ms = scenario_run
     replay_verification = None
     if request.save_name is not None or expected_replay is not None:
-        replay_verification = {
-            "version": 1,
+        if expected_replay is not None and expected_replay.get("version") == 1:
+            replay_verification = {"version": 1}
+        else:
+            replay_verification = {
+                "version": REPLAY_VERIFICATION_VERSION,
+                "reproducible": bool(reference.metrics.get("reproducible") and scenario.metrics.get("reproducible")),
+            }
+        replay_verification |= {
             "runtime": solver_runtime(),
             "reference": schedule_result_fingerprint(reference),
             "scenario": schedule_result_fingerprint(scenario),

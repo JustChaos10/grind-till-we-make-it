@@ -172,7 +172,7 @@ Scores run from 1 to 5; higher is better. They are analytical judgments, not mar
 | 4 | Controlled master-data changes | Implemented for closed SKUs and resource moves (`ea5d811`); **gateway 404** | M1 fix only | Governance; keep the current limits |
 | 5 | More flexible continuous scheduling | Partial (multi-recipe sintering lanes) | After a planner confirms the equipment rules | Wrong assumptions look authoritative |
 | 6 | Sub-minute planning, higher limits | Not done | Customer-driven | Solve-time blow-up |
-| 7 | Replay across runtime upgrades | Missing; replay breaks on any edit to scheduling code | P1 narrow fix; full runtime store later | Low for the demo |
+| 7 | Replay across runtime upgrades | Narrow fix done: saved scenarios use deterministic search and the fingerprint ignores comments and formatting. A code change still breaks verified replay. | Full runtime store later | Low for the demo |
 | 8 | Self-service workspaces and identity | Missing | Enterprise phase | Security surface |
 | 9 | Vendor ERP/MES adapters, WIP from receipts | Missing | Needs a customer's systems | Writing to production systems |
 | 10 | Stable Gantt selection | **Done** (`0f48983`) | — | — |

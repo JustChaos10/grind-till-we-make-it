@@ -43,3 +43,13 @@ export function throughputCaption(
     value == null ? 'not provided' : `${value} hours`
   return `Throughput horizons: reference ${horizon(reference)}; ${resultLabel} ${horizon(result)}. Throughput changes cannot be compared without matching horizons.`
 }
+
+/** Version 1 records predate the reproducibility flag; version 2 states it. */
+export function verifiableReplay(
+  verification?: { version: number; reproducible?: boolean } | null,
+): boolean {
+  return (
+    verification?.version === 1 ||
+    (verification?.version === 2 && verification.reproducible === true)
+  )
+}

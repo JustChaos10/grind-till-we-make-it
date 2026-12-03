@@ -1,3 +1,4 @@
+import { verifiableReplay } from './appHelpers'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { api, fmt, furnaceCycleKey, solverSummary } from './api'
 import { PublishedComparison } from './PublishedComparison'
@@ -47,7 +48,7 @@ type Version = {
           scenario_inputs?: ScenarioModifiers
           reference_schedule_version_id?: string
           replay_snapshot_version?: number
-          replay_verification?: { version: number } | null
+          replay_verification?: { version: number; reproducible?: boolean } | null
         })
     | null
   provenance_note: string
@@ -488,7 +489,7 @@ export function DataDetails({
                     ? 'Replay original inputs'
                     : 'Replay on current snapshot'}
                 </button>
-                {detail.provenance.replay_verification?.version === 1 && (
+                {verifiableReplay(detail.provenance.replay_verification) && (
                   <button
                     className="secondary-button"
                     disabled={!canReplay}
@@ -497,6 +498,12 @@ export function DataDetails({
                   >
                     Verify exact replay
                   </button>
+                )}
+                {detail.provenance.replay_verification?.reproducible === false && (
+                  <p>
+                    Exact replay is not available: this run's search stopped on the time safety
+                    limit, so it cannot be reproduced exactly.
+                  </p>
                 )}
               </>
             )}
