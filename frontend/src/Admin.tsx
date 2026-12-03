@@ -132,7 +132,7 @@ function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
 
   return (
     <section aria-labelledby="admin-import-heading">
-      <h2 id="admin-import-heading">Factory imports</h2>
+      <h3 id="admin-import-heading">Factory imports</h3>
       <form onSubmit={(event) => event.preventDefault()}>
         <fieldset disabled={action.busy}>
           <label>
@@ -247,7 +247,7 @@ function ImportRejections({
 
   return (
     <section aria-labelledby="rejection-heading">
-      <h2 id="rejection-heading">Import rejections</h2>
+      <h3 id="rejection-heading">Import rejections</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -335,7 +335,7 @@ function ScheduleRetention() {
 
   return (
     <section aria-labelledby="retention-heading">
-      <h2 id="retention-heading">Schedule retention</h2>
+      <h3 id="retention-heading">Schedule retention</h3>
       <fieldset disabled={action.busy}>
         <label>
           Cutoff with UTC offset
@@ -425,7 +425,7 @@ function ScheduleExpiration() {
 
   return (
     <section aria-labelledby="expiration-heading">
-      <h2 id="expiration-heading">Permanent schedule expiration</h2>
+      <h3 id="expiration-heading">Permanent schedule expiration</h3>
       <fieldset disabled={action.busy}>
         <label>
           Archive cutoff with UTC offset
@@ -482,7 +482,7 @@ function ScheduleArchive() {
 
   return (
     <section aria-labelledby="archive-heading">
-      <h2 id="archive-heading">Archive or restore a schedule</h2>
+      <h3 id="archive-heading">Archive or restore a schedule</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -604,7 +604,7 @@ function ScheduleDispatch() {
   const status = action.result && 'events' in action.result ? action.result : null
   return (
     <section aria-labelledby="dispatch-heading">
-      <h2 id="dispatch-heading">Release schedule to ERP or MES</h2>
+      <h3 id="dispatch-heading">Release schedule to ERP or MES</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -766,7 +766,7 @@ function QualityInspections() {
 
   return (
     <section aria-labelledby="quality-heading">
-      <h2 id="quality-heading">Quality inspections</h2>
+      <h3 id="quality-heading">Quality inspections</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -950,7 +950,7 @@ function WorkOrderLotSplit() {
 
   return (
     <section aria-labelledby="lot-split-heading">
-      <h2 id="lot-split-heading">Split queued work orders</h2>
+      <h3 id="lot-split-heading">Split queued work orders</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -1097,7 +1097,7 @@ function WorkOrderTransfers() {
   const result = action.result
   return (
     <section aria-labelledby="work-order-transfer-heading">
-      <h2 id="work-order-transfer-heading">Cross-plant routes</h2>
+      <h3 id="work-order-transfer-heading">Cross-plant routes</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -1250,7 +1250,7 @@ function TransportPreview() {
 
   return (
     <section aria-labelledby="transport-heading">
-      <h2 id="transport-heading">Check fleet and dock capacity</h2>
+      <h3 id="transport-heading">Check fleet and dock capacity</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -1403,7 +1403,7 @@ function MasterDataChange() {
 
   return (
     <section className="admin-card" aria-labelledby="master-change-heading">
-      <h2 id="master-change-heading">Change registered master data</h2>
+      <h3 id="master-change-heading">Change registered master data</h3>
       <form
         onChange={clearPreview}
         onSubmit={(event) => {
@@ -1509,6 +1509,48 @@ function MasterDataChange() {
   )
 }
 
+const ADMIN_GROUPS = [
+  {
+    id: 'admin-intake',
+    title: 'Data intake',
+    summary: 'Bring approved factory records in and review rejected rows.',
+  },
+  {
+    id: 'admin-release',
+    title: 'Release and verification',
+    summary: 'Check transport capacity, release a plan to ERP or MES, export replays.',
+  },
+  {
+    id: 'admin-floor',
+    title: 'Shop floor and quality',
+    summary: 'Quality holds, lot splits, cross-plant routes and registered master data.',
+  },
+  {
+    id: 'admin-history',
+    title: 'Schedule history',
+    summary: 'Retention, archive and permanent expiration of saved schedules.',
+  },
+] as const
+
+function AdminGroup({
+  id,
+  children,
+}: {
+  id: (typeof ADMIN_GROUPS)[number]['id']
+  children: ReactNode
+}) {
+  const group = ADMIN_GROUPS.find((item) => item.id === id)!
+  return (
+    <section className="admin-group" aria-labelledby={id}>
+      <div className="admin-group-heading">
+        <h2 id={id}>{group.title}</h2>
+        <p>{group.summary}</p>
+      </div>
+      <div className="admin-grid">{children}</div>
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -1516,15 +1558,29 @@ export default function Admin() {
       <header>
         <a href="/">Back to planning</a>
         <h1>Factory administration</h1>
+        <p className="admin-intro">
+          Changes here affect factory records. Each write shows a preview first, needs your
+          confirmation and records your administrator account.
+        </p>
+        <nav className="admin-nav" aria-label="Administration sections">
+          <ul>
+            {ADMIN_GROUPS.map((group) => (
+              <li key={group.id}>
+                <a href={`#${group.id}`}>{group.title}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
       </header>
-      <div className="admin-grid">
+      <AdminGroup id="admin-intake">
         <ImportForm onBatch={setBatchId} />
         <ImportRejections batchId={batchId} setBatchId={setBatchId} />
-        <ScheduleRetention />
-        <ScheduleExpiration />
-        <ScheduleArchive />
+      </AdminGroup>
+      <AdminGroup id="admin-release">
+        <TransportPreview />
+        <ScheduleDispatch />
         <section className="admin-card" aria-labelledby="replay-export-heading">
-          <h2 id="replay-export-heading">Export scenario replay</h2>
+          <h3 id="replay-export-heading">Export scenario replay</h3>
           <p>
             Download the saved factory inputs and result fingerprints for verification with the
             original solver.
@@ -1537,13 +1593,18 @@ export default function Admin() {
             <button type="submit">Download replay bundle</button>
           </form>
         </section>
-        <ScheduleDispatch />
-        <TransportPreview />
+      </AdminGroup>
+      <AdminGroup id="admin-floor">
         <QualityInspections />
         <WorkOrderLotSplit />
         <WorkOrderTransfers />
         <MasterDataChange />
-      </div>
+      </AdminGroup>
+      <AdminGroup id="admin-history">
+        <ScheduleRetention />
+        <ScheduleArchive />
+        <ScheduleExpiration />
+      </AdminGroup>
     </main>
   )
 }

@@ -482,3 +482,26 @@ it('confirms a recommended route and fills the saved destination and travel time
     preview_token: 'recommended-preview',
   })
 })
+
+it('groups administration sections under a navigable heading hierarchy', () => {
+  render(<Admin />)
+  const nav = screen.getByRole('navigation', { name: 'Administration sections' })
+  const links = Array.from(nav.querySelectorAll('a')).map((link) => [
+    link.textContent,
+    link.getAttribute('href'),
+  ])
+  expect(links).toEqual([
+    ['Data intake', '#admin-intake'],
+    ['Release and verification', '#admin-release'],
+    ['Shop floor and quality', '#admin-floor'],
+    ['Schedule history', '#admin-history'],
+  ])
+  for (const [title, href] of links) {
+    const group = screen.getByRole('region', { name: title! })
+    expect(group.id || group.getAttribute('aria-labelledby')).toBe(href!.slice(1))
+  }
+  expect(
+    screen.getByRole('heading', { level: 3, name: 'Release schedule to ERP or MES' }),
+  ).toBeTruthy()
+  expect(screen.getByRole('heading', { level: 3, name: 'Quality inspections' })).toBeTruthy()
+})
