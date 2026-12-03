@@ -2,6 +2,8 @@
 
 ## Current state
 
+Named administrators can check a saved schedule under **Transport capacity** in `/admin`. The check uses the original cross-plant routes, saved operation times, and configured shared dock slots and dedicated directional fleets. It reports feasible trip times, insufficient capacity, or an inconclusive search. The factory owner must approve dock, vehicle, and handling inputs. [Transport configuration](../../README.md#factory-imports-and-freshness)
+
 On 2026-12-03, PostgreSQL 16.16 upgraded from a populated legacy revision through `0027_debinding_recipe`. The dump and restore preserved all 18 application tables, the migration revision, and the lifecycle event sequence. The same milestone passed 167 backend tests, 93 frontend tests, Ruff, frontend lint, and the frontend production build. The recovery fixture uses synthetic records. [PostgreSQL recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)
 
 Continuous Debinding uses a separate approved recipe. Register the qualified Debinding line first, then supply `debinding_recipe_id` when importing the new SKU. The scheduler applies feed cadence, residence time, load limits, calendars, and recipe changes. Saved scenarios retain the recipe and lane configuration for replay. SKUs without a registered Debinding recipe use batch resources. Existing SKU recipe changes need an approved master-data path. [Configuration](../../README.md#factory-imports-and-freshness)
@@ -10,7 +12,7 @@ Named administrators can download a portable scenario replay from Factory admini
 
 Continuous Sintering lanes can accept multiple approved recipes with a configured changeover. The scheduler drains the lane before changing recipes and places the full setup outside blackouts. It also scores a recipe-grouped sequence and keeps the best result under the selected objective. A focused regression verified fewer changes on an alternating two-recipe workload. The plant planner must confirm recipe qualifications and changeover times. [Scheduling model](../../README.md#scheduling-model-notes)
 
-Named administrators can open **Cross-plant routes** in `/admin` to enter a route or preview a route recommended from approved directional lanes. The recommendation minimizes total transit time through eligible sites. Confirming a stale preview is rejected, and an applied route records its actor. Only unstarted, unsplit orders without released operations can change routes. The factory owner must approve the lane inputs. Fleet and loading capacity remain open. [Route inputs](../../README.md#factory-imports-and-freshness)
+Named administrators can open **Cross-plant routes** in `/admin` to enter a route or preview a route recommended from approved directional lanes. The recommendation minimizes total transit time through eligible sites. Confirming a stale preview is rejected, and an applied route records its actor. Only unstarted, unsplit orders without released operations can change routes. The factory owner must approve the lane inputs. [Route inputs](../../README.md#factory-imports-and-freshness)
 
 - Factory operators can configure managed Google IAP sign-in for a workspace. The gateway checks Google's signed assertion and maps the approved account subject to an IndoFlow role. Factory account enrollment, MFA policy, recovery, and the HTTPS ingress check still need the factory identity administrator. [Managed sign-in](../../docs/PLANNER_WEB_ACCESS.md)
 

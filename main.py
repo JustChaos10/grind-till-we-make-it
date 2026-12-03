@@ -58,6 +58,7 @@ from solve_controls import claim_request, check_deadline, request_deadline, solv
 from schedule_expiration import configured_expiration_policy, expire_schedule_batch, expire_scheduled_batch
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
+from transport_capacity import configured_transport_capacity, plan_capacity, scheduled_trips
 from validator import ScheduleValidationError, validate_schedule_rows
 from verify_replay_bundle import BUNDLE_VERSION, MAX_BUNDLE_BYTES, check_bundle
 from work_order_lot_splits import apply_split, preview_split
@@ -101,6 +102,7 @@ async def lifespan(_app: FastAPI):
     erp_sync_interval = configured_erp_sync_interval(erp_feed is not None)
     configured_release_codes()
     configured_planning_grid()
+    configured_transport_capacity()
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
         if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
@@ -1969,7 +1971,8 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     grid = configured_planning_grid()
     resources, parts, work_orders = await _load_factory(session)
     calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
-    input_snapshot_id = factory_fingerprint(resources, parts, work_orders)
+    snapshot_payload = factory_snapshot_payload(resources, parts, work_orders)
+    input_snapshot_id = snapshot_fingerprint(snapshot_payload)
     captured_at = datetime.now(timezone.utc).isoformat()
     specs = _order_specs(work_orders)
     part_map = {part.id: part for part in parts}
@@ -2024,6 +2027,10 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                for pin in pins):
             raise HTTPException(status_code=500, detail="Generated schedule failed independent pin validation")
         optimized_provenance["operation_pins"] = pin_provenance
+    if any(order.stage_transfers for order in work_orders):
+        await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
+        for provenance in (baseline_provenance, optimized_provenance):
+            provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
     baseline_id = await _persist_schedule(session, baseline_result, baseline_provenance)
     optimized_id = await _persist_schedule(session, optimized_result, optimized_provenance)
 
@@ -2090,6 +2097,7 @@ def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
         "feasible": True,
         "solve_elapsed_ms": elapsed_ms,
         "planning_step_minutes": grid.step_minutes,
+        "operation_count": len(result.operations),
         "objective_profile": profile,
         "objective_value": None if baseline else result.metrics.get("objective_value"),
         "objective_lower_bound": None if baseline else result.metrics.get("objective_lower_bound"),
@@ -2181,6 +2189,47 @@ async def replay_scenario(
                 **({"verified_result": True} if expected is not None else {}),
             },
         }
+
+
+@app.post("/api/admin/transport-preview")
+async def preview_schedule_transport(
+    schedule_id: Annotated[str, Query(min_length=1, max_length=80, pattern=r"^[A-Za-z0-9_-]+$")],
+    session: AsyncSession = Depends(get_session),
+    actor: str | None = Depends(require_admin),
+):
+    if actor is None:
+        raise HTTPException(403, "A named administrator is required to preview transport")
+    capacity = configured_transport_capacity()
+    if capacity is None:
+        raise HTTPException(409, "Transport fleet and dock capacity are not configured")
+    version = await session.get(ScheduleVersion, schedule_id)
+    if version is None:
+        raise HTTPException(404, "Saved schedule not found")
+    provenance = version.provenance or {}
+    snapshot_id = provenance.get("input_snapshot_id")
+    snapshot_version = provenance.get("replay_snapshot_version")
+    if not snapshot_id or snapshot_version is None:
+        raise HTTPException(409, "This schedule has no retained transfer inputs. Save a new run with cross-plant orders.")
+    if "operation_count" not in provenance:
+        raise HTTPException(409, "This schedule predates transport checks. Save a new run to check transport capacity.")
+    resources, _parts, orders = await load_replay_snapshot(session, snapshot_id, snapshot_version)
+    rows = list(await session.scalars(select(ScheduledOperation).where(
+        ScheduledOperation.schedule_version_id == schedule_id,
+    ).limit(100_001)))
+    if len(rows) > 100_000:
+        raise HTTPException(409, "Transport preview supports schedules with up to 100,000 operations")
+    if provenance["operation_count"] != len(rows):
+        raise HTTPException(409, "This schedule is missing saved operations")
+    try:
+        grid = PlanningGrid(provenance["planning_step_minutes"])
+        trips = scheduled_trips(rows, resources, orders, grid)
+        result = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid))
+    except (KeyError, ValueError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    return JSONResponse({
+        "schedule_id": schedule_id, "input_snapshot_id": snapshot_id,
+        "model_hour_zero": provenance.get("model_hour_zero"), "transfer_count": len(trips), **result,
+    }, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/admin/schedule-replay-bundle")

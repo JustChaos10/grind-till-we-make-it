@@ -47,6 +47,7 @@ ADMIN_ROUTES = {
     ("GET", "/api/admin/schedule-dispatch"),
     ("GET", "/api/admin/schedule-replay-bundle"),
     ("POST", "/api/admin/schedule-dispatch"),
+    ("POST", "/api/admin/transport-preview"),
     ("POST", "/api/admin/work-order-lot-split"),
     ("GET", "/api/admin/work-order-transfers"),
     ("POST", "/api/admin/work-order-transfers"),

@@ -10,6 +10,51 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+it('checks the fleet and docks for a saved schedule and clears stale results', async () => {
+  const request = vi.mocked(api)
+  request
+    .mockResolvedValueOnce({
+      status: 'feasible',
+      detail: null,
+      model_hour_zero: '2026-12-03T14:00:00Z',
+      transfer_count: 1,
+      trips: [
+        {
+          work_order_id: 'wo-3',
+          work_order_number: 'LOT-3',
+          stage: 'Sintering',
+          origin: 'A',
+          destination: 'B',
+          load_start_hour: 1,
+          depart_hour: 1.25,
+          arrive_hour: 2.75,
+          unload_end_hour: 3,
+        },
+      ],
+    })
+    .mockResolvedValueOnce({
+      status: 'infeasible',
+      detail: 'Two trips compete for one dock.',
+      transfer_count: 2,
+      trips: [],
+    })
+  render(<Admin />)
+  const schedule = screen.getByRole('textbox', { name: 'Transport schedule ID' })
+  const check = screen.getByRole('button', { name: 'Check transport capacity' })
+  expect(check).toBeDisabled()
+  fireEvent.change(schedule, { target: { value: 'saved-plan_1' } })
+  fireEvent.click(check)
+  await screen.findByText('LOT-3 before Sintering')
+  expect(screen.getByText(/Arrive 2.75/)).toBeVisible()
+  expect(request).toHaveBeenCalledWith('/api/admin/transport-preview?schedule_id=saved-plan_1', {
+    method: 'POST',
+  })
+  fireEvent.change(schedule, { target: { value: 'different' } })
+  expect(screen.queryByText('LOT-3 before Sintering')).not.toBeInTheDocument()
+  fireEvent.click(check)
+  await screen.findByText('Two trips compete for one dock.')
+})
+
 it('requires a fresh ERP preview and confirmation, then opens the applied batch report', async () => {
   const request = vi.mocked(api)
   request

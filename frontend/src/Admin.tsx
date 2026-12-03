@@ -1096,6 +1096,116 @@ function WorkOrderTransfers() {
   )
 }
 
+type TransportResult = {
+  status: 'feasible' | 'infeasible' | 'inconclusive'
+  detail: string | null
+  model_hour_zero: string | null
+  transfer_count: number
+  trips: {
+    work_order_id: string
+    work_order_number: string
+    stage: string
+    origin: string
+    destination: string
+    load_start_hour: number
+    depart_hour: number
+    arrive_hour: number
+    unload_end_hour: number
+  }[]
+}
+
+const modelHour = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
+
+function TransportPreview() {
+  const action = useAction<TransportResult>()
+  const [schedule, setSchedule] = useState('')
+  const [page, setPage] = useState(0)
+  const result = action.result
+  const firstTrip = page * pageSize
+
+  return (
+    <section aria-labelledby="transport-heading">
+      <h2 id="transport-heading">Check fleet and dock capacity</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          setPage(0)
+          const params = new URLSearchParams({ schedule_id: schedule.trim() })
+          void action.run(() =>
+            api<TransportResult>(`/api/admin/transport-preview?${params}`, { method: 'POST' }),
+          )
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Transport schedule ID
+            <input
+              value={schedule}
+              maxLength={80}
+              pattern={'[A-Za-z0-9_\\-]+'}
+              required
+              onChange={(event) => {
+                setSchedule(event.target.value)
+                action.clear()
+              }}
+            />
+          </label>
+          <button type="submit" disabled={!schedule.trim()}>
+            Check transport capacity
+          </button>
+        </fieldset>
+      </form>
+      <Feedback {...action}>
+        {result && (
+          <p>
+            {result.detail ??
+              (result.transfer_count
+                ? `${result.transfer_count} transfers fit the available fleet and docks.`
+                : 'No transfers between plants are scheduled.')}
+          </p>
+        )}
+      </Feedback>
+      {result && result.trips.length > 0 && (
+        <>
+          <p>
+            Times are in hours from{' '}
+            {result.model_hour_zero ? (
+              <time dateTime={result.model_hour_zero}>{result.model_hour_zero}</time>
+            ) : (
+              'the schedule start'
+            )}
+            .
+          </p>
+          <ol aria-label="Planned transfers" start={firstTrip + 1}>
+            {result.trips.slice(firstTrip, firstTrip + pageSize).map((trip) => (
+              <li key={`${trip.work_order_id}-${trip.stage}`}>
+                <b>
+                  {trip.work_order_number} before {trip.stage}
+                </b>{' '}
+                · {trip.origin} to {trip.destination}
+                <br />
+                Load {modelHour.format(trip.load_start_hour)} · Depart{' '}
+                {modelHour.format(trip.depart_hour)} · Arrive {modelHour.format(trip.arrive_hour)} ·
+                Unloaded {modelHour.format(trip.unload_end_hour)}
+              </li>
+            ))}
+          </ol>
+          {page > 0 && (
+            <button type="button" onClick={() => setPage(page - 1)}>
+              Previous transfers
+            </button>
+          )}
+          {firstTrip + pageSize < result.trips.length && (
+            <button type="button" onClick={() => setPage(page + 1)}>
+              Next transfers
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -1125,6 +1235,7 @@ export default function Admin() {
           </form>
         </section>
         <ScheduleDispatch />
+        <TransportPreview />
         <QualityInspections />
         <WorkOrderLotSplit />
         <WorkOrderTransfers />

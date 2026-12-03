@@ -95,6 +95,30 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     assert applied.status_code == 200, applied.text
     assert applied.json()['proposed_transfers']['Sintering']['hours'] == 2
     assert apply(recommended, plan).json() == applied.json()
+
+    capacity_path = '/api/admin/transport-preview'
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner-token')
+    solve = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1},
+                        headers={'Authorization': 'Bearer planner-token'})
+    assert solve.status_code == 200, solve.text
+    schedule = {'schedule_id': solve.json()['comparison']['optimized']['schedule_version_id']}
+    assert client.post(capacity_path, params=schedule, headers={'Authorization': 'Bearer legacy-token'}).status_code == 403
+    assert client.post(capacity_path, params=schedule, headers=admin).status_code == 409
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps({
+        'docks': [{'plant': plant, 'slots': 1} for plant in ('Route A', 'Route B')],
+        'lanes': [{'origin': 'Route A', 'destination': 'Route B', 'vehicles': 1,
+                   'loading_minutes': 15, 'unloading_minutes': 15}],
+    }))
+    transport = client.post(capacity_path, params=schedule, headers=admin)
+    assert transport.status_code == 200, transport.text
+    assert transport.headers['Cache-Control'] == 'no-store'
+    assert transport.json()['transfer_count'] == 1
+    assert transport.json()['status'] in {'feasible', 'infeasible'}
     with sqlite3.connect(client.app.state.database_path) as db:
         db.execute("UPDATE work_orders SET status = 'IN_PROGRESS' WHERE wo_number = 'ROUTE-WO'")
+        db.execute("UPDATE work_orders SET stage_transfers = NULL WHERE wo_number = 'ROUTE-WO'")
+    assert client.post(capacity_path, params=schedule, headers=admin).json() == transport.json()
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute('DELETE FROM scheduled_operations WHERE schedule_version_id = ?', (schedule['schedule_id'],))
+    assert client.post(capacity_path, params=schedule, headers=admin).status_code == 409
     assert client.post(path, json=payload, headers=admin).status_code == 409
