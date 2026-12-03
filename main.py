@@ -2224,8 +2224,9 @@ async def preview_schedule_transport(
     try:
         grid = PlanningGrid(provenance["planning_step_minutes"])
         trips = scheduled_trips(rows, resources, orders, grid)
+        model_origin = factory_import.parse_timestamp(provenance.get("model_hour_zero"), "model_hour_zero")
         await session.rollback()
-        result = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid))
+        result = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, model_origin))
     except (KeyError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
     return JSONResponse({

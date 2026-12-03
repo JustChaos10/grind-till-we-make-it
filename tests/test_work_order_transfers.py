@@ -104,16 +104,25 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     schedule = {'schedule_id': solve.json()['comparison']['optimized']['schedule_version_id']}
     assert client.post(capacity_path, params=schedule, headers={'Authorization': 'Bearer legacy-token'}).status_code == 403
     assert client.post(capacity_path, params=schedule, headers=admin).status_code == 409
-    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps({
+    capacity = {
         'docks': [{'plant': plant, 'slots': 1} for plant in ('Route A', 'Route B')],
         'lanes': [{'origin': 'Route A', 'destination': 'Route B', 'vehicles': 1,
                    'loading_minutes': 15, 'unloading_minutes': 15}],
-    }))
+    }
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
     transport = client.post(capacity_path, params=schedule, headers=admin)
     assert transport.status_code == 200, transport.text
     assert transport.headers['Cache-Control'] == 'no-store'
     assert transport.json()['transfer_count'] == 1
     assert transport.json()['status'] in {'feasible', 'infeasible'}
+    assert transport.json()['model_hour_zero'] is None
+    capacity['docks'][0]['closures'] = [{'start': '2026-03-03T00:00:00Z', 'end': '2026-03-03T08:00:00Z'}]
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
+    missing_origin = client.post(capacity_path, params=schedule, headers=admin)
+    assert missing_origin.status_code == 409, missing_origin.text
+    assert 'time-zone-aware model hour zero' in missing_origin.json()['detail']
+    del capacity['docks'][0]['closures']
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
     with sqlite3.connect(client.app.state.database_path) as db:
         db.execute("UPDATE work_orders SET status = 'IN_PROGRESS' WHERE wo_number = 'ROUTE-WO'")
         db.execute("UPDATE work_orders SET stage_transfers = NULL WHERE wo_number = 'ROUTE-WO'")

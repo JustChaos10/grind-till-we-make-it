@@ -1,5 +1,6 @@
 import json
 from dataclasses import replace
+from datetime import datetime, timezone
 
 import pytest
 
@@ -99,4 +100,60 @@ def test_rejects_invalid_shared_fleet_inputs(monkeypatch, depot_config, change, 
     depot_config['lanes'][0].update(change)
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
     with pytest.raises(ValueError, match=message):
+        configured_transport_capacity()
+
+
+@pytest.mark.parametrize(('step', 'expected'), [(1, 0.15), (5, 0.166666667), (15, 0.25)])
+def test_dock_closures_round_out_and_merge_across_offsets(monkeypatch, depot_config, step, expected):
+    depot_config['docks'][0]['closures'] = [
+        {'start': '2026-12-03T01:00:00+01:00', 'end': '2026-12-03T01:02:00+01:00'},
+        {'start': '2026-12-02T18:03:00-06:00', 'end': '2026-12-02T18:09:00-06:00'},
+        {'start': '2026-12-02T20:00:00Z', 'end': '2026-12-02T23:30:00Z'},
+        {'start': '2026-12-04T00:00:00Z', 'end': '2026-12-04T01:00:00Z'},
+    ]
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    capacity = configured_transport_capacity()
+    grid = PlanningGrid(step)
+    trip = Trip('o-1', 'LOT-1', 'Sintering', 'A', 'B', 0, grid.hours_to_ticks(1.25), grid.hours_to_ticks(0.5))
+    origin = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    with pytest.raises(ValueError, match='time-zone-aware model hour zero'):
+        plan_capacity([trip], capacity, grid)
+    result = plan_capacity([trip], capacity, grid, origin)
+    assert result['status'] == 'feasible'
+    assert result['trips'][0]['load_start_hour'] >= expected
+    assert plan_capacity([], capacity, grid)['status'] == 'feasible'
+
+
+def test_shared_vehicle_closure_covers_return_after_the_manufacturing_deadline(monkeypatch, depot_config):
+    depot_config['fleets'][0]['closures'] = [
+        {'start': '2026-12-03T01:15:00Z', 'end': '2026-12-03T01:20:00Z'},
+    ]
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    grid = PlanningGrid(15)
+    origin = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    outbound = Trip('o-1', 'LOT-1', 'Sintering', 'A', 'B', 0, 4, 2)
+    assert plan_capacity([outbound], configured_transport_capacity(), grid, origin)['status'] == 'infeasible'
+    assert plan_capacity([replace(outbound, due=10)], configured_transport_capacity(), grid, origin)['status'] == 'feasible'
+
+
+def test_dedicated_vehicle_closure_blocks_only_its_lane(monkeypatch, depot_config):
+    lane = depot_config['lanes'][0]
+    for key in ('fleet', 'positioning_minutes', 'return_minutes'):
+        del lane[key]
+    lane['vehicles'] = 1
+    lane['closures'] = [{'start': '2026-12-03T00:00:00Z', 'end': '2026-12-03T01:00:00Z'}]
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    grid = PlanningGrid(15)
+    origin = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    outbound = Trip('o-1', 'LOT-1', 'Sintering', 'A', 'B', 0, 4, 2)
+    inbound = replace(outbound, origin='B', destination='A', available=2, due=6)
+    assert plan_capacity([outbound], configured_transport_capacity(), grid, origin)['status'] == 'infeasible'
+    assert plan_capacity([inbound], configured_transport_capacity(), grid, origin)['status'] == 'feasible'
+
+
+@pytest.mark.parametrize('start', ['2026-12-03T00:00:00', '2026-12-03T03:00:00Z'])
+def test_transport_closures_require_an_ordered_aware_window(monkeypatch, depot_config, start):
+    depot_config['docks'][0]['closures'] = [{'start': start, 'end': '2026-12-03T01:00:00Z'}]
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    with pytest.raises(ValueError, match='requires valid docks, lanes, and fleets'):
         configured_transport_capacity()

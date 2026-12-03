@@ -2,11 +2,12 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 import os
 from typing import Annotated
 
 from ortools.sat.python import cp_model
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from domain import PlanningGrid
 
@@ -17,10 +18,23 @@ HandlingMinutes = Annotated[int, Field(ge=1, le=720)]
 PositioningMinutes = Annotated[int, Field(ge=0, le=1440)]
 
 
+class Closure(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    start: AwareDatetime
+    end: AwareDatetime
+
+    @model_validator(mode="after")
+    def validate_range(self):
+        if self.end <= self.start:
+            raise ValueError("A transport closure must end after it starts")
+        return self
+
+
 class Dock(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     plant: PlantName
     slots: Capacity
+    closures: list[Closure] = Field(default_factory=list, max_length=100)
 
 
 class Lane(BaseModel):
@@ -33,6 +47,7 @@ class Lane(BaseModel):
     return_minutes: PositioningMinutes | None = None
     loading_minutes: HandlingMinutes
     unloading_minutes: HandlingMinutes
+    closures: list[Closure] = Field(default_factory=list, max_length=100)
 
     @model_validator(mode="after")
     def validate_allocation(self):
@@ -40,9 +55,9 @@ class Lane(BaseModel):
             if self.positioning_minutes is None and self.return_minutes is None:
                 return self
         elif self.fleet is not None and self.vehicles is None:
-            if self.positioning_minutes is not None and self.return_minutes is not None:
+            if self.positioning_minutes is not None and self.return_minutes is not None and not self.closures:
                 return self
-        raise ValueError("Use either dedicated vehicles or a shared fleet with positioning and return times")
+        raise ValueError("Use dedicated vehicles or a shared fleet. Put shared vehicle closures on the fleet.")
 
 
 class Fleet(BaseModel):
@@ -50,6 +65,7 @@ class Fleet(BaseModel):
     name: PlantName
     home_plant: PlantName
     vehicles: Capacity
+    closures: list[Closure] = Field(default_factory=list, max_length=100)
 
 
 class CapacityConfig(BaseModel):
@@ -61,7 +77,7 @@ class CapacityConfig(BaseModel):
 
 @dataclass(frozen=True)
 class TransportCapacity:
-    docks: dict[str, int]
+    docks: dict[str, Dock]
     lanes: dict[tuple[str, str], Lane]
     fleets: dict[str, Fleet]
 
@@ -74,7 +90,7 @@ def configured_transport_capacity() -> TransportCapacity | None:
         config = CapacityConfig.model_validate_json(raw)
     except (ValidationError, ValueError) as exc:
         raise ValueError("INDOFLOW_TRANSPORT_CAPACITY requires valid docks, lanes, and fleets") from exc
-    docks = {dock.plant.casefold(): dock.slots for dock in config.docks}
+    docks = {dock.plant.casefold(): dock for dock in config.docks}
     lanes = {(lane.origin.casefold(), lane.destination.casefold()): lane for lane in config.lanes}
     if len(docks) != len(config.docks) or len(lanes) != len(config.lanes):
         raise ValueError("Transport capacity requires unique dock plants and directional lanes")
@@ -141,21 +157,55 @@ def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[T
     return sorted(trips, key=lambda trip: (trip.due, trip.order_id, trip.stage))
 
 
-def plan_capacity(trips: list[Trip], capacity: TransportCapacity, grid: PlanningGrid) -> dict:
+def closure_ticks(closures: list[Closure], origin: datetime | None, grid: PlanningGrid, horizon: int):
+    if origin is None:
+        return []
+    step = timedelta(minutes=grid.step_minutes)
+    merged: list[tuple[int, int]] = []
+    for closure in sorted(closures, key=lambda item: item.start):
+        start = max(0, (closure.start - origin) // step)
+        end = min(horizon, -((origin - closure.end) // step))
+        if end <= start:
+            continue
+        if merged and start <= merged[-1][1]:
+            previous_start, previous_end = merged[-1]
+            merged[-1] = (previous_start, max(previous_end, end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def add_transport_capacity(model, intervals, slots, closures, origin, grid, horizon):
+    unavailable = [model.new_fixed_size_interval_var(start, end - start, "closure")
+                   for start, end in closure_ticks(closures, origin, grid, horizon)]
+    model.add_cumulative(intervals + unavailable, [1] * len(intervals) + [slots] * len(unavailable), slots)
+
+
+def plan_capacity(
+    trips: list[Trip], capacity: TransportCapacity, grid: PlanningGrid, origin: datetime | None = None,
+) -> dict:
     model = cp_model.CpModel()
     dock_intervals = defaultdict(list)
     vehicle_intervals = defaultdict(list)
-    vehicles = {}
+    vehicle_pools = {}
     timings = []
     missing_lanes = sorted({(trip.origin, trip.destination) for trip in trips
                             if (trip.origin.casefold(), trip.destination.casefold()) not in capacity.lanes})
     if missing_lanes:
-        missing = ", ".join(f"{origin} to {destination}" for origin, destination in missing_lanes)
+        missing = ", ".join(f"{pickup} to {destination}" for pickup, destination in missing_lanes)
         raise ValueError(f"Configure transport capacity for {missing}")
+    if origin is not None:
+        if origin.utcoffset() is None:
+            raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
+        origin = origin.astimezone(timezone.utc)
+    latest_return = 0
     for index, trip in enumerate(trips):
         lane_key = (trip.origin.casefold(), trip.destination.casefold())
         lane = capacity.lanes[lane_key]
         fleet = capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else None
+        pool = fleet or lane
+        if origin is None and (pool.closures or any(capacity.docks[key].closures for key in lane_key)):
+            raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
         positioning = grid.minutes_to_ticks(lane.positioning_minutes or 0)
         returning = grid.minutes_to_ticks(lane.return_minutes or 0)
         loading = grid.minutes_to_ticks(lane.loading_minutes)
@@ -167,7 +217,8 @@ def plan_capacity(trips: list[Trip], capacity: TransportCapacity, grid: Planning
                     "detail": f"{trip.order_number} has too little time before {trip.stage} for its transfer."}
         start = model.new_int_var(earliest_load, trip.due - duration, f"start_{index}")
         vehicle_key = ("shared", fleet.name.casefold()) if fleet else ("dedicated", *lane_key)
-        vehicles[vehicle_key] = fleet.vehicles if fleet else lane.vehicles
+        vehicle_pools[vehicle_key] = pool
+        latest_return = max(latest_return, trip.due + returning)
         vehicle_intervals[vehicle_key].append(model.new_fixed_size_interval_var(
             start - positioning, positioning + duration + returning, f"vehicle_{index}",
         ))
@@ -177,9 +228,11 @@ def plan_capacity(trips: list[Trip], capacity: TransportCapacity, grid: Planning
         ))
         timings.append((trip, start, loading, unloading, fleet, positioning, returning))
     for key, intervals in dock_intervals.items():
-        model.add_cumulative(intervals, [1] * len(intervals), capacity.docks[key])
+        dock = capacity.docks[key]
+        add_transport_capacity(model, intervals, dock.slots, dock.closures, origin, grid, latest_return)
     for key, intervals in vehicle_intervals.items():
-        model.add_cumulative(intervals, [1] * len(intervals), vehicles[key])
+        pool = vehicle_pools[key]
+        add_transport_capacity(model, intervals, pool.vehicles, pool.closures, origin, grid, latest_return)
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 3.0
     solver.parameters.num_search_workers = 1
