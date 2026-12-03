@@ -197,6 +197,85 @@ it('records an inspection and approves the passing result for the current hold',
   )
 })
 
+it('shows the approved destination and records a quality transfer arrival', async () => {
+  const request = vi.mocked(api)
+  const arrivedAt = '2026-12-03T09:00:00-06:00'
+  const releasedAt = '2026-12-03T14:00:00Z'
+  const item = {
+    inspection_id: 'inspection-01',
+    reference: 'QA-481',
+    actor_id: 'quality-admin',
+    passed: true,
+    release_batch_id: 'release-01',
+    released_at: releasedAt,
+    transfer: {
+      origin_plant: 'Factory A',
+      destination_plant: 'Factory B',
+      destination_stage: 'Site: PACK',
+      receipt: null,
+    },
+  }
+  const pending = {
+    wo_number: 'WO-01',
+    stage: 'Quality Inspection',
+    status: 'QUALITY_HOLD',
+    can_inspect: false,
+    release_codes: [],
+    releasable_inspection_id: null,
+    items: [item],
+  }
+  request
+    .mockResolvedValueOnce(pending)
+    .mockRejectedValueOnce(new Error('Arrival must follow approval'))
+    .mockResolvedValueOnce({})
+    .mockResolvedValueOnce({
+      ...pending,
+      stage: 'Site: PACK',
+      status: 'QUEUED',
+      items: [
+        {
+          ...item,
+          transfer: {
+            ...item.transfer,
+            receipt: {
+              reference: 'Delivery 01',
+              arrived_at: '2026-12-03T15:00:00Z',
+              actor_id: 'receiving-admin',
+            },
+          },
+        },
+      ],
+    })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Work order number'), { target: { value: 'WO-01' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Find work order' }))
+  await screen.findByText(/remains on hold until arrival at Factory B/)
+  expect(screen.queryByRole('button', { name: 'Approve quality release' })).toBeNull()
+  const arrival = screen.getByLabelText('Arrival time with UTC offset')
+  const submit = screen.getByRole('button', { name: 'Confirm transfer arrival' })
+  expect(submit).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('Arrival reference'), { target: { value: 'Delivery 01' } })
+  fireEvent.change(arrival, { target: { value: arrivedAt } })
+  fireEvent.click(submit)
+  await screen.findByText('Arrival must follow approval')
+  expect(arrival).toHaveValue(arrivedAt)
+  fireEvent.click(submit)
+  await screen.findByText('WO-01 · Site: PACK · QUEUED')
+  expect(screen.queryByRole('button', { name: 'Confirm transfer arrival' })).toBeNull()
+  expect(screen.getByRole('list', { name: 'Recent inspections' })).toHaveTextContent(
+    /Received at Factory B.*Delivery 01.*receiving-admin/,
+  )
+  expect(request.mock.calls[2]?.[0]).toBe('/api/admin/quality/transfer-receipts')
+  expect(request.mock.calls[2]?.[1]?.body).toBe(
+    JSON.stringify({
+      inspection_id: 'inspection-01',
+      destination_plant: 'Factory B',
+      reference: 'Delivery 01',
+      arrived_at: arrivedAt,
+    }),
+  )
+})
+
 it('requires confirmation for the current release and pages through its execution receipts', async () => {
   const request = vi.mocked(api)
   const release = { id: 7, source: 'factory-mes', operation_count: 2 }

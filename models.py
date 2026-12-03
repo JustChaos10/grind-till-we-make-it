@@ -125,6 +125,8 @@ class QualityRelease(Base):
     code: Mapped[str] = mapped_column(String(64))
     released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     resulting_status: Mapped[str] = mapped_column(String(24))
+    transfer: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
+    receipt_recorded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class QualityInspection(Base):

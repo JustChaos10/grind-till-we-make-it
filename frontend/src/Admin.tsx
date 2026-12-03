@@ -558,6 +558,13 @@ type InspectionHistory = {
     actor_id: string
     passed: boolean
     release_batch_id: string | null
+    released_at?: string
+    transfer?: {
+      origin_plant: string
+      destination_plant: string
+      destination_stage: string
+      receipt: { reference: string; arrived_at: string; actor_id: string } | null
+    } | null
   }[]
 }
 
@@ -695,7 +702,10 @@ function QualityInspections() {
   const [reference, setReference] = useState('')
   const [result, setResult] = useState('')
   const [code, setCode] = useState('')
+  const [receiptReference, setReceiptReference] = useState('')
+  const [arrival, setArrival] = useState('')
   const [history, setHistory] = useState<InspectionHistory | null>(null)
+  const pending = history?.items.find((item) => item.transfer && !item.transfer.receipt)
   const path = '/api/admin/quality/inspections'
 
   async function load(write?: () => Promise<unknown>) {
@@ -703,11 +713,13 @@ function QualityInspections() {
       if (write) await write()
       return api<InspectionHistory>(`${path}?wo_number=${encodeURIComponent(order.trim())}`)
     })
-    setHistory(updated ?? null)
+    if (updated || !write) setHistory(updated ?? null)
     if (updated) {
       setReference('')
       setResult('')
       setCode('')
+      setReceiptReference('')
+      setArrival('')
     }
   }
 
@@ -731,6 +743,22 @@ function QualityInspections() {
         jsonRequest('POST', {
           inspection_id: history?.releasable_inspection_id,
           code,
+        }),
+      ),
+    )
+  }
+
+  function receiveTransfer() {
+    if (!pending?.transfer) return
+    const transfer = pending.transfer
+    return load(() =>
+      api(
+        '/api/admin/quality/transfer-receipts',
+        jsonRequest('POST', {
+          inspection_id: pending.inspection_id,
+          destination_plant: transfer.destination_plant,
+          reference: receiptReference.trim(),
+          arrived_at: arrival.trim(),
         }),
       ),
     )
@@ -803,7 +831,24 @@ function QualityInspections() {
           {history.items.map((item) => (
             <li key={item.inspection_id}>
               {item.reference} · {item.passed ? 'Pass' : 'Fail'} · {item.actor_id}
-              {item.release_batch_id && ' · Released'}
+              {item.release_batch_id &&
+                (item.transfer && !item.transfer.receipt
+                  ? ' · Awaiting transfer arrival'
+                  : ' · Released')}
+              {item.transfer?.receipt && (
+                <>
+                  {' · Received at '}
+                  {item.transfer.destination_plant}
+                  {' on '}
+                  <time dateTime={item.transfer.receipt.arrived_at}>
+                    {item.transfer.receipt.arrived_at}
+                  </time>
+                  {' · '}
+                  {item.transfer.receipt.reference}
+                  {' · '}
+                  {item.transfer.receipt.actor_id}
+                </>
+              )}
             </li>
           ))}
         </ul>
@@ -827,6 +872,50 @@ function QualityInspections() {
               </select>
             </label>
             <button disabled={!code}>Approve quality release</button>
+          </fieldset>
+        </form>
+      )}
+      {pending?.transfer && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void receiveTransfer()
+          }}
+        >
+          <fieldset disabled={action.busy}>
+            <legend>Record quality transfer arrival</legend>
+            <p>
+              The order remains on hold until arrival at {pending.transfer.destination_plant} for{' '}
+              {pending.transfer.destination_stage} is recorded.
+            </p>
+            {pending.released_at && (
+              <p>
+                Transfer approved at{' '}
+                <time dateTime={pending.released_at}>{pending.released_at}</time>.
+              </p>
+            )}
+            <label>
+              Arrival reference
+              <input
+                maxLength={120}
+                required
+                value={receiptReference}
+                onChange={(event) => setReceiptReference(event.target.value)}
+              />
+            </label>
+            <label>
+              Arrival time with UTC offset
+              <input
+                maxLength={64}
+                placeholder="2026-12-03T09:00:00-06:00"
+                required
+                value={arrival}
+                onChange={(event) => setArrival(event.target.value)}
+              />
+            </label>
+            <button disabled={!receiptReference.trim() || !arrival.trim()}>
+              Confirm transfer arrival
+            </button>
           </fieldset>
         </form>
       )}

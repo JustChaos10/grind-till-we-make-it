@@ -2,6 +2,8 @@
 
 ## Current state
 
+Quality approval can authorize a cross-plant transfer. The order stays on hold until a named administrator records arrival at the approved destination through **Quality inspections** in `/admin`. The receipt queues the next operation at that plant, preserves later transfers, and records both approval and arrival evidence. ERP updates to that order resume with a timestamp newer than the recorded receipt. The plant must validate its approval and arrival procedures. [Quality workflow](../../README.md#factory-imports-and-freshness)
+
 The Gantt keeps the selected operation when a new result changes its resource or scheduled times. The scheduling API returns an operation key for unique stage instances and can use a producer key to distinguish repeated instances. If a legacy result has ambiguous matches, the Gantt clears the selection. The synthetic Edge walkthrough, 187 backend tests, 95 frontend tests, Ruff, frontend lint, and the production build passed. [Operation keys](API_CONTRACT_AND_METRICS.md)
 
 Cross-plant schedule release now checks fleet and dock capacity against the saved manufacturing plan. The check uses the release planning origin for closures and blocks approval until transport is feasible. The immutable dispatch manifest includes the planned trips for the ERP or MES adapter. The integration test covers missing capacity, a blocked dock, a successful release, and retry after configuration changes. Verify the manifest with the factory adapter before releasing live work. [Dispatch contract](../../README.md#schedule-dispatch-and-execution-updates)

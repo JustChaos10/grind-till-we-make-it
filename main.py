@@ -152,6 +152,13 @@ class InspectionApproval(StrictModel):
     code: str = Field(min_length=1, max_length=64)
 
 
+class QualityTransferReceipt(StrictModel):
+    inspection_id: str = Field(min_length=1, max_length=80)
+    destination_plant: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+    reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    arrived_at: str = Field(min_length=1, max_length=64)
+
+
 class ScheduleRetentionRequest(StrictModel):
     created_through: str = Field(min_length=1, max_length=64)
     apply: bool = False
@@ -1024,11 +1031,16 @@ async def _reconcile_erp_csv(
         for order in (await session.scalars(select(WorkOrder))).all()
     }
     local_releases = dict((await session.execute(
-        select(QualityRelease.order_id, func.max(QualityRelease.released_at))
+        select(QualityRelease.order_id, func.max(func.coalesce(
+            QualityRelease.receipt_recorded_at, QualityRelease.released_at,
+        )))
         .join(factory_import.ImportBatch, QualityRelease.import_batch_id == factory_import.ImportBatch.id)
         .where(factory_import.ImportBatch.source == "quality")
         .group_by(QualityRelease.order_id)
     )).all())
+    awaiting_quality_transfers = set(await session.scalars(
+        select(QualityRelease.order_id).where(QualityRelease.resulting_status == "AWAITING_TRANSFER")
+    ))
     existing_lots: dict[str, list[WorkOrder]] = {}
     replaced_sources: set[str] = set()
     for order in existing_orders.values():
@@ -1283,6 +1295,8 @@ async def _reconcile_erp_csv(
             status = "CANCELLED"
         release = None
         local_release = local_releases.get(existing_order.id) if existing_order else None
+        if existing_order and existing_order.id in awaiting_quality_transfers:
+            errors.append("Record arrival for the approved quality transfer before importing changes to this order")
         if local_release and (source_timestamp is None or source_timestamp <= local_release.replace(tzinfo=timezone.utc)):
             errors.append("X-Source-Timestamp must be newer than the in-app quality release")
         if (local_release and stage in selected_route and existing_order.current_stage in selected_route
@@ -1441,6 +1455,37 @@ def inspection_view(inspection: QualityInspection) -> dict:
     }
 
 
+async def awaiting_quality_transfer(session: AsyncSession, order_id: str) -> QualityRelease | None:
+    return await session.scalar(select(QualityRelease).where(
+        QualityRelease.order_id == order_id, QualityRelease.resulting_status == "AWAITING_TRANSFER",
+    ))
+
+
+def quality_release_view(inspection: QualityInspection, release: QualityRelease) -> dict:
+    return {
+        **inspection_view(inspection), "resulting_status": release.resulting_status,
+        "release_code": release.code, "released_at": utc_timestamp(release.released_at),
+        "transfer": release.transfer,
+    }
+
+
+def next_inspection_stage(part: Part) -> str | None:
+    route = part.process_route or default_route(part.requires_machining)
+    if INSPECTION_STAGE not in route:
+        raise HTTPException(409, "Quality Inspection must be present on the registered route")
+    remaining = route[route.index(INSPECTION_STAGE) + 1:]
+    return remaining[0] if remaining else None
+
+
+def advance_inspected_order(order: WorkOrder, next_stage: str | None, entered_at: datetime) -> None:
+    order.status = "QUEUED" if next_stage else "COMPLETED"
+    order.current_stage = next_stage or INSPECTION_STAGE
+    order.queue_entered_at = entered_at if next_stage else None
+    order.quality_hold_since = None
+    order.locked_resource_id = None
+    order.locked_until_hour = 0
+
+
 @app.get("/api/admin/quality/inspections")
 async def list_inspections(
     wo_number: Annotated[str, Query(min_length=1, max_length=40)],
@@ -1451,16 +1496,26 @@ async def list_inspections(
     if order is None:
         raise HTTPException(404, "Work order was not found")
     held_at = order.quality_hold_since if order.status == "QUALITY_HOLD" and order.current_stage == INSPECTION_STAGE else None
-    inspections = list(await session.scalars(select(QualityInspection).where(
+    inspections = (await session.execute(select(QualityInspection, QualityRelease).outerjoin(
+        QualityRelease, (QualityRelease.order_id == QualityInspection.order_id)
+        & (QualityRelease.import_batch_id == QualityInspection.release_batch_id),
+    ).where(
         QualityInspection.order_id == order.id,
-    ).order_by(QualityInspection.inspected_at.desc(), QualityInspection.id.desc()).limit(20)))
-    latest = inspections[0] if inspections else None
-    releasable = latest and latest.passed and held_at and utc_timestamp(latest.hold_started_at) == utc_timestamp(held_at)
+    ).order_by(QualityInspection.inspected_at.desc(), QualityInspection.id.desc()).limit(20))).all()
+    latest = inspections[0][0] if inspections else None
+    pending = await awaiting_quality_transfer(session, order.id) if held_at else None
+    releasable = (
+        not pending and latest and latest.passed and held_at
+        and utc_timestamp(latest.hold_started_at) == utc_timestamp(held_at)
+    )
     return {
         "wo_number": order.wo_number, "stage": order.current_stage, "status": order.status,
-        "can_inspect": held_at is not None, "release_codes": sorted(configured_release_codes()),
+        "can_inspect": held_at is not None and pending is None, "release_codes": sorted(configured_release_codes()),
         "releasable_inspection_id": latest.id if releasable else None,
-        "items": [inspection_view(inspection) for inspection in inspections],
+        "items": [
+            quality_release_view(inspection, release) if release else inspection_view(inspection)
+            for inspection, release in inspections
+        ],
     }
 
 
@@ -1538,6 +1593,8 @@ async def record_inspection(
         if previous.passed != request.passed:
             raise HTTPException(409, "Inspection reference already has a different result for this hold")
         return inspection_view(previous)
+    if await awaiting_quality_transfer(session, order.id):
+        raise HTTPException(409, "The approved quality transfer is awaiting arrival")
     inspection = QualityInspection(
         order_id=order.id, hold_started_at=held_at, inspected_at=now, actor_id=actor,
         reference=request.reference, passed=request.passed,
@@ -1564,7 +1621,7 @@ async def approve_inspection_release(
         released = await session.get(QualityRelease, (order.id, inspection.release_batch_id))
         if released.code != code:
             raise HTTPException(409, "Inspection already has a different approved release code")
-        return {**inspection_view(inspection), "resulting_status": released.resulting_status, "release_code": code}
+        return quality_release_view(inspection, released)
     held_at = inspection_hold(order)
     if not inspection.passed or inspection.hold_started_at.replace(tzinfo=timezone.utc) != held_at:
         raise HTTPException(409, "A passing inspection from the current hold is required")
@@ -1574,30 +1631,82 @@ async def approve_inspection_release(
     if latest != inspection.id:
         raise HTTPException(409, "Use the latest inspection recorded for this hold")
     part = await session.get(Part, order.part_id)
-    route = part.process_route or default_route(part.requires_machining)
-    if INSPECTION_STAGE not in route:
-        raise HTTPException(409, "Quality Inspection must be present on the registered route")
-    next_stage = next(iter(route[route.index(INSPECTION_STAGE) + 1:]), None)
-    if next_stage and next_stage in (order.stage_transfers or {}):
-        raise HTTPException(409, "Use the ERP transfer workflow when the next stage is at another plant")
+    next_stage = next_inspection_stage(part)
+    planned_transfer = (order.stage_transfers or {}).get(next_stage) if next_stage else None
     now = datetime.now(timezone.utc)
     batch = factory_import.ImportBatch(
         id=str(uuid.uuid4()), source="quality", actor_id=actor, received_at=now, source_timestamp=now,
     )
     factory_import.finish_batch(session, batch, 0, 1, 0, [])
     await session.flush()
-    order.status = "QUEUED" if next_stage else "COMPLETED"
-    order.current_stage = next_stage or INSPECTION_STAGE
-    order.queue_entered_at = now if next_stage else None
-    order.quality_hold_since = None
-    order.locked_resource_id = None
-    order.locked_until_hour = 0
+    transfer = None
+    if planned_transfer:
+        transfer = {
+            "origin_plant": order.plant, "destination_plant": planned_transfer["plant"],
+            "destination_stage": next_stage, "receipt": None,
+        }
+    else:
+        advance_inspected_order(order, next_stage, now)
     inspection.release_batch_id = batch.id
-    session.add(QualityRelease(
-        order_id=order.id, import_batch_id=batch.id, code=code, released_at=now, resulting_status=order.status,
-    ))
+    release = QualityRelease(
+        order_id=order.id, import_batch_id=batch.id, code=code, released_at=now,
+        resulting_status="AWAITING_TRANSFER" if transfer else order.status, transfer=transfer,
+    )
+    session.add(release)
     await session.commit()
-    return {**inspection_view(inspection), "resulting_status": order.status, "release_code": code}
+    return quality_release_view(inspection, release)
+
+
+@app.post("/api/admin/quality/transfer-receipts")
+async def receive_quality_transfer(
+    request: QualityTransferReceipt,
+    actor_id: str | None = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_named_quality_actor(actor_id)
+    await factory_import.lock_factory(session, write=True)
+    inspection = await session.get(QualityInspection, request.inspection_id)
+    if inspection is None:
+        raise HTTPException(404, "Inspection was not found")
+    release = await session.get(QualityRelease, (inspection.order_id, inspection.release_batch_id)) if (
+        inspection.release_batch_id
+    ) else None
+    if release is None or not release.transfer:
+        raise HTTPException(409, "An approved cross-plant quality transfer is required")
+    transfer = release.transfer
+    if request.destination_plant != transfer["destination_plant"]:
+        raise HTTPException(409, "Receipt must name the approved destination plant")
+    arrived_at = factory_import.parse_timestamp(request.arrived_at, "arrived_at")
+    receipt = transfer["receipt"]
+    if receipt:
+        if receipt["reference"] != request.reference or receipt["arrived_at"] != utc_timestamp(arrived_at):
+            raise HTTPException(409, "The transfer already has a different receipt")
+        return quality_release_view(inspection, release)
+    now = datetime.now(timezone.utc)
+    if not release.released_at.replace(tzinfo=timezone.utc) <= arrived_at <= now:
+        raise HTTPException(409, "Arrival must be between the approval time and the current time")
+    order = await session.get(WorkOrder, inspection.order_id)
+    held_at = inspection_hold(order)
+    part = await session.get(Part, order.part_id)
+    next_stage = next_inspection_stage(part)
+    remaining_transfers = dict(order.stage_transfers or {})
+    destination = remaining_transfers.get(next_stage, {}).get("plant")
+    if (held_at != inspection.hold_started_at.replace(tzinfo=timezone.utc)
+            or order.plant != transfer["origin_plant"] or next_stage != transfer["destination_stage"]
+            or destination != transfer["destination_plant"]):
+        raise HTTPException(409, "The work order or its approved route changed after the quality release")
+    del remaining_transfers[next_stage]
+    order.stage_transfers = remaining_transfers or None
+    order.plant = destination
+    advance_inspected_order(order, next_stage, arrived_at)
+    release.resulting_status = order.status
+    release.receipt_recorded_at = now
+    release.transfer = {**transfer, "receipt": {
+        "reference": request.reference, "arrived_at": utc_timestamp(arrived_at),
+        "recorded_at": utc_timestamp(now), "actor_id": actor,
+    }}
+    await session.commit()
+    return quality_release_view(inspection, release)
 
 
 @app.post("/api/import/resources")
