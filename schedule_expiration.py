@@ -1,4 +1,4 @@
-"""Remove eligible archived schedule output while preserving lifecycle and execution records."""
+"""Expire eligible schedules and unreferenced snapshots while preserving audit records."""
 
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
@@ -10,7 +10,7 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import aliased
 
 from factory_import import lock_factory
-from models import ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, SolveRequest
+from models import FactorySnapshot, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, SolveRequest
 from provenance import utc_timestamp
 from solve_controls import EXPIRED_SCHEDULE_RECEIPT
 
@@ -64,8 +64,10 @@ async def _process_batch(session, cutoff: datetime, minimum_days: int | None, ac
     referenced = select(related.id).where(
         related.provenance["reference_schedule_version_id"].as_string() == ScheduleVersion.id,
     ).exists()
+    snapshot_id = ScheduleVersion.provenance["input_snapshot_id"].as_string()
     rows = (await session.execute(
-        select(ScheduleVersion.id, ScheduleVersion.mode, ScheduleVersion.archived_at)
+        select(ScheduleVersion.id, ScheduleVersion.mode, ScheduleVersion.archived_at,
+               snapshot_id.label("snapshot_id"))
         .where(ScheduleVersion.archived_at <= cutoff, ~dispatched, ~referenced)
         .order_by(ScheduleVersion.archived_at, ScheduleVersion.id)
         .limit(BATCH_SIZE + 1)
@@ -77,13 +79,15 @@ async def _process_batch(session, cutoff: datetime, minimum_days: int | None, ac
     if preview_token is not None and preview_token != token:
         raise HTTPException(409, "The eligible batch changed. Preview it again before deletion")
     if apply and batch:
-        await _delete_batch(session, [row.id for row in batch], actor_id, now, cutoff)
+        await _delete_batch(session, [row.id for row in batch],
+                            {row.snapshot_id for row in batch if row.snapshot_id}, actor_id, now, cutoff)
     return {"archived_through": timestamp, "applied": apply,
             "preview_token": token if not apply else None, "has_more": len(rows) > BATCH_SIZE,
             "items": items}
 
 
-async def _delete_batch(session, ids: list[str], actor_id: str, now: datetime, cutoff: datetime) -> None:
+async def _delete_batch(session, ids: list[str], snapshots: set[str], actor_id: str,
+                        now: datetime, cutoff: datetime) -> None:
     response = SolveRequest.response
     references = (
         response["baseline"]["schedule_version_id"], response["optimized"]["schedule_version_id"],
@@ -94,6 +98,11 @@ async def _delete_batch(session, ids: list[str], actor_id: str, now: datetime, c
     ))).values(response=EXPIRED_SCHEDULE_RECEIPT))
     await session.execute(delete(ScheduledOperation).where(ScheduledOperation.schedule_version_id.in_(ids)))
     await session.execute(delete(ScheduleVersion).where(ScheduleVersion.id.in_(ids)))
+    if snapshots:
+        still_referenced = select(ScheduleVersion.id).where(
+            ScheduleVersion.provenance["input_snapshot_id"].as_string() == FactorySnapshot.id,
+        ).exists()
+        await session.execute(delete(FactorySnapshot).where(FactorySnapshot.id.in_(snapshots), ~still_referenced))
     session.add_all([
         ScheduleLifecycleEvent(schedule_version_id=schedule_id, occurred_at=now, action="expire",
                                source="expiration", actor_id=actor_id, retention_cutoff=cutoff)

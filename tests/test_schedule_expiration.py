@@ -102,6 +102,7 @@ def test_expiration_protects_references_and_preserves_named_audit(client, monkey
     response = client.post(solve, json=request, headers=solve_headers)
     assert response.status_code == 200, response.text
     saved = response.json()['saved_scenario']
+    snapshot_id = response.json()['provenance']['input_snapshot_id']
 
     endpoint = '/api/admin/schedule-expiration'
     cutoff = {'archived_through': '2021-01-01T00:00:00Z'}
@@ -141,6 +142,7 @@ def test_expiration_protects_references_and_preserves_named_audit(client, monkey
     with sqlite3.connect(client.app.state.database_path) as connection:
         assert connection.execute('SELECT COUNT(*) FROM scheduled_operations WHERE schedule_version_id = ?',
                                   (saved['id'],)).fetchone()[0] == 0
+        assert connection.execute('SELECT 1 FROM factory_snapshots WHERE id = ?', (snapshot_id,)).fetchone() == (1,)
     assert client.get(f"/api/schedules/{saved['id']}", headers=planner_headers).status_code == 404
     events = client.get('/api/admin/schedule-lifecycle', params={'schedule_id': saved['id']}, headers=admin)
     assert [(event['action'], event['source'], event['actor_id']) for event in events.json()['items']] == [
@@ -149,3 +151,7 @@ def test_expiration_protects_references_and_preserves_named_audit(client, monkey
     assert client.post(solve, json=request, headers={**solve_headers, **planner_headers}).status_code == 410
     preview = client.post(endpoint, json=cutoff, headers=admin)
     assert [item['id'] for item in preview.json()['items']] == [saved['reference_id']]
+    result = client.post(endpoint, headers=admin, json={**cutoff, 'preview_token': preview.json()['preview_token']})
+    assert result.status_code == 200, result.text
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute('SELECT 1 FROM factory_snapshots WHERE id = ?', (snapshot_id,)).fetchone() is None
