@@ -85,6 +85,7 @@ def configured_planning_grid() -> PlanningGrid:
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
     admin_accounts = configured_accounts()
+    validate_observation_credentials(admin_accounts)
     erp_feed = configured_erp_feed()
     erp_sync_interval = configured_erp_sync_interval(erp_feed is not None)
     configured_release_codes()
@@ -261,9 +262,15 @@ async def require_api_access(
 async def require_admin(
     credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
 ) -> str | None:
+    return authenticate_admin(credentials)
+
+
+def authenticate_admin(
+    credentials: HTTPAuthorizationCredentials | None, *, allow_development: bool = True,
+) -> str | None:
     admin_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
     accounts = configured_accounts()
-    if (os.getenv("APP_ENV", "development").lower() != "production"
+    if (allow_development and os.getenv("APP_ENV", "development").lower() != "production"
             and not accounts and not admin_token and not os.getenv("INDOFLOW_API_TOKEN")):
         return None
     if not (admin_token or accounts):
@@ -277,6 +284,37 @@ async def require_admin(
     raise HTTPException(status_code=403, detail="Administrator bearer token required")
 
 
+OBSERVATION_FEEDS = ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS")
+
+
+def validate_observation_credentials(admin_accounts: tuple[tuple[str, str], ...]) -> None:
+    seen_tokens = {os.getenv(name, "") for name in ("INDOFLOW_API_TOKEN", "INDOFLOW_ADMIN_TOKEN")}
+    for prefix in OBSERVATION_FEEDS:
+        token = os.getenv(f"{prefix}_TOKEN", "")
+        source = os.getenv(f"{prefix}_SOURCE", "")
+        if not (token or source):
+            continue
+        if (
+            len(token) != 64 or any(char not in "0123456789abcdef" for char in token)
+            or not source or source.strip() != source or len(source) > 80
+            or token in seen_tokens or named_actor(token, admin_accounts) is not None
+        ):
+            raise RuntimeError(f"{prefix} requires a unique 64-character lowercase hexadecimal token and a source")
+        seen_tokens.add(token)
+
+
+def authenticate_observation(
+    prefix: str, source: str, credentials: HTTPAuthorizationCredentials | None,
+) -> None:
+    token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
+    if token and _matches_configured_token(token, f"{prefix}_TOKEN"):
+        if source != os.getenv(f"{prefix}_SOURCE"):
+            raise HTTPException(status_code=403, detail="Observation source does not match the feed credential")
+        return
+    collector_configured = any(os.getenv(f"{feed}_TOKEN") for feed in OBSERVATION_FEEDS)
+    authenticate_admin(credentials, allow_development=not collector_configured)
+
+
 from provenance import (  # noqa: E402
     REPLAY_SNAPSHOT_VERSION, factory_fingerprint, factory_snapshot_payload, load_replay_snapshot,
     router as provenance_router, save_replay_snapshot, snapshot_fingerprint, utc_timestamp,
@@ -287,13 +325,23 @@ app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)
 app.include_router(resource_utilization_router, dependencies=[Depends(require_api_access)])
 
 
-@app.post("/api/import/stage-queue-visits", dependencies=[Depends(require_admin)])
-async def save_stage_queue_visits(payload: QueueVisitImport, session: AsyncSession = Depends(get_session)):
+@app.post("/api/import/stage-queue-visits")
+async def save_stage_queue_visits(
+    payload: QueueVisitImport,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+):
+    authenticate_observation("INDOFLOW_QUEUE_VISITS", payload.source, credentials)
     return await import_queue_visits(payload, session)
 
 
-@app.post("/api/import/resource-utilization", dependencies=[Depends(require_admin)])
-async def save_utilization(payload: UtilizationImport, session: AsyncSession = Depends(get_session)):
+@app.post("/api/import/resource-utilization")
+async def save_utilization(
+    payload: UtilizationImport,
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+    session: AsyncSession = Depends(get_session),
+):
+    authenticate_observation("INDOFLOW_MACHINE_ACTIVITY", payload.source, credentials)
     return await import_utilization(payload, session)
 
 

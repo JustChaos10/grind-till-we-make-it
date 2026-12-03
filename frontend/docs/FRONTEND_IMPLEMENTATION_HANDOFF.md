@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Machine-activity and completed queue-visit collectors can post directly with separate, source-bound credentials. The API rejects cross-feed and administrator access with collector credentials and keeps the existing duplicate protection. The focused feed, gateway, and ERP checks passed. The factory must verify its senders and map their timestamps and resource identifiers to the approved calendars. [Collector setup](../../README.md#factory-imports-and-freshness)
+
 - Scheduled ERP CSV sync can run at startup and on an operator-configured interval. It shares the manual import freshness check, attributes the batch to `system:erp-sync`, and uses a PostgreSQL lock to prevent overlapping scheduled polls. The startup and duplicate-export tests passed with an isolated database and a test feed. Live feed acceptance requires the factory's connection and export. [ERP configuration](../../README.md#factory-imports-and-freshness)
 
 - On 2026-12-03, the named administrator workspace added ERP and resource import previews, calendar management, rejected rows, and archive and restore controls. The gateway scopes each admin API request to the signed-in account and workspace. The planner and reviewer API tests cover blocked writes. Frontend tests cover preview confirmation and retention. [Operator setup](../../docs/PLANNER_WEB_ACCESS.md#operator-setup-not-executed-as-deployment)

@@ -94,7 +94,7 @@ To schedule inspection, import a resource at the `Quality Inspection` stage with
 
 Use `Site: CODE` to add a discrete work center such as `Site: LASER-MARK`. Import at least one qualified resource at the plant that will perform the operation. Place the stage where it belongs in the SKU's `process_route` and provide a JSON object in the `site_cycle_times_mins` CSV column for a new SKU, for example `{"Site: LASER-MARK": 2}`. The value is minutes per part. Apply regular CSV quoting when the JSON contains quotes. A route can use each stage once and must keep the built-in stages in their standard order. The flow board displays queues without route arrows when site stages are in use.
 
-After importing work orders, administrators can send completed queue visits to `POST /api/import/stage-queue-visits` using the administrator bearer token. Planners can read them in Work order details. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
+After importing work orders, administrators or the configured queue collector can send completed queue visits to `POST /api/import/stage-queue-visits`. Planners can read them in Work order details. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
 
 ```json
 {"source":"Plant MES","rows":[{"visit_id":"Q-123","wo_number":"WO-123","stage":"Molding","entered_at":"2026-10-15T14:00:00Z","exited_at":"2026-10-15T15:30:00Z"}]}
@@ -105,6 +105,8 @@ Each batch accepts up to 500 visits. An identical retry leaves the original visi
 Administrators can import measured resource use with `POST /api/import/resource-utilization` and the administrator bearer token. For each window, send `resource_id`, a named `source`, a stable `window_id`, and a `calendar_reference` that identifies the approved historical calendar export. Send `coverage_start` and `coverage_end` for the completed observation period. Set `telemetry_complete` to `true` only after confirming the machine log covers that entire period. `scheduled_windows` and `running_windows` each accept up to 1,000 intervals with `starts_at` and `ends_at` inside the coverage period. Use ISO 8601 timestamps with explicit offsets.
 
 The service combines overlapping intervals. It reports the share of scheduled hours with observed activity and lists runtime outside scheduled hours separately. With zero scheduled hours the percentage is unavailable. Retrying the same source and window with equivalent intervals preserves the original record. A conflicting retry returns HTTP 409.
+
+For direct uploads from a factory collector, set `INDOFLOW_MACHINE_ACTIVITY_TOKEN` and `INDOFLOW_MACHINE_ACTIVITY_SOURCE` for utilization or `INDOFLOW_QUEUE_VISITS_TOKEN` and `INDOFLOW_QUEUE_VISITS_SOURCE` for completed queue visits. Use a distinct random 64-character lowercase hexadecimal token for each collector. The collector sends it as its bearer credential to its matching backend route and sets the JSON `source` to the configured value. Administrators retain their manual import access. Give the collector an approved HTTPS connection and send completed windows and visits with stable IDs.
 
 Planners can read the latest records first with `GET /api/resource-utilization?resource_id=...&offset=0&limit=10`, or open **Measured resource utilization** under **Data details**. Each result shows the reported source and calendar reference. The authorized importer confirms the calendar matches the resource and coverage dates.
 
