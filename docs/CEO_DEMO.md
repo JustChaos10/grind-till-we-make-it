@@ -1,22 +1,71 @@
-# IndoFlow CEO demo runbook
+# IndoFlow founder demo runbook
+
+For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md).
+
+## Ground rules
+
+- Every record in the demo is **synthetic** and labelled synthetic on screen. Never describe it as Indo-MIM data, and never quote an improvement percentage for Indo-MIM.
+- The FIFO reference is an **illustrative** first-in, first-out plan. It is not Indo-MIM's schedule or any real plant's.
+- Report results as the API returns them, including when the proposed plan is worse on a metric. Do not rerun until the result looks good.
+- IndoFlow recommends and validates plans. A named administrator releases plans, and a planner decides.
+- Use the **compact** synthetic profile, which the demo button loads. Its plants are the neutral `Plant-A` and `Plant-B`. Its assumptions are listed in the [README](../README.md#optional-synthetic-demo). If anyone asks how the data was made, read those assumptions aloud.
 
 ## Before the meeting
 
-- Start the API and frontend with the [local review commands](../frontend/docs/FRONTEND_IMPLEMENTATION_HANDOFF.md#local-run-commands-powershell). Use an isolated database and keep demo seeding disabled.
-- For a populated walkthrough, have the backend owner prepare an [approved historical metal injection molding snapshot](../frontend/docs/BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot). Confirm the dates, order count, route, and resource calendars with the plant data owner.
-- Rehearse the comparison and outage in the browser before presenting. Record the displayed snapshot date, model horizon, and selected resource. Choose an active furnace or CNC machine from the catalog.
-- While the approved snapshot is pending, rehearse with the public textile workspace below. Use the unseeded narration to show a workspace before the plant supplies records. See [public data validation](../frontend/docs/PUBLIC_DATA_VALIDATION.md) for the source records and checks.
+1. Start an isolated API and frontend. Use a new database file, and never a shared or real one.
 
-## Five-minute walkthrough with approved records
+   ```powershell
+   # Terminal 1, repository root
+   $env:DATABASE_URL = "sqlite+aiosqlite:///./indoflow-founder-demo.db"
+   $env:APP_ENV = "development"
+   .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
 
-| Time | Screen | What to show |
+   # Terminal 2, frontend
+   cd frontend
+   $env:VITE_ENABLE_DEMO_SEED = "true"
+   npm.cmd run dev -- --host 127.0.0.1
+   ```
+
+2. Load the synthetic dataset from the empty Flow Board and confirm the prompt. The header should read "Synthetic demo data · compact profile".
+3. Run the comparison and the outage once. Write down:
+   - the solver method and gap;
+   - the late-order count;
+   - priority-weighted late hours;
+   - the outage resource.
+
+   These are the numbers you will read aloud. If they differ on the day, read the new ones.
+4. Rehearse with a timer. The target is under 5:30.
+
+## Script A — with the Decision Summary (current build)
+
+| Time | Screen | What to show and say |
 | --- | --- | --- |
-| 0:00–1:00 | Flow board | State the data period. Read the current open-order count, which includes quality holds. Open a stage queue and describe what planners can inspect. |
-| 1:00–2:30 | Schedule optimizer | Run the comparison. Describe the FIFO reference as illustrative. Read a returned metric with its unit and model horizon. Switch timelines, select an operation, then press Escape to return. |
-| 2:30–4:00 | Scenario lab | Select an active resource and run the outage. Read the submitted resource and the returned due-date impact. If the results stay the same, report that result. Change a draft input to show which results belong to the previous submission. |
-| 4:00–5:00 | Discussion | Ask the plant planner to validate a specific route, resource calendar, or order constraint. Confirm which records the planner needs before deciding whether to use the proposed schedule. |
+| 0:00–0:45 | Flow Board | "This is a synthetic MIM plant." Point at the synthetic badge. Read the open orders, which include quality holds, and where work is queued. Queue depth shows where work waits. It is not proof of a bottleneck. |
+| 0:45–2:15 | Optimizer, Decision Summary | Run the comparison. Read the verdict line, which states both lateness measures. On the compact profile it is mixed: more late orders, fewer priority-weighted late hours. Say: "The solver minimizes priority-weighted lateness; that is a choice the planner can change." Read the method note: CP-SAT found a feasible plan but did not prove it optimal. Point to furnace batch fill (about 14% to 67% on this profile) as the MIM-specific gain, and say it is a modeled load ratio, not utilization. Select one moved operation in the timeline, then press Escape. |
+| 2:15–3:30 | Scenario Lab | Take one furnace out (F-1 on this profile). Read the verdict and the orders that become late. "The model replans around the outage, and the source orders are untouched." If you take out a machine whose removal *improves* the model score, the summary flags it as solver search noise. Read that note aloud rather than skipping it. |
+| 3:30–4:15 | Trust | Expand "Independent checks passed" and read three rule families with their counts: furnace batches, work-in-progress locks, held and cancelled orders. "These are feasibility checks, not a quality score. An infeasible plan cannot be saved. Release needs a named administrator." |
+| 4:15–5:00 | Ask | "Is this a decision your planners still struggle with? Could I spend thirty minutes with the person who makes it?" |
 
-Queue depth describes where work is waiting. Throughput counts orders completed in the displayed model horizon. Furnace batch fill measures how much batch capacity the model uses. The large-order scheduling path can use a dispatch heuristic. Optimization and scenarios leave source work orders unchanged, and a planner decides whether to accept a plan.
+## Script B — fallback if the Decision Summary is unavailable
+
+| Time | Screen | What to show and say |
+| --- | --- | --- |
+| 0:00–0:45 | Flow Board | Same as Script A. |
+| 0:45–2:15 | Optimizer | Run the comparison. Read the method aloud from Saved model versions. If it is "Heuristic", say: "For this size we use a fast dispatch method; it is feasible and checked, not proven optimal." Read both the late-order card and the priority-weighted late-hours card. Do not let "Worsened" stand unexplained. |
+| 2:15–3:30 | Scenario Lab | Same as Script A. If an outage *reduces* lateness, explain that two heuristic runs are being compared. Do not present it as a finding. |
+| 3:30–4:15 | Trust | Explain that every plan passes an independent feasibility check before it is saved, and that tests cover tampered schedules. Show pins and freezes through Data details → saved schedules. |
+| 4:15–5:00 | Ask | Same as Script A. |
+
+## Hard questions
+
+See the red-team list in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md#11-red-team-and-kill-criteria). Short answers:
+
+| Question | Answer |
+| --- | --- |
+| "Is the data real?" | No. It demonstrates the engine, not business impact. |
+| "Is it optimal?" | Only when the method says CP-SAT OPTIMAL. Otherwise it is feasible and checked, with the reported gap. |
+| "Continuous furnaces?" | Modeled, including feed spacing, residence time and recipe changes on sintering lanes. Not validated against your equipment. Those runs use the dispatch method. |
+| "All plants together?" | Transfers and transport feasibility are checked. Joint plant and transport optimization is not built. |
 
 ## Five-minute practice with public orders
 
@@ -27,31 +76,12 @@ $textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
 python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --public-rehearsal
 ```
 
-The runner opens Edge on an isolated workspace and removes the temporary database when you close the page. Use the following timing to practice the flow before the presenter rehearses with approved plant records.
+The runner opens Edge on an isolated workspace and removes the temporary database when you close the page. The fixture maps each of the 100 public textile orders to one Finishing operation, uses one modeled minute per source unit, and assumes ten interchangeable machines. Use it to practice timing, not to show MIM behaviour.
 
-| Time | What to show |
-| --- | --- |
-| 0:00–1:00 | Show the 100 public textile orders on the Flow Board. Explain that the fixture maps each order to one Finishing operation. |
-| 1:00–2:30 | Run the schedule comparison. Read the method reported by the optimizer. Compare FIFO with the proposed schedule and open operation details. |
-| 2:30–4:00 | In Scenario Lab, select `PUBLIC-TEXTILE-M1` and run the outage. Read the submitted resource and the returned results. Reset the inputs and run again. |
-| 4:00–5:00 | Explain the fixture uses one modeled minute per source unit and assumes ten interchangeable machines. Discuss the route or calendar you would ask the MIM planner to verify first. |
+## With approved historical records (future)
 
-## Unseeded narration
-
-Use the same screen timings when approved records are pending. Pause on each screen after the narration so the audience can read the interface. Keep the run actions idle.
-
-### 0:00 Flow board
-
-This workspace connects to an isolated IndoFlow API. The flow board says there are no open work orders. I can refresh the API and see that the workspace is still empty. To start a factory review, a data administrator needs to load and check the work orders and the resources that can process them. Once those records are in place, this board shows where work is waiting across molding, debinding, sintering, optional CNC machining, and finishing.
-
-### 1:00 Schedule optimizer
-
-The schedule optimizer asks for work orders before it can run. With approved records, the optimizer can compare a proposed schedule with an illustrative first-in, first-out reference. Before discussing a change, we check the model horizon and the unit on the metric. The timeline then lets us inspect each operation and its assigned resource. We checked the chart layout against published production intervals from bottling and CNC machining. Those records did not include the inputs needed to run this factory's schedule.
-
-### 2:30 Scenario lab
-
-The scenario lab has inputs for a resource outage, a rush work order, and extra demand. The run button stays disabled until schedulable work orders are available. With approved records, we can select an active resource and see the modeled effect of the outage on order completion and due dates. We would read the selected resource and the returned changes on this screen. The plant planner would check whether the resource, outage, and affected orders match the situation they need to plan for.
-
-### 4:00 Discussion
-
-Let's pick one historical planning period that your team knows well. We need approved work orders, their due dates and routes, and the resource and shift calendars that applied at the time. Which furnace batch rule or CNC constraint would you check first? That gives us a concrete test for a populated review. We can compare schedule assumptions with that planning period once the approved records are loaded in an isolated workspace.
+If Indo-MIM approves a sanitized historical snapshot:
+1. The backend owner prepares an isolated database. See [BACKEND_REQUESTS.md](../frontend/docs/BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot).
+2. Run `browser_real_api.py --historical-db` for the populated checks.
+3. Compare the proposed plan with the plant's published plan for the same period.
+4. Have a plant planner validate routes, calendars and furnace rules before discussing any result.

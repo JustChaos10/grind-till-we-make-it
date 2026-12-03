@@ -4,7 +4,7 @@
 
 ## Mission and ownership
 
-You are the frontend/UI/UX engineer for IndoFlow, a **read-only** manufacturing scheduling and WIP simulation demo. The other collaborator owns the Python/FastAPI API, SQLAlchemy database, OR-Tools solver, backend tests, migrations, and deployment. Preserve that boundary: the frontend implements presentation, state, API integration, accessible interactions, test coverage, and design documentation. Do not change backend files to make the UI work. If a backend change is needed, document an explicit contract request for the collaborator.
+You are the frontend/UI/UX engineer for IndoFlow, a manufacturing planning and decision-support application. Planner screens never change source work orders. The `/admin` workspace performs role-gated writes (imports, quality release, dispatch release, master-data changes) that a named administrator confirms. The other collaborator owns the Python/FastAPI API, database, solver, migrations and deployment, and reviews backend changes. Since 2026-12-03 an approved implementing agent may change backend files within an approved milestone. Otherwise, document an explicit contract request.
 
 ## First action, every session
 
@@ -38,7 +38,7 @@ You are the frontend/UI/UX engineer for IndoFlow, a **read-only** manufacturing 
 - Prefer clear, idiomatic React + strict TypeScript, reusable components where appropriate, accessible semantic HTML, well-contained CSS and design tokens. Don't add dependencies casually.
 - Never silently truncate schedule operations. The Gantt must support long time horizons and large sets through explicit filtering/pagination/windowing where needed.
 - Provide meaningful empty/loading/error/unauthorized/offline states, keyboard access, contrast, reduced-motion, and responsive layouts. Never use color as the sole status cue.
-- Keep process stages configurable on the frontend, while accurately reflecting the backend's current five-stage MIM contract. Avoid speculative universal-manufacturing UI.
+- Keep process stages configurable. The backend supports the default MIM route plus site-defined stages and quality inspection; render what the API returns. Avoid speculative universal-manufacturing UI.
 - Preserve successful flows as you refactor. Avoid wholesale rewrites that regress working screens.
 
 ## Test and handoff

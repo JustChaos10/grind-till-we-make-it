@@ -1,6 +1,46 @@
 # Frontend implementation handoff
 
-## Current state
+## Takeover status (Claude Code, 2026-12-03)
+
+- **Branch and base:** `feat/frontend-experience` at `ea5d811`. Milestones M0–M3 are in the working tree and **not committed**. Render auto-deploys on commit, so push only with explicit approval.
+- **Objective:** a credible founder demo on clearly labelled synthetic data, positioned as a MIM-aware planning and decision-support layer. See [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md).
+- **Completed:**
+  - M0: strategy doc and the [founder runbook](../../docs/CEO_DEMO.md).
+  - M1:
+    - Gateway routes for master-data changes and quality transfer receipts, with a route-parity test.
+    - Validator checks for debinding-vessel overlap and work-in-progress lock intrusion.
+    - Validation receipt in provenance; `feasible` is now derived from it instead of hardcoded.
+    - Docker defaults to `APP_ENV=production`, and production requires tokens of at least 32 characters.
+  - M2:
+    - Neutral plant names `Plant-A` and `Plant-B`.
+    - A 40-order `compact` seed profile that runs on CP-SAT; the browser demo button loads it.
+  - M3:
+    - Decision Summary on the optimizer and scenario screens.
+    - Priority-weighted late-hours card.
+    - Capacity-only noise warning and same-objective notice.
+    - Copy changes away from "read-only".
+    - Admin and Gantt control styling.
+- **Architectural decisions:**
+  - The receipt lives in provenance, not metrics, so result fingerprints are unchanged.
+  - The seed profile is recorded in the marker batch ID (`demo-<profile>-<uuid>`), so no migration was needed.
+  - "What changed" is derived on the client from both timelines, so the backend has no `per_order` field.
+  - The compact size was chosen by a solver-robustness rule, not by results. The rule is documented in `seed.py` and the README.
+- **Tests:**
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` passes 200 tests; `ruff check .` passes.
+  - Frontend (in `frontend/`): `npx vitest run` passes 114 tests; `npm run lint` and `npm run build` pass.
+  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18 PASS. Without `--screenshots` it overwrites the tracked PNGs.
+- **Known limits:**
+  - Editing `main.py`, `solver.py` or `validator.py` invalidates verified replay of runs saved before the edit.
+  - CP-SAT gives feasible, not optimal, results within its 1.8 s search (gap 80–95% on the compact profile).
+  - The dispatch heuristic does not batch furnace loads.
+  - Transport capacity is checked only at release.
+  - The admin page has no section navigation and uses its own font stack.
+- **Outstanding work:**
+  - M4 (optional): pin from Gantt details, recorded rehearsal, refreshed `frontend/AGENTS.md`.
+  - Post-meeting P1 items: listed in [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md#8-roadmap).
+- **Next action:** review and commit M0–M3 in small commits, then rehearse Script A.
+
+## Current state (Codex history)
 
 Named administrators can preview and apply registered SKU process revisions and move resources between plants or stages. A SKU revision requires closed work. A move preserves the old identity and starts the new resource inactive without inherited qualifications or calendars. The audit records the approved change. [Master data controls](../../README.md#factory-imports-and-freshness)
 
