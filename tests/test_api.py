@@ -293,9 +293,9 @@ def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkey
     import_resources = '/api/import/resources'
     response = client.post(import_resources, json={'rows': [
         furnace,
-        {**furnace, 'resource_id': 'invalid-feed', 'continuous_feed_mins': True},
-        {**furnace, 'resource_id': 'invalid-recipe', 'recipe_compatibility': ['A', 'B']},
-        {**furnace, 'resource_id': 'invalid-setup', 'setup_changeover_mins': 10},
+        {**furnace, 'resource_id': 'invalid-feed', 'name': 'Invalid feed', 'continuous_feed_mins': True},
+        {**furnace, 'resource_id': 'invalid-recipe', 'name': 'Invalid recipe', 'recipe_compatibility': ['A', 'B']},
+        {**furnace, 'resource_id': 'invalid-setup', 'name': 'Invalid setup', 'setup_changeover_mins': 10},
     ]})
     assert response.status_code == 200, response.text
     assert (response.json()['created'], response.json()['rejected']) == (1, 3)
@@ -350,6 +350,21 @@ def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkey
     assert replay.json()['replayed_scenario']['same_snapshot'] is True
     assert replay.json()['provenance']['continuous_furnace_resource_ids'] == ['continuous-lane']
     assert all(op['batch_id'] is None for op in replay.json()['gantt'])
+
+
+def test_import_multi_recipe_continuous_furnace(client):
+    response = client.post('/api/import/resources', json={'rows': [{
+        'resource_id': 'continuous-multiple', 'name': 'Two-recipe lane', 'plant': 'Lane plant',
+        'stage': 'Sintering', 'capacity_units': 10, 'continuous_feed_mins': 20,
+        'alloy_compatibility': ['CoCrMo'], 'recipe_compatibility': ['A', 'B'],
+        'setup_changeover_mins': 30,
+    }]})
+    assert response.status_code == 200, response.text
+    assert (response.json()['created'], response.json()['rejected']) == (1, 0)
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute(
+            "SELECT setup_changeover_mins FROM resources WHERE id = 'continuous-multiple'"
+        ).fetchone() == (30,)
 
 
 @pytest.mark.parametrize('step', [1, 5])

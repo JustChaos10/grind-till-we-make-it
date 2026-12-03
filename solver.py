@@ -182,9 +182,11 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
     for op in sorted(retained, key=lambda op: op.end_hour):
         end = grid.hours_to_ticks(op.end_hour)
         free_at[op.resource_id] = max(free_at[op.resource_id], end)
+        part = parts_by_id[orders_by_id[op.work_order_id].part_id]
         if lane := lanes.get(op.resource_id):
             lane.next_feed = max(lane.next_feed, grid.hours_to_ticks(op.start_hour) + lane.cadence)
-        part = parts_by_id[orders_by_id[op.work_order_id].part_id]
+            lane.last_exit = end
+            lane.active_recipe = part.sintering_recipe_id
         if is_discrete_stage(op.stage):
             last_part[op.resource_id] = part.id
         if op.stage == "Molding" and part.tool_id:
@@ -232,15 +234,16 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                 if stage == "Molding" and part.tool_id:
                     start = max(start, tool_free_at.get(part.tool_id, 0))
                 lane = lanes.get(resource.id)
-                start = lane.next_start(start, duration, order.quantity) if lane else grid.next_open_tick(
-                    start, duration, resource
+                start = (
+                    lane.next_start(start, duration, order.quantity, part.sintering_recipe_id)
+                    if lane else grid.next_open_tick(start, duration, resource)
                 )
                 choices.append((start, resource.id))
             start, resource_id = min(choices)
             end = start + duration
             lane = lanes.get(resource_id)
             if lane:
-                lane.reserve(start, end, order.quantity)
+                lane.reserve(start, end, order.quantity, part.sintering_recipe_id)
             else:
                 free_at[resource_id] = end
             if is_discrete_stage(stage):

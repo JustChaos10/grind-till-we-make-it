@@ -79,15 +79,16 @@ def schedule(
                 if stage == "Molding" and part.tool_id:
                     start = max(start, tool_free_at.get(part.tool_id, 0))
                 lane = lanes.get(resource.id)
-                start = lane.next_start(start, duration, order.quantity) if lane else grid.next_open_tick(
-                    start, duration, resource
+                start = (
+                    lane.next_start(start, duration, order.quantity, part.sintering_recipe_id)
+                    if lane else grid.next_open_tick(start, duration, resource)
                 )
                 choices.append((start, resource.id, setup))
             start, resource_id, setup = min(choices)
             end = start + duration
             lane = lanes.get(resource_id)
             if lane:
-                lane.reserve(start, end, order.quantity)
+                lane.reserve(start, end, order.quantity, part.sintering_recipe_id)
             else:
                 free_at[resource_id] = end
             if is_discrete_stage(stage):

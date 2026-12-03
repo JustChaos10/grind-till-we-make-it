@@ -292,8 +292,12 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
         if feed is not None:
             if type(feed) is not int or not 1 <= feed <= 60_000:
                 errors.append("continuous_feed_mins must be an integer from 1 to 60000 or null")
-            if stage != "Sintering" or setup != 0 or len(recipes) != 1 or not alloys:
-                errors.append("continuous feed requires Sintering, one recipe, alloy qualifications, and zero setup")
+            if stage != "Sintering" or not recipes or not alloys:
+                errors.append("continuous feed requires Sintering with approved recipes and alloy qualifications")
+            if type(setup) is int and (
+                (len(recipes) == 1 and setup != 0) or (len(recipes) > 1 and not 1 <= setup <= 60_000)
+            ):
+                errors.append("continuous setup must be zero for one recipe or 1 to 60000 minutes for multiple recipes")
         if existing and (existing.plant != plant or existing.stage != stage):
             errors.append("an existing resource's plant and stage cannot be changed")
         if errors:

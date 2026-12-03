@@ -14,7 +14,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain import (
-    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, continuous_feed, is_discrete_stage,
+    DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, continuous_feed,
+    continuous_recipe_allowed, is_discrete_stage,
     route_for, stage_name, stage_plants, transfer_ticks,
 )
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
@@ -119,9 +120,9 @@ def validate_schedule_rows(
                 f"Debinding load {order.quantity} exceeds vessel {resource.id} capacity {resource.capacity_units}"
             )
         if feed is not None and (
-            op.batch_id is not None or list(resource.recipe_compatibility or []) != [part.sintering_recipe_id]
+            op.batch_id is not None or not continuous_recipe_allowed(resource, part.sintering_recipe_id)
         ):
-            raise ScheduleValidationError(f"Continuous furnace {resource.id} requires its qualified recipe and separate lots")
+            raise ScheduleValidationError(f"Continuous furnace {resource.id} requires qualified recipes and separate lots")
         if op.stage != "Sintering" or feed is not None:
             cycle_mins = (part.cycle_times_mins or {}).get(op.stage)
             try:
@@ -198,7 +199,7 @@ def validate_schedule_rows(
         resource = resource_by_id[resource_id]
         assigned.sort(key=lambda op: (op.start_hour, op.end_hour, _operation_id(op)))
         if continuous_feed(resource) is not None:
-            _validate_continuous_lane(assigned, resource, order_by_id, grid)
+            _validate_continuous_lane(assigned, resource, order_by_id, part_by_id, grid)
         elif is_discrete_stage(resource.stage):
             for previous, following in zip(assigned, assigned[1:]):
                 if previous.end_hour > following.start_hour + 1e-9:
@@ -260,10 +261,12 @@ def validate_schedule_rows(
         _validate_non_overlap(runs, f"furnace {resource_id}")
 
 
-def _validate_continuous_lane(operations, resource, order_by_id, grid):
+def _validate_continuous_lane(operations, resource, order_by_id, part_by_id, grid):
     cadence = grid.minutes_to_ticks(continuous_feed(resource))
+    setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
     load_changes: dict[int, int] = defaultdict(int)
     previous_start, previous_end = -cadence, 0
+    previous_recipe = None
     label = f"Continuous furnace {resource.id}"
     for op in operations:
         if not grid.includes_hour(op.start_hour) or not grid.includes_hour(op.end_hour):
@@ -274,10 +277,16 @@ def _validate_continuous_lane(operations, resource, order_by_id, grid):
             raise ScheduleValidationError(f"{label} lacks feed spacing before {_operation_id(op)}")
         if start < previous_end and end - start != previous_end - previous_start:
             raise ScheduleValidationError(f"{label} must drain before the residence time changes")
-        quantity = order_by_id[op.work_order_id].quantity
-        load_changes[start] += quantity
-        load_changes[end] -= quantity
+        order = order_by_id[op.work_order_id]
+        recipe = part_by_id[order.part_id].sintering_recipe_id
+        if previous_recipe is not None and recipe != previous_recipe:
+            setup_start = start - setup
+            if setup_start < previous_end or grid.next_open_tick(setup_start, setup, resource) != setup_start:
+                raise ScheduleValidationError(f"{label} requires time to drain and change recipes outside blackouts")
+        load_changes[start] += order.quantity
+        load_changes[end] -= order.quantity
         previous_start, previous_end = start, end
+        previous_recipe = recipe
     load = 0
     for time in sorted(load_changes):
         load += load_changes[time]

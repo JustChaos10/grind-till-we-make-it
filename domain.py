@@ -162,8 +162,14 @@ def continuous_feed(resource) -> int | None:
     return getattr(resource, "continuous_feed_mins", None)
 
 
+def continuous_recipe_allowed(resource, recipe: str) -> bool:
+    recipes = resource.recipe_compatibility or []
+    setup = resource.setup_changeover_mins
+    return recipe in recipes and (setup == 0 if len(recipes) == 1 else 0 < setup <= 60_000)
+
+
 class ContinuousFurnaceLane:
-    """Track lots in one fixed-recipe furnace without reserving the entire lane."""
+    """Track lot occupancy and recipe changes on one furnace lane."""
 
     def __init__(self, resource, grid: PlanningGrid):
         self.resource = resource
@@ -174,9 +180,14 @@ class ContinuousFurnaceLane:
         self.exits: list[tuple[int, int]] = []
         self.residence_ticks = 0
         self.last_exit = 0
+        self.active_recipe: str | None = None
 
-    def next_start(self, ready: int, duration: int, quantity: int) -> int:
+    def next_start(self, ready: int, duration: int, quantity: int, recipe: str) -> int:
         earliest = max(ready, self.next_feed)
+        if self.active_recipe is not None and recipe != self.active_recipe:
+            setup = self.grid.minutes_to_ticks(self.resource.setup_changeover_mins)
+            setup_start = max(self.last_exit, earliest - setup)
+            return self.grid.next_open_tick(setup_start, setup + duration, self.resource) + setup
         if duration != self.residence_ticks:
             earliest = max(earliest, self.last_exit)
         start = self.grid.next_open_tick(earliest, duration, self.resource)
@@ -189,7 +200,7 @@ class ContinuousFurnaceLane:
                 return self.grid.next_open_tick(max(start, end), duration, self.resource)
         raise ValueError("The lot exceeds the continuous furnace capacity")
 
-    def reserve(self, start: int, end: int, quantity: int) -> None:
+    def reserve(self, start: int, end: int, quantity: int, recipe: str) -> None:
         while self.exits and self.exits[0][0] <= start:
             self.load -= heappop(self.exits)[1]
         heappush(self.exits, (end, quantity))
@@ -197,6 +208,7 @@ class ContinuousFurnaceLane:
         self.next_feed = start + self.cadence
         self.residence_ticks = end - start
         self.last_exit = end
+        self.active_recipe = recipe
 
 
 def stage_plants(plant, route, transfers):
@@ -249,7 +261,9 @@ def eligible_resources(
             recipes = resource.recipe_compatibility or []
             if recipes and part.sintering_recipe_id not in recipes:
                 continue
-            if continuous_feed(resource) is not None and list(recipes) != [part.sintering_recipe_id]:
+            if continuous_feed(resource) is not None and not continuous_recipe_allowed(
+                resource, part.sintering_recipe_id
+            ):
                 continue
         if stage in ("Debinding", "Sintering") and quantity is not None and resource.capacity_units < quantity:
             continue

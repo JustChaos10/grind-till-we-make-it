@@ -137,6 +137,41 @@ def test_continuous_furnace_enforces_spacing_capacity_and_residence(scheduler):
     )
 
 
+@pytest.mark.parametrize("scheduler", [schedule_fifo, solve])
+def test_continuous_recipe_change_drains_lane_and_fits_the_calendar(scheduler):
+    resources, parts, specs, index = _small_factory()
+    template = replace(specs[index], current_stage="Sintering", quantity=4, due_date_hours=10, priority=1)
+    first_part = parts[template.part_id]
+    second_part = next(part for part in parts.values() if part.id != first_part.id)
+    second_part.alloy_family = first_part.alloy_family
+    second_part.sintering_recipe_id = "COBALT-B"
+    for part in (first_part, second_part):
+        part.process_route = ["Sintering"]
+        part.cycle_times_mins["Sintering"] = 60
+    resource = eligible_resources(resources, first_part, "Sintering", plant=template.plant)[0]
+    resource.capacity_units = 10
+    resource.continuous_feed_mins = 20
+    resource.recipe_compatibility = [first_part.sintering_recipe_id, second_part.sintering_recipe_id]
+    resource.setup_changeover_mins = 30
+    resource.blackout_windows = [[1.5, 2]]
+    grid = PlanningGrid(5)
+    orders = [
+        replace(template, id="a1", wo_number="a1"),
+        replace(template, id="a2", wo_number="a2"),
+        replace(template, id="b1", wo_number="b1", part_id=second_part.id, due_date_hours=20),
+    ]
+
+    def validate(operations):
+        validate_schedule_rows(operations, orders, list(parts.values()), [resource], grid=grid)
+
+    result = scheduler(orders, [resource], parts, grid=grid)
+    first, second, third = operations = sorted(result.operations, key=lambda op: op.start_hour)
+    assert [op.start_hour for op in operations] == pytest.approx([0, 1 / 3, 2.5])
+    validate(operations)
+    with pytest.raises(ScheduleValidationError, match="drain and change recipes outside blackouts"):
+        validate([first, second, replace(third, start_hour=2.25, end_hour=3.25)])
+
+
 @pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])
 def test_cp_sat_schedules_a_full_route_order(profile):
     resources, part_map, specs, index = _small_factory()
