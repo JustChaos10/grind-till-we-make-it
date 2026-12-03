@@ -5,6 +5,7 @@ import base64
 import hashlib
 import hmac
 import json
+import logging
 import os
 import re
 import time
@@ -26,6 +27,8 @@ from admin_accounts import HEX_TOKEN, configured_accounts, named_actor
 from erp_feed import MAX_ERP_CSV_BYTES
 from main import app as api_app
 from managed_identity import IAP_HEADER, IAPKeys, iap_subject
+
+logger = logging.getLogger("indoflow.planner_web")
 
 PLANNER_ROUTES = {
     ("GET", "/api/factory/metadata"),
@@ -207,6 +210,11 @@ class PlannerWeb:
             raise RuntimeError("Build frontend/dist before starting the planner web application")
         self.users = password_hashes
         self.roles = roles
+        if "reviewer" in roles.values() and not self.reviewer_token:
+            logger.warning(
+                "Reviewer accounts for %s use the planner API token; set a reviewer token so the API "
+                "also enforces read-only access", self.origin,
+            )
         self.subjects = subjects
         if self.iap_audience is not None and self.iap_keys is None:
             self.iap_keys = IAPKeys()

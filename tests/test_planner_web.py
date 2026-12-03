@@ -527,3 +527,21 @@ def test_reviewer_sessions_forward_the_read_only_reviewer_token(tmp_path):
         PlannerWeb(origin=origin, users=users, token="planner-token-" + "p" * 30, admin_tokens={},
                    static_dir=tmp_path, backend=backend, reviewer_token="short").configure()
 
+
+def test_reviewers_without_a_reviewer_token_log_a_warning(tmp_path, caplog):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    users = {"reviewer": {"role": "reviewer", "password_hash": password_hash("review-secret")}}
+
+    async def backend(scope, receive, send):
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    with caplog.at_level("WARNING", logger="indoflow.planner_web"):
+        PlannerWeb(origin="https://planner.test", users=users, token="planner-token-" + "p" * 30,
+                   admin_tokens={}, static_dir=tmp_path, backend=backend).configure()
+    assert "set a reviewer token" in caplog.text
+    caplog.clear()
+    with caplog.at_level("WARNING", logger="indoflow.planner_web"):
+        PlannerWeb(origin="https://planner.test", users=users, token="planner-token-" + "p" * 30,
+                   admin_tokens={}, static_dir=tmp_path, backend=backend, reviewer_token="r" * 40).configure()
+    assert "set a reviewer token" not in caplog.text
+
