@@ -1,7 +1,97 @@
-from datetime import datetime, timezone
+import asyncio
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import sqlite3
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+import main
+import schedule_expiration
+from models import Base, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion
+
+
+@pytest.mark.parametrize("days,interval", [("", "1"), ("30", "8761"), ("30", "٣")])
+def test_invalid_automatic_expiration_policy_fails_startup(monkeypatch, days, interval):
+    monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_DAYS", days)
+    monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_INTERVAL_HOURS", interval)
+
+    async def start():
+        async with main.lifespan(main.app):
+            pytest.fail("Invalid expiration policy should prevent startup")
+
+    with pytest.raises(RuntimeError, match="Automatic schedule expiration requires"):
+        asyncio.run(start())
+
+
+def test_automatic_expiration_requires_opt_in_and_preserves_protected_history(monkeypatch, tmp_path):
+    monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_DAYS", "30")
+    monkeypatch.setattr(schedule_expiration, "BATCH_SIZE", 1)
+
+    async def exercise():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'expiration.db').as_posix()}")
+        sessions = async_sessionmaker(engine)
+        monkeypatch.setattr(main, "SessionLocal", sessions)
+
+        async def init_db():
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+
+        monkeypatch.setattr(main, "init_db", init_db)
+        finished = asyncio.Event()
+        expire_batch = main.expire_scheduled_batch
+
+        async def expire_then_signal(*args):
+            result = await expire_batch(*args)
+            if not result["has_more"]:
+                finished.set()
+            return result
+
+        monkeypatch.setattr(main, "expire_scheduled_batch", expire_then_signal)
+        try:
+            await init_db()
+            now = datetime.now(timezone.utc)
+            old = now - timedelta(days=35)
+            async with sessions() as session:
+                session.add_all([
+                    ScheduleVersion(id="a", mode="baseline", created_at=old, archived_at=old),
+                    ScheduleVersion(id="b", mode="baseline", created_at=old, archived_at=old),
+                    ScheduleVersion(id="released", mode="baseline", created_at=old, archived_at=old),
+                    ScheduleVersion(id="reference", mode="baseline", created_at=old, archived_at=old),
+                    ScheduleVersion(id="recent", mode="baseline", created_at=old, archived_at=now),
+                    ScheduleVersion(id="active", mode="optimized", created_at=old,
+                                    provenance={"reference_schedule_version_id": "reference"}),
+                ])
+                await session.flush()
+                session.add(ScheduleDispatch(schedule_version_id="released", source="mes", actor_id="planner",
+                                             released_at=old, planning_origin=old, manifest={}))
+                await session.commit()
+
+            async with main.lifespan(main.app):
+                async with sessions() as session:
+                    assert len((await session.scalars(select(ScheduleVersion.id))).all()) == 6
+                assert not finished.is_set()
+
+            monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_INTERVAL_HOURS", "1")
+            for _ in range(2):
+                finished.clear()
+                async with main.lifespan(main.app):
+                    await asyncio.wait_for(finished.wait(), timeout=5)
+
+            async with sessions() as session:
+                assert set(await session.scalars(select(ScheduleVersion.id))) == {
+                    "released", "reference", "recent", "active",
+                }
+                events = (await session.scalars(select(ScheduleLifecycleEvent).order_by(ScheduleLifecycleEvent.id))).all()
+                assert [(event.schedule_version_id, event.action, event.actor_id) for event in events] == [
+                    ("a", "expire", "system:expiration"), ("b", "expire", "system:expiration"),
+                ]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
 
 
 def test_expiration_protects_references_and_preserves_named_audit(client, monkeypatch, tmp_path):

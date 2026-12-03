@@ -55,7 +55,7 @@ from solver import (
     uses_continuous_furnace,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
-from schedule_expiration import expiration_policy_days, expire_schedule_batch
+from schedule_expiration import configured_expiration_policy, expire_schedule_batch, expire_scheduled_batch
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
@@ -94,7 +94,7 @@ def configured_planning_grid() -> PlanningGrid:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
-    expiration_policy_days()
+    expiration_policy = configured_expiration_policy()
     admin_accounts = configured_accounts()
     validate_observation_credentials(admin_accounts)
     erp_feed = configured_erp_feed()
@@ -115,6 +115,8 @@ async def lifespan(_app: FastAPI):
     tasks = []
     if retention_policy is not None:
         tasks.append(asyncio.create_task(run_schedule_retention(*retention_policy)))
+    if expiration_policy is not None:
+        tasks.append(asyncio.create_task(run_schedule_expiration(*expiration_policy)))
     if erp_sync_interval is not None:
         tasks.append(asyncio.create_task(run_erp_sync(erp_sync_interval)))
     try:
@@ -813,6 +815,27 @@ async def run_schedule_retention(days: int, interval_hours: int) -> None:
                 retention_logger.info("Schedule retention archived %d schedules through %s", count, cutoff.isoformat())
             if has_more:
                 retention_logger.info("Schedule retention backlog will continue on the next pass")
+        await asyncio.sleep(interval_hours * 3600)
+
+
+async def run_schedule_expiration(days: int, interval_hours: int) -> None:
+    while True:
+        cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        count = 0
+        try:
+            for _ in range(RETENTION_BATCHES_PER_PASS):
+                async with SessionLocal() as session:
+                    batch = await expire_scheduled_batch(session, cutoff, days)
+                count += len(batch["items"])
+                if not batch["has_more"]:
+                    break
+            else:
+                retention_logger.info("Schedule expiration backlog will continue on the next pass")
+        except Exception:
+            retention_logger.exception("Schedule expiration pass failed after deleting %d schedules", count)
+        else:
+            if count:
+                retention_logger.info("Schedule expiration deleted %d schedules through %s", count, cutoff.isoformat())
         await asyncio.sleep(interval_hours * 3600)
 
 

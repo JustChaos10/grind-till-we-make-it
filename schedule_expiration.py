@@ -26,12 +26,35 @@ def expiration_policy_days() -> int | None:
     return int(days)
 
 
+def configured_expiration_policy() -> tuple[int, int] | None:
+    days = expiration_policy_days()
+    interval = os.getenv("INDOFLOW_SCHEDULE_EXPIRATION_INTERVAL_HOURS", "").strip()
+    if not interval:
+        return None
+    if days is None or len(interval) > 4 or not interval.isascii() or not interval.isdecimal() \
+            or not 1 <= int(interval) <= 8760:
+        raise RuntimeError(
+            "Automatic schedule expiration requires INDOFLOW_SCHEDULE_EXPIRATION_DAYS and "
+            "INDOFLOW_SCHEDULE_EXPIRATION_INTERVAL_HOURS (1–8760)"
+        )
+    return days, int(interval)
+
+
 async def expire_schedule_batch(session, cutoff: datetime, preview_token: str | None, actor_id: str) -> dict:
-    minimum_days = expiration_policy_days()
+    return await _process_batch(session, cutoff, expiration_policy_days(), actor_id,
+                                apply=preview_token is not None, preview_token=preview_token)
+
+
+async def expire_scheduled_batch(session, cutoff: datetime, minimum_days: int) -> dict:
+    return await _process_batch(session, cutoff, minimum_days, "system:expiration", apply=True)
+
+
+async def _process_batch(session, cutoff: datetime, minimum_days: int | None, actor_id: str, *,
+                         apply: bool, preview_token: str | None = None) -> dict:
     if minimum_days is None:
         raise HTTPException(409, "The factory has not enabled permanent schedule expiration")
     cutoff = cutoff.astimezone(timezone.utc)
-    await lock_factory(session, write=preview_token is not None)
+    await lock_factory(session, write=apply)
     now = datetime.now(timezone.utc)
     if cutoff > now - timedelta(days=minimum_days):
         raise HTTPException(422, f"The cutoff must be at least {minimum_days} days ago")
@@ -51,12 +74,12 @@ async def expire_schedule_batch(session, cutoff: datetime, preview_token: str | 
     items = [{"id": row.id, "mode": row.mode, "archived_at": utc_timestamp(row.archived_at)} for row in batch]
     timestamp = utc_timestamp(cutoff)
     token = sha256(json.dumps([timestamp, items], sort_keys=True).encode()).hexdigest() if items else None
-    if preview_token is not None:
-        if preview_token != token:
-            raise HTTPException(409, "The eligible batch changed. Preview it again before deletion")
+    if preview_token is not None and preview_token != token:
+        raise HTTPException(409, "The eligible batch changed. Preview it again before deletion")
+    if apply and batch:
         await _delete_batch(session, [row.id for row in batch], actor_id, now, cutoff)
-    return {"archived_through": timestamp, "applied": preview_token is not None,
-            "preview_token": token if preview_token is None else None, "has_more": len(rows) > BATCH_SIZE,
+    return {"archived_through": timestamp, "applied": apply,
+            "preview_token": token if not apply else None, "has_more": len(rows) > BATCH_SIZE,
             "items": items}
 
 
