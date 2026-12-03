@@ -7,7 +7,7 @@ from domain import eligible_resources
 MAX_LOTS_PER_ORDER = 100
 
 
-def split_lots(wo_number, quantity, part, plants, resources):
+def split_lots(wo_number, quantity, part, plants, resources, *, revision=""):
     capacities = []
     for stage, plant in plants.items():
         if stage not in {"Debinding", "Sintering"}:
@@ -22,7 +22,7 @@ def split_lots(wo_number, quantity, part, plants, resources):
     lot_count = (quantity + capacity - 1) // capacity
     if lot_count > MAX_LOTS_PER_ORDER:
         raise ValueError(f"Automatic splitting would exceed {MAX_LOTS_PER_ORDER} lots")
-    digest = sha256(wo_number.casefold().encode("utf-8")).hexdigest()[:12]
+    digest = sha256((wo_number.casefold() + revision).encode("utf-8")).hexdigest()[:12]
     prefix = f"{wo_number[:20]}~{digest}-"
     return [
         (f"{prefix}{index + 1:03d}", min(capacity, quantity - index * capacity))

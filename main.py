@@ -57,6 +57,7 @@ from solve_controls import claim_request, check_deadline, request_deadline, solv
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
+from work_order_lot_splits import apply_split, preview_split
 
 logger = logging.getLogger("indoflow.import")
 retention_logger = logging.getLogger("indoflow.retention")
@@ -960,8 +961,11 @@ async def _reconcile_erp_csv(
         .group_by(QualityRelease.order_id)
     )).all())
     existing_lots: dict[str, list[WorkOrder]] = {}
+    replaced_sources: set[str] = set()
     for order in existing_orders.values():
-        if order.source_order_number:
+        if order.lot_split_superseded_at is not None:
+            replaced_sources.add((order.source_order_number or order.wo_number).casefold())
+        elif order.source_order_number:
             existing_lots.setdefault(order.source_order_number.casefold(), []).append(order)
     order_header = headers[normalized_headers.index("wo_number")]
     reserved_order_ids = {str(row.get(order_header) or "").strip().casefold() for row in rows}
@@ -1213,8 +1217,10 @@ async def _reconcile_erp_csv(
             errors.append("split_oversize must be true or false")
         recorded_lots = existing_lots.get(order_key, [])
         lot_values = []
+        if existing_order and existing_order.lot_split_superseded_at and not recorded_lots:
+            errors.append("A replaced lot cannot be changed through ERP import")
         if not errors and recorded_lots:
-            if split_requested != "true" or status != "QUEUED":
+            if (split_requested != "true" and order_key not in replaced_sources) or status != "QUEUED":
                 errors.append("Use the generated lot numbers to change a split order")
             elif any(lot.part_id != (existing_part.id if existing_part else None) for lot in recorded_lots):
                 errors.append("Split order belongs to a different SKU")
@@ -1363,6 +1369,27 @@ async def list_inspections(
         "releasable_inspection_id": latest.id if releasable else None,
         "items": [inspection_view(inspection) for inspection in inspections],
     }
+
+
+class WorkOrderSplitRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    wo_number: str = Field(min_length=1, max_length=40)
+    preview_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/admin/work-order-lot-split")
+async def split_work_order(
+    request: WorkOrderSplitRequest, actor_id: str | None = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to split work orders")
+    await factory_import.lock_factory(session, write=request.preview_token is not None)
+    if request.preview_token:
+        return await apply_split(session, request.wo_number, request.preview_token, actor_id)
+    plan, _ = await preview_split(session, request.wo_number)
+    return plan
 
 
 @app.post("/api/admin/quality/inspections")

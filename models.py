@@ -78,6 +78,7 @@ class WorkOrder(Base):
     id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
     wo_number: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     source_order_number: Mapped[str | None] = mapped_column(String(40), nullable=True, index=True)
+    lot_split_superseded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     stage_transfers: Mapped[dict | None] = mapped_column(JSON(none_as_null=True), nullable=True)
     part_id: Mapped[str] = mapped_column(ForeignKey("parts.id", ondelete="RESTRICT"), index=True)
     # Plant selected by ERP/planning; NULL is retained for legacy records until backfilled.
@@ -92,6 +93,16 @@ class WorkOrder(Base):
     quality_hold_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_resource_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     locked_until_hour: Mapped[float] = mapped_column(Float, default=0)
+
+
+class WorkOrderLotSplit(Base):
+    __tablename__ = "work_order_lot_splits"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    source_order_number: Mapped[str] = mapped_column(String(40), index=True)
+    actor_id: Mapped[str] = mapped_column(String(64))
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    plan: Mapped[dict] = mapped_column(JSON)
 
 
 class QualityRelease(Base):

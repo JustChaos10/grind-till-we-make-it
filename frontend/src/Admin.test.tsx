@@ -163,3 +163,36 @@ it('requires confirmation for the current release and pages through its executio
     '/api/admin/schedule-dispatch?schedule_version_id=plan-1&after_id=12',
   )
 })
+
+it('applies only the current lot split preview and displays the administrator', async () => {
+  const request = vi.mocked(api)
+  const plan = {
+    source_order_number: 'WO-NEW',
+    quantity: 12,
+    previous_lots: [{ wo_number: 'WO-NEW', quantity: 12 }],
+    replacement_lots: [
+      { wo_number: 'LOT-A', quantity: 7 },
+      { wo_number: 'LOT-B', quantity: 5 },
+    ],
+    preview_token: 'preview-new',
+  }
+  request
+    .mockResolvedValueOnce({ ...plan, source_order_number: 'WO-OLD', preview_token: 'preview-old' })
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce({ ...plan, actor_id: 'named-admin' })
+  render(<Admin />)
+  const number = screen.getByLabelText('Source work order number')
+  const preview = screen.getByRole('button', { name: 'Preview lot split' })
+  fireEvent.change(number, { target: { value: 'WO-OLD' } })
+  fireEvent.click(preview)
+  await screen.findByRole('button', { name: 'Apply lot split' })
+  fireEvent.change(number, { target: { value: 'WO-NEW' } })
+  expect(screen.queryByRole('button', { name: 'Apply lot split' })).toBeNull()
+  fireEvent.click(preview)
+  fireEvent.click(await screen.findByRole('button', { name: 'Apply lot split' }))
+  await screen.findByText('Applied by named-admin.')
+  expect(request.mock.calls[2]?.[1]?.body).toBe(
+    JSON.stringify({ wo_number: 'WO-NEW', preview_token: 'preview-new' }),
+  )
+  expect(screen.getByText('LOT-B (5 units)')).toBeInTheDocument()
+})

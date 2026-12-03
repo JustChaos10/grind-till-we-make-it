@@ -761,6 +761,83 @@ function QualityInspections() {
   )
 }
 
+type LotSplitPlan = {
+  source_order_number: string
+  quantity: number
+  previous_lots: { wo_number: string; quantity: number }[]
+  replacement_lots: { wo_number: string; quantity: number }[]
+  preview_token: string
+  actor_id?: string
+}
+
+function WorkOrderLotSplit() {
+  const action = useAction<LotSplitPlan>()
+  const [number, setNumber] = useState('')
+  const [plan, setPlan] = useState<LotSplitPlan | null>(null)
+
+  async function submit(previewToken?: string) {
+    if (!previewToken) setPlan(null)
+    const response = await action.run(() =>
+      api<LotSplitPlan>(
+        '/api/admin/work-order-lot-split',
+        jsonRequest('POST', { wo_number: number.trim(), preview_token: previewToken }),
+      ),
+    )
+    if (response) setPlan(response)
+  }
+
+  return (
+    <section aria-labelledby="lot-split-heading">
+      <h2 id="lot-split-heading">Split queued work orders</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <label htmlFor="lot-split-number">Source work order number</label>
+        <input
+          id="lot-split-number"
+          value={number}
+          onChange={(event) => {
+            setNumber(event.target.value)
+            setPlan(null)
+            action.clear()
+          }}
+          maxLength={40}
+          disabled={action.busy}
+          required
+        />
+        <button disabled={action.busy || !number.trim()}>Preview lot split</button>
+      </form>
+      <Feedback busy={action.busy} error={action.error}>
+        {plan?.actor_id && <p>Applied by {plan.actor_id}.</p>}
+      </Feedback>
+      {plan && (
+        <>
+          <p>
+            {plan.source_order_number} has {plan.quantity} units in {plan.previous_lots.length}{' '}
+            current lots.
+          </p>
+          <h3>Replacement lots</h3>
+          <ul>
+            {plan.replacement_lots.map((lot) => (
+              <li key={lot.wo_number}>
+                {lot.wo_number} ({lot.quantity} units)
+              </li>
+            ))}
+          </ul>
+          {!plan.actor_id && (
+            <button disabled={action.busy} onClick={() => void submit(plan.preview_token)}>
+              Apply lot split
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -776,6 +853,7 @@ export default function Admin() {
         <ScheduleArchive />
         <ScheduleDispatch />
         <QualityInspections />
+        <WorkOrderLotSplit />
       </div>
     </main>
   )

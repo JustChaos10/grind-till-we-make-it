@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Named administrators can preview and apply a lot split from `/admin` for an imported order or existing set of lots that has not started production. The operation keeps the total quantity and previous order references, records the administrator, and rejects a stale preview. Verified with 158 backend and 90 frontend tests, Ruff, frontend lint and build, and an isolated SQLite migration upgrade, downgrade, and re-upgrade. In-progress work still requires a plant-approved process for handling consumed material and lot genealogy.
+
 - Bounded dispatch now reports a route-based objective lower bound and the largest possible gap from the delivered score to the optimum. Tests compare the bound to an exact solve with shared capacity for all three objective profiles. [Solver objective](API_CONTRACT_AND_METRICS.md#solver-objective-and-optimality-gap)
 
 - Planners can now pin up to 100 operations or freeze up to 3,000 operations. Requests with more than 20 placements use bounded dispatch. API checks preserved a full 3,000-operation plan and 100 explicit placements, and rejected oversized requests. [Operation pin and freeze contract](API_CONTRACT_AND_METRICS.md#operation-pins)

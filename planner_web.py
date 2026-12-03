@@ -45,6 +45,7 @@ PLANNER_ROUTES = {
 ADMIN_ROUTES = {
     ("GET", "/api/admin/schedule-dispatch"),
     ("POST", "/api/admin/schedule-dispatch"),
+    ("POST", "/api/admin/work-order-lot-split"),
     ("GET", "/api/admin/quality/inspections"),
     ("POST", "/api/admin/quality/inspections"),
     ("POST", "/api/admin/quality/releases"),
