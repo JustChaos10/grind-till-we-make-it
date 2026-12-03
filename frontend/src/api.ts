@@ -245,7 +245,16 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
         number(queue.queue_depth) &&
         optional(number)(queue.avg_wip_age_hours),
     ) &&
-    strings(value.active_bottleneck_alerts),
+    strings(value.active_bottleneck_alerts) &&
+    optional((alerts) =>
+      list(
+        alerts,
+        (alert) =>
+          fields(alert, ['kind', 'title', 'message'], string) &&
+          record(alert) &&
+          (alert.subject_id == null || string(alert.subject_id)),
+      ),
+    )(value.alerts),
   '/api/catalog': (value) =>
     record(value) &&
     list(value.resources, (resource) =>

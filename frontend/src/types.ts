@@ -5,11 +5,20 @@ export type Queue = {
   avg_wip_age_hours?: number | null
 }
 
+export type BoardAlert = {
+  kind: 'resource_down' | 'stage_queue' | 'modeled_busy_hours'
+  title: string
+  message: string
+  subject_id?: string | null
+}
+
 export type Board = {
   total_wip_orders: number
   avg_wip_age_hours?: number | null
   queues: Queue[]
+  /** Legacy text alerts; prefer `alerts` when the API provides it. */
   active_bottleneck_alerts: string[]
+  alerts?: BoardAlert[]
 }
 
 export type Resource = {

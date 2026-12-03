@@ -418,6 +418,14 @@ function App() {
     [optimization, scheduleTab],
   )
   const maxHour = scheduleEndHour(shownOperations)
+  // Typed alerts from the API; older APIs send text, which keeps the earlier wording rules.
+  const boardAlerts = board
+    ? (board.alerts ??
+      board.active_bottleneck_alerts.map((alert) => ({
+        title: planningAlertTitle(alert),
+        message: formatPlanningAlert(alert),
+      })))
+    : []
   const timelineScheduleId = optimization?.comparison[scheduleTab].schedule_version_id ?? null
   const timelinePinBlocked = !timelineScheduleId
     ? 'This result has no saved run to pin from.'
@@ -1013,18 +1021,18 @@ function App() {
                           Model signals from this data snapshot; validate constraints with a planner
                         </p>
                       </div>
-                      <span className="alert-count">{board.active_bottleneck_alerts.length}</span>
+                      <span className="alert-count">{boardAlerts.length}</span>
                     </div>
-                    {board.active_bottleneck_alerts.length ? (
+                    {boardAlerts.length ? (
                       <div className="alert-list">
-                        {board.active_bottleneck_alerts.map((alert) => (
-                          <div className="alert-row" key={alert}>
+                        {boardAlerts.map((alert) => (
+                          <div className="alert-row" key={`${alert.title}:${alert.message}`}>
                             <span className="alert-symbol">
                               <AlertTriangle size={15} />
                             </span>
                             <div>
-                              <b>{planningAlertTitle(alert)}</b>
-                              <span>{formatPlanningAlert(alert)}</span>
+                              <b>{alert.title}</b>
+                              <span>{alert.message}</span>
                             </div>
                           </div>
                         ))}

@@ -194,11 +194,20 @@ class StageQueue(StrictModel):
     avg_wip_age_hours: float
 
 
+class BoardAlert(StrictModel):
+    kind: Literal["resource_down", "stage_queue", "modeled_busy_hours"]
+    title: str
+    message: str
+    subject_id: str | None = None
+
+
 class FlowBoardResponse(StrictModel):
     total_wip_orders: int
     avg_wip_age_hours: float
     queues: list[StageQueue]
+    # Legacy text alerts, unchanged for existing clients; `alerts` carries the typed form.
     active_bottleneck_alerts: list[str]
+    alerts: list[BoardAlert] = []
 
 
 class FreezeWindow(StrictModel):
@@ -1835,16 +1844,26 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
                 sum(order.wip_age_hours for order in stage_orders) / max(1, len(stage_orders)), 2
             ),
         ))
-    alerts = [
-        f"{resource.name} at {resource.plant} is down"
-        for resource in resources if resource.status == "DOWN"
-    ]
+    alerts = []
+    typed_alerts = []
+    for resource in resources:
+        if resource.status == "DOWN":
+            alerts.append(f"{resource.name} at {resource.plant} is down")
+            typed_alerts.append(BoardAlert(
+                kind="resource_down", title="Resource down", subject_id=resource.id,
+                message=f"{resource.name} at {resource.plant} is marked down in the resource catalog.",
+            ))
     queue_depths = sorted((queue.queue_depth for queue in queues), reverse=True)
     if queue_depths and queue_depths[0] > 0:
         highest = queue_depths[0]
         for queue in queues:
             if queue.queue_depth == highest and highest >= 20:
                 alerts.append(f"{queue.stage} queue has {highest} work orders")
+                typed_alerts.append(BoardAlert(
+                    kind="stage_queue", title="Largest stage queue", subject_id=queue.stage,
+                    message=f"{queue.stage} has {highest} open work orders waiting. "
+                            "Queue depth shows where work waits; it does not prove a bottleneck.",
+                ))
     latest = await session.scalar(
         select(ScheduleVersion).order_by(ScheduleVersion.created_at.desc()).limit(1)
     )
@@ -1852,11 +1871,17 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
         resource = next((item for item in resources if item.id == latest.bottleneck_resource_id), None)
         if resource:
             alerts.append(f"Latest schedule identifies {resource.name} as the active bottleneck")
+            typed_alerts.append(BoardAlert(
+                kind="modeled_busy_hours", title="Most modeled busy hours", subject_id=resource.id,
+                message=f"The latest saved schedule gives {resource.name} the most modeled busy hours. "
+                        "This is a model signal, not measured utilization or a proven bottleneck.",
+            ))
     return FlowBoardResponse(
         total_wip_orders=total,
         avg_wip_age_hours=avg_age,
         queues=queues,
         active_bottleneck_alerts=alerts,
+        alerts=typed_alerts,
     )
 
 

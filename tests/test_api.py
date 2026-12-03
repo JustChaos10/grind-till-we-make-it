@@ -233,6 +233,18 @@ def test_health_and_seed_are_repeatable(client):
     ]
 
 
+
+def test_flow_board_returns_typed_alerts_alongside_legacy_text(client):
+    assert client.post("/api/seed").status_code == 200
+    assert client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1}).status_code == 200
+    board = client.get("/api/flow-board").json()
+    kinds = [alert["kind"] for alert in board["alerts"]]
+    assert len(board["alerts"]) == len(board["active_bottleneck_alerts"])
+    assert "stage_queue" in kinds and "modeled_busy_hours" in kinds
+    busy = next(alert for alert in board["alerts"] if alert["kind"] == "modeled_busy_hours")
+    assert busy["subject_id"] and "not measured utilization or a proven bottleneck" in busy["message"]
+    assert any("active bottleneck" in text for text in board["active_bottleneck_alerts"])
+
 def test_configured_api_token_and_seed_admin_token(client, monkeypatch):
     monkeypatch.setenv("INDOFLOW_API_TOKEN", "test-api-token")
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")

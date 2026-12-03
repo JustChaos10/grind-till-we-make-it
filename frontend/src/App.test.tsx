@@ -657,6 +657,39 @@ describe('frontend data states', () => {
     expect(screen.queryByRole('heading', { name: 'No open work orders' })).toBeNull()
   })
 
+  it('prefers typed board alerts over legacy alert text', async () => {
+    vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'false')
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const path = String(input)
+      const body = path.endsWith('/api/flow-board')
+        ? {
+            total_wip_orders: 4,
+            avg_wip_age_hours: 9.5,
+            queues: [{ stage: 'Molding', queue_depth: 4, avg_wip_age_hours: 7 }],
+            active_bottleneck_alerts: ['Latest schedule identifies D-3 as the active bottleneck'],
+            alerts: [
+              {
+                kind: 'modeled_busy_hours',
+                title: 'Most modeled busy hours',
+                message: 'The latest saved schedule gives D-3 the most modeled busy hours.',
+                subject_id: 'D-3',
+              },
+            ],
+          }
+        : { resources: [], work_orders: [] }
+      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    expect(screen.getByText('Most modeled busy hours')).toBeTruthy()
+    expect(
+      screen.getByText('The latest saved schedule gives D-3 the most modeled busy hours.'),
+    ).toBeTruthy()
+    expect(screen.queryByText(/active bottleneck/)).toBeNull()
+  })
+
   it('shows populated queue signals as snapshot counts, not proven bottlenecks', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'false')
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

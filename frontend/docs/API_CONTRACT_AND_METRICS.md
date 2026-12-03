@@ -56,9 +56,19 @@ Representative structural shape (numeric values below are **examples**, not clai
     {"stage": "Molding", "queue_depth": 50, "avg_wip_age_hours": 30.3},
     {"stage": "Debinding", "queue_depth": 25, "avg_wip_age_hours": 22.8}
   ],
-  "active_bottleneck_alerts": ["CNC Machining queue has 30 work orders"]
+  "active_bottleneck_alerts": ["CNC Machining queue has 30 work orders"],
+  "alerts": [
+    {
+      "kind": "stage_queue",
+      "title": "Largest stage queue",
+      "message": "CNC Machining has 30 open work orders waiting. Queue depth shows where work waits; it does not prove a bottleneck.",
+      "subject_id": "CNC Machining"
+    }
+  ]
 }
 ```
+
+`alerts` is the typed form of `active_bottleneck_alerts`, one entry per legacy string, in the same order. `kind` is `resource_down`, `stage_queue` or `modeled_busy_hours`; `subject_id` is the resource ID or stage name. Clients should prefer `alerts`. The legacy strings are kept unchanged for existing integrations, including the older "active bottleneck" wording, which means only the most modeled busy hours.
 
 Actual stage list from `domain.py`:
 
