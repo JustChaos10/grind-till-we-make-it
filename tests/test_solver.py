@@ -8,7 +8,7 @@ import pytest
 from baseline import schedule as schedule_fifo
 from domain import OrderSpec, PlanningGrid, eligible_resources
 from seed import make_parts, make_resources, make_work_orders
-from solver import SchedulingError, solve
+from solver import OBJECTIVE_WEIGHTS, SchedulingError, solve
 from validator import ScheduleValidationError, validate_schedule_rows
 
 
@@ -59,6 +59,32 @@ def test_planning_grid_covers_non_aligned_blackouts(method, step, expected, monk
     validate_schedule_rows(result.operations, [order], list(parts.values()), [resource], grid=grid)
 
 
+@pytest.mark.parametrize("profile", OBJECTIVE_WEIGHTS)
+def test_dispatch_bound_is_below_exact_optimum_with_shared_capacity(profile, monkeypatch):
+    resources, parts, specs, index = _small_factory()
+    first = replace(specs[index], current_stage="Finishing", quantity=1, due_date_hours=0.25)
+    second = replace(first, id="second", wo_number="SECOND")
+    orders = [first, second]
+    part = parts[first.part_id]
+    part.cycle_times_mins["Finishing"] = 10
+    resource = eligible_resources(resources, part, "Finishing", plant=first.plant)[0]
+    resource.blackout_windows = []
+    resource.setup_changeover_mins = 0
+
+    exact = solve(orders, [resource], parts, time_limit_seconds=1, objective_profile=profile)
+    assert exact.metrics["solver_status"] == "OPTIMAL"
+    monkeypatch.setattr("solver.CP_SAT_MODEL_UNIT_BUDGET", 0)
+    dispatch = solve(orders, [resource], parts, time_limit_seconds=1, objective_profile=profile)
+    validate_schedule_rows(dispatch.operations, orders, list(parts.values()), [resource])
+
+    weights = OBJECTIVE_WEIGHTS[profile]
+    bound = dispatch.metrics["objective_lower_bound"]
+    score = dispatch.metrics["objective_value"]
+    assert bound == 2 * weights["total_completion"] + weights["makespan"]
+    assert 0 < bound < exact.metrics["objective_value"] <= score
+    assert dispatch.metrics["optimality_gap_pct"] == pytest.approx(100 * (score - bound) / score)
+
+
 @pytest.mark.parametrize("scheduler", [schedule_fifo, solve])
 def test_continuous_furnace_enforces_spacing_capacity_and_residence(scheduler):
     resources, parts, specs, index = _small_factory()
@@ -83,6 +109,7 @@ def test_continuous_furnace_enforces_spacing_capacity_and_residence(scheduler):
     assert result.metrics["resource_busy_hours"][resource.id] == 2
     if scheduler is solve:
         assert result.metrics["solver_status"] == "HEURISTIC_CONTINUOUS_FURNACE"
+        assert 0 < result.metrics["objective_lower_bound"] <= result.metrics["objective_value"]
 
     def validate(rows):
         validate_schedule_rows(rows, orders, list(parts.values()), [resource], grid=grid)

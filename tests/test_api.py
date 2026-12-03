@@ -671,6 +671,8 @@ def test_large_schedule_keeps_pins_and_expanded_freeze_windows(client):
         assert run['solver_status'] == 'HEURISTIC_SCALE_FALLBACK'
         assert run['dispatch_candidates'] >= 2
         assert run['dispatch_retained_operations'] >= len(retained)
+        assert 0 < run['provenance']['objective_lower_bound'] <= run['provenance']['objective_value']
+        assert 0 <= run['provenance']['optimality_gap_pct'] <= 100
         assert set(run['provenance']['operation_pins']['source_operation_ids']) == {row['id'] for row in requested}
         operations = client.get(f"/api/schedules/{run['schedule_version_id']}").json()['operations']
         actual = {(row['work_order_id'], row['stage']): row for row in operations}
@@ -750,7 +752,7 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     assert result["scenario_inputs"]["rush_order_ids"] == ["wo-0001"]
     for provenance in (result["provenance"]["reference"], result["provenance"]["scenario"]):
         assert provenance["objective_profile"] == "due_dates"
-        if provenance["method"] == "HEURISTIC":
+        if provenance["solver_status"] == "HEURISTIC_FALLBACK":
             assert provenance["objective_lower_bound"] is None
             assert provenance["optimality_gap_pct"] is None
     assert client.post("/api/schedule/simulate", json={"down_resource_ids": ["missing"]}).status_code == 422

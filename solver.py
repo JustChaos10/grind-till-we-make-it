@@ -401,6 +401,18 @@ def _solve_scale_fallback(
     metrics["solver_time_limit_seconds"] = max(0.0, time_limit_seconds)
     metrics["solver_wall_time_seconds"] = round(time.perf_counter() - started, 3)
     metrics["objective_value"] = score
+    # Let each route start at zero on unconstrained resources. Operation
+    # durations and transfers between stages still apply to every feasible plan.
+    optimistic_completion = {
+        order.id: durations[order.id][0][1] + sum(
+            duration + transfer_ticks(order, stage, grid)
+            for stage, duration, _ in durations[order.id][1:]
+        )
+        for order in orders
+    }
+    lower_bound = score_candidate(optimistic_completion)
+    metrics["objective_lower_bound"] = lower_bound
+    metrics["optimality_gap_pct"] = 100 * (score - lower_bound) / max(1, score)
     metrics["objective_profile"] = objective_profile
     metrics["dispatch_policy"] = policy
     metrics["dispatch_candidates"] = evaluated

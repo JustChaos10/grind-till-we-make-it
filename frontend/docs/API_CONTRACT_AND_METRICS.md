@@ -299,9 +299,13 @@ weight. The reference and modified scenario use the same profile.
 
 Run provenance includes the requested profile and the CP-SAT objective weights.
 When CP-SAT finds a solution, provenance includes the weighted model score,
-its lower bound, and the percentage gap. Compare model scores only under the
-same objective and input set. The FIFO baseline and heuristic fallbacks have no
-gap. Saved schedules retain the original solver provenance.
+its lower bound, and the percentage gap. Dispatch plans also report a lower
+bound. It respects route durations and transfers and allows each order to start
+at zero on an unconstrained resource. The percentage is an upper bound on the
+gap from the dispatch score to the optimum. Compare model scores only with the
+same objective, planning interval, and inputs. FIFO plans and the fallback for
+a CP-SAT run with no feasible solution omit the gap. Saved schedules retain
+their original solver provenance.
 
 ### Operation pins
 
