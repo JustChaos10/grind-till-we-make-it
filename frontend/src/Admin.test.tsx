@@ -72,3 +72,55 @@ it('requires a positive retention preview and clears confirmation when the cutof
     JSON.stringify({ created_through: '2026-02-02T00:00:00Z', apply: true, limit: 50 }),
   )
 })
+
+it('records an inspection and approves the passing result for the current hold', async () => {
+  const request = vi.mocked(api)
+  const item = {
+    inspection_id: 'inspection-01',
+    reference: 'QA-481',
+    actor_id: 'quality-admin',
+    passed: true,
+    release_batch_id: null,
+  }
+  const hold = {
+    wo_number: 'WO-01',
+    stage: 'Quality Inspection',
+    status: 'Quality Hold',
+    can_inspect: true,
+    release_codes: ['ACCEPTED'],
+    releasable_inspection_id: null,
+    items: [],
+  }
+  request
+    .mockResolvedValueOnce(hold)
+    .mockResolvedValueOnce(item)
+    .mockResolvedValueOnce({ ...hold, releasable_inspection_id: item.inspection_id, items: [item] })
+    .mockResolvedValueOnce({ batch_id: 'release-01' })
+    .mockResolvedValueOnce({
+      ...hold,
+      can_inspect: false,
+      status: 'Completed',
+      items: [{ ...item, release_batch_id: 'release-01' }],
+    })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Work order number'), { target: { value: 'WO-01' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Find work order' }))
+  fireEvent.change(await screen.findByLabelText('Inspection reference'), {
+    target: { value: 'QA-481' },
+  })
+  fireEvent.change(screen.getByLabelText('Result'), { target: { value: 'pass' } })
+  expect(screen.queryByRole('button', { name: 'Approve quality release' })).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Record inspection' }))
+  fireEvent.change(await screen.findByLabelText('Release code'), {
+    target: { value: 'ACCEPTED' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Approve quality release' }))
+  await screen.findByText('QA-481 · Pass · quality-admin · Released')
+  expect(request.mock.calls[1]?.[1]?.body).toBe(
+    JSON.stringify({ wo_number: 'WO-01', reference: 'QA-481', passed: true }),
+  )
+  expect(request.mock.calls[3]?.[0]).toBe('/api/admin/quality/releases')
+  expect(request.mock.calls[3]?.[1]?.body).toBe(
+    JSON.stringify({ inspection_id: 'inspection-01', code: 'ACCEPTED' }),
+  )
+})

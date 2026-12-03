@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Named administrators can record pass or fail evidence for held orders and release the latest passing inspection with a factory-approved code. IndoFlow records the administrator and release receipt. The next stage must be at the same site, or the order completes at the end of its route. Migration `0022_quality_inspections` stores the inspection history. Factory quality process acceptance remains open. [Quality setup](../../README.md#factory-imports-and-freshness)
+
 - Machine-activity and completed queue-visit collectors can post directly with separate, source-bound credentials. The API rejects cross-feed and administrator access with collector credentials and keeps the existing duplicate protection. The focused feed, gateway, and ERP checks passed. The factory must verify its senders and map their timestamps and resource identifiers to the approved calendars. [Collector setup](../../README.md#factory-imports-and-freshness)
 
 - Scheduled ERP CSV sync can run at startup and on an operator-configured interval. It shares the manual import freshness check, attributes the batch to `system:erp-sync`, and uses a PostgreSQL lock to prevent overlapping scheduled polls. The startup and duplicate-export tests passed with an isolated database and a test feed. Live feed acceptance requires the factory's connection and export. [ERP configuration](../../README.md#factory-imports-and-freshness)
@@ -29,7 +31,7 @@
 - Planners can pin saved operations on large workloads and freeze up to 1,000 operations. Bounded dispatch validates the source, reserves placements and their dependencies, and scores alternative plans. Explicit selections can still include up to 20 operations, including furnace cycle members.
 - The API regression preserved pinned predecessors and a freeze on a 300-order workload. All 122 backend and 84 frontend tests passed, along with Ruff, frontend lint, and the production build. The existing Edge flow passed with 100 adapted public textile orders.
 
-- Factory planners can schedule Quality Inspection as the last step in a SKU route. Import qualified inspection resources and provide the per-part cycle time. The flow board and timeline show the stage when the site uses it. The ERP import, schedule precedence, resource assignment, and stage help checks passed. Inspection completion and release status still come from the plant system.
+- Factory planners can schedule Quality Inspection as the last step in a SKU route. Import qualified inspection resources and provide the per-part cycle time. The flow board and timeline show the stage when the site uses it. The ERP import, schedule precedence, resource assignment, and stage help checks passed. Release evidence can come from ERP imports or named administrators in IndoFlow.
 
 - Factory import history records the authenticated administrator for ERP CSV, ERP feed, resource, and calendar imports. Data Details shows the account ID, with older and shared-token batches marked unknown. Migration `0019_import_actor`, 26 backend tests, Ruff, frontend lint, and the production build passed.
 

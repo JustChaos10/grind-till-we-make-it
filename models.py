@@ -105,6 +105,21 @@ class QualityRelease(Base):
     resulting_status: Mapped[str] = mapped_column(String(24))
 
 
+class QualityInspection(Base):
+    __tablename__ = "quality_inspections"
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="RESTRICT"), index=True)
+    hold_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    inspected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    actor_id: Mapped[str] = mapped_column(String(64))
+    passed: Mapped[bool] = mapped_column(Boolean)
+    reference: Mapped[str] = mapped_column(String(120))
+    release_batch_id: Mapped[str | None] = mapped_column(
+        ForeignKey("import_batches.id", ondelete="RESTRICT"), nullable=True,
+    )
+
+
 class StageQueueVisit(Base):
     __tablename__ = "stage_queue_visits"
     __table_args__ = (

@@ -37,7 +37,10 @@ import factory_import  # noqa: F401 - register metadata before database initiali
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
-from models import Part, QualityRelease, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import (
+    Part, QualityInspection, QualityRelease, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation,
+    WorkOrder,
+)
 from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
@@ -122,6 +125,17 @@ class StrictModel(BaseModel):
 
 class ScheduleArchiveRequest(StrictModel):
     archived: bool
+
+
+class InspectionRequest(StrictModel):
+    wo_number: str = Field(min_length=1, max_length=40)
+    reference: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=120)]
+    passed: bool
+
+
+class InspectionApproval(StrictModel):
+    inspection_id: str = Field(min_length=1, max_length=80)
+    code: str = Field(min_length=1, max_length=64)
 
 
 class ScheduleRetentionRequest(StrictModel):
@@ -715,6 +729,12 @@ async def _reconcile_erp_csv(
         order.wo_number.casefold(): order
         for order in (await session.scalars(select(WorkOrder))).all()
     }
+    local_releases = dict((await session.execute(
+        select(QualityRelease.order_id, func.max(QualityRelease.released_at))
+        .join(factory_import.ImportBatch, QualityRelease.import_batch_id == factory_import.ImportBatch.id)
+        .where(factory_import.ImportBatch.source == "quality")
+        .group_by(QualityRelease.order_id)
+    )).all())
     existing_lots: dict[str, list[WorkOrder]] = {}
     for order in existing_orders.values():
         if order.source_order_number:
@@ -944,6 +964,14 @@ async def _reconcile_erp_csv(
         if status == "CANCELED":
             status = "CANCELLED"
         release = None
+        local_release = local_releases.get(existing_order.id) if existing_order else None
+        if local_release and (source_timestamp is None or source_timestamp <= local_release.replace(tzinfo=timezone.utc)):
+            errors.append("X-Source-Timestamp must be newer than the in-app quality release")
+        if (local_release and stage in selected_route and existing_order.current_stage in selected_route
+                and selected_route.index(stage) < selected_route.index(existing_order.current_stage)):
+            errors.append("The imported stage predates the in-app quality release")
+        if local_release and existing_order.status == "COMPLETED" and status not in TERMINAL_ORDER_STATUSES:
+            errors.append("An order completed by in-app quality release cannot be reopened by import")
         if status not in ORDER_STATUSES:
             errors.append(f"status must be one of: {', '.join(sorted(ORDER_STATUSES))}")
         else:
@@ -1061,6 +1089,137 @@ async def _reconcile_erp_csv(
         session.add_all(quality_releases)
     await session.commit()
     return {**result, "imported": imported, "batch_id": batch.id}
+
+
+def require_named_quality_actor(actor_id: str | None) -> str:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required for quality actions")
+    if not configured_release_codes():
+        raise HTTPException(409, "The factory must configure approved quality release codes")
+    return actor_id
+
+
+def inspection_hold(order: WorkOrder | None) -> datetime:
+    if order is None:
+        raise HTTPException(404, "Work order was not found")
+    if order.current_stage != INSPECTION_STAGE or order.status != "QUALITY_HOLD" or not order.quality_hold_since:
+        raise HTTPException(409, "The work order must have a timestamped hold at Quality Inspection")
+    return order.quality_hold_since.replace(tzinfo=timezone.utc)
+
+
+def inspection_view(inspection: QualityInspection) -> dict:
+    return {
+        "inspection_id": inspection.id,
+        "inspected_at": utc_timestamp(inspection.inspected_at),
+        "actor_id": inspection.actor_id,
+        "reference": inspection.reference,
+        "passed": inspection.passed,
+        "release_batch_id": inspection.release_batch_id,
+    }
+
+
+@app.get("/api/admin/quality/inspections")
+async def list_inspections(
+    wo_number: Annotated[str, Query(min_length=1, max_length=40)],
+    actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
+    require_named_quality_actor(actor_id)
+    order = await session.scalar(select(WorkOrder).where(func.lower(WorkOrder.wo_number) == wo_number.strip().lower()))
+    if order is None:
+        raise HTTPException(404, "Work order was not found")
+    held_at = order.quality_hold_since if order.status == "QUALITY_HOLD" and order.current_stage == INSPECTION_STAGE else None
+    inspections = list(await session.scalars(select(QualityInspection).where(
+        QualityInspection.order_id == order.id,
+    ).order_by(QualityInspection.inspected_at.desc(), QualityInspection.id.desc()).limit(20)))
+    latest = inspections[0] if inspections else None
+    releasable = latest and latest.passed and held_at and utc_timestamp(latest.hold_started_at) == utc_timestamp(held_at)
+    return {
+        "wo_number": order.wo_number, "stage": order.current_stage, "status": order.status,
+        "can_inspect": held_at is not None, "release_codes": sorted(configured_release_codes()),
+        "releasable_inspection_id": latest.id if releasable else None,
+        "items": [inspection_view(inspection) for inspection in inspections],
+    }
+
+
+@app.post("/api/admin/quality/inspections")
+async def record_inspection(
+    request: InspectionRequest, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_named_quality_actor(actor_id)
+    await factory_import.lock_factory(session, write=True)
+    order = await session.scalar(select(WorkOrder).where(func.lower(WorkOrder.wo_number) == request.wo_number.strip().lower()))
+    held_at = inspection_hold(order)
+    now = datetime.now(timezone.utc)
+    if now <= held_at:
+        raise HTTPException(409, "Inspection must take place after the recorded hold")
+    previous = await session.scalar(select(QualityInspection).where(
+        QualityInspection.order_id == order.id, QualityInspection.hold_started_at == held_at,
+        QualityInspection.reference == request.reference,
+    ))
+    if previous:
+        if previous.passed != request.passed:
+            raise HTTPException(409, "Inspection reference already has a different result for this hold")
+        return inspection_view(previous)
+    inspection = QualityInspection(
+        order_id=order.id, hold_started_at=held_at, inspected_at=now, actor_id=actor,
+        reference=request.reference, passed=request.passed,
+    )
+    session.add(inspection)
+    await session.commit()
+    return inspection_view(inspection)
+
+
+@app.post("/api/admin/quality/releases")
+async def approve_inspection_release(
+    request: InspectionApproval, actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
+    actor = require_named_quality_actor(actor_id)
+    code = factory_code(request.code.strip(), 64)
+    if code not in configured_release_codes():
+        raise HTTPException(422, "Choose a factory-approved quality release code")
+    await factory_import.lock_factory(session, write=True)
+    inspection = await session.get(QualityInspection, request.inspection_id)
+    if inspection is None:
+        raise HTTPException(404, "Inspection was not found")
+    order = await session.get(WorkOrder, inspection.order_id)
+    if inspection.release_batch_id:
+        released = await session.get(QualityRelease, (order.id, inspection.release_batch_id))
+        if released.code != code:
+            raise HTTPException(409, "Inspection already has a different approved release code")
+        return {**inspection_view(inspection), "resulting_status": released.resulting_status, "release_code": code}
+    held_at = inspection_hold(order)
+    if not inspection.passed or inspection.hold_started_at.replace(tzinfo=timezone.utc) != held_at:
+        raise HTTPException(409, "A passing inspection from the current hold is required")
+    latest = await session.scalar(select(QualityInspection.id).where(
+        QualityInspection.order_id == order.id, QualityInspection.hold_started_at == held_at,
+    ).order_by(QualityInspection.inspected_at.desc(), QualityInspection.id.desc()).limit(1))
+    if latest != inspection.id:
+        raise HTTPException(409, "Use the latest inspection recorded for this hold")
+    part = await session.get(Part, order.part_id)
+    route = part.process_route or default_route(part.requires_machining)
+    if INSPECTION_STAGE not in route:
+        raise HTTPException(409, "Quality Inspection must be present on the registered route")
+    next_stage = next(iter(route[route.index(INSPECTION_STAGE) + 1:]), None)
+    if next_stage and next_stage in (order.stage_transfers or {}):
+        raise HTTPException(409, "Use the ERP transfer workflow when the next stage is at another plant")
+    now = datetime.now(timezone.utc)
+    batch = factory_import.ImportBatch(
+        id=str(uuid.uuid4()), source="quality", actor_id=actor, received_at=now, source_timestamp=now,
+    )
+    factory_import.finish_batch(session, batch, 0, 1, 0, [])
+    await session.flush()
+    order.status = "QUEUED" if next_stage else "COMPLETED"
+    order.current_stage = next_stage or INSPECTION_STAGE
+    order.queue_entered_at = now if next_stage else None
+    order.quality_hold_since = None
+    order.locked_resource_id = None
+    order.locked_until_hour = 0
+    inspection.release_batch_id = batch.id
+    session.add(QualityRelease(
+        order_id=order.id, import_batch_id=batch.id, code=code, released_at=now, resulting_status=order.status,
+    ))
+    await session.commit()
+    return {**inspection_view(inspection), "resulting_status": order.status, "release_code": code}
 
 
 @app.post("/api/import/resources")

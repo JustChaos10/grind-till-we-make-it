@@ -472,6 +472,167 @@ function ScheduleArchive() {
   )
 }
 
+type InspectionHistory = {
+  wo_number: string
+  stage: string
+  status: string
+  can_inspect: boolean
+  release_codes: string[]
+  releasable_inspection_id: string | null
+  items: {
+    inspection_id: string
+    reference: string
+    actor_id: string
+    passed: boolean
+    release_batch_id: string | null
+  }[]
+}
+
+function QualityInspections() {
+  const action = useAction<InspectionHistory>()
+  const [order, setOrder] = useState('')
+  const [reference, setReference] = useState('')
+  const [result, setResult] = useState('')
+  const [code, setCode] = useState('')
+  const [history, setHistory] = useState<InspectionHistory | null>(null)
+  const path = '/api/admin/quality/inspections'
+
+  async function load(write?: () => Promise<unknown>) {
+    const updated = await action.run(async () => {
+      if (write) await write()
+      return api<InspectionHistory>(`${path}?wo_number=${encodeURIComponent(order.trim())}`)
+    })
+    setHistory(updated ?? null)
+    if (updated) {
+      setReference('')
+      setResult('')
+      setCode('')
+    }
+  }
+
+  function record() {
+    return load(() =>
+      api(
+        path,
+        jsonRequest('POST', {
+          wo_number: order.trim(),
+          reference: reference.trim(),
+          passed: result === 'pass',
+        }),
+      ),
+    )
+  }
+
+  function release() {
+    return load(() =>
+      api(
+        '/api/admin/quality/releases',
+        jsonRequest('POST', {
+          inspection_id: history?.releasable_inspection_id,
+          code,
+        }),
+      ),
+    )
+  }
+
+  return (
+    <section aria-labelledby="quality-heading">
+      <h2 id="quality-heading">Quality inspections</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void load()
+        }}
+      >
+        <label>
+          Work order number
+          <input
+            disabled={action.busy}
+            maxLength={40}
+            required
+            value={order}
+            onChange={(event) => {
+              setOrder(event.target.value)
+              setHistory(null)
+              action.clear()
+            }}
+          />
+        </label>
+        <button disabled={!order.trim() || action.busy}>Find work order</button>
+      </form>
+      <Feedback {...action}>
+        {history && (
+          <p>
+            {history.wo_number} · {history.stage} · {history.status}
+          </p>
+        )}
+      </Feedback>
+      {history?.can_inspect && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void record()
+          }}
+        >
+          <fieldset disabled={action.busy}>
+            <legend>Record an inspection</legend>
+            <label>
+              Inspection reference
+              <input
+                maxLength={120}
+                required
+                value={reference}
+                onChange={(event) => setReference(event.target.value)}
+              />
+            </label>
+            <label>
+              Result
+              <select required value={result} onChange={(event) => setResult(event.target.value)}>
+                <option value="">Choose a result</option>
+                <option value="pass">Pass</option>
+                <option value="fail">Fail</option>
+              </select>
+            </label>
+            <button disabled={!reference.trim() || !result}>Record inspection</button>
+          </fieldset>
+        </form>
+      )}
+      {history?.items.length ? (
+        <ul aria-label="Recent inspections">
+          {history.items.map((item) => (
+            <li key={item.inspection_id}>
+              {item.reference} · {item.passed ? 'Pass' : 'Fail'} · {item.actor_id}
+              {item.release_batch_id && ' · Released'}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {history?.releasable_inspection_id && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void release()
+          }}
+        >
+          <fieldset disabled={action.busy}>
+            <legend>Approve the latest passing inspection</legend>
+            <label>
+              Release code
+              <select required value={code} onChange={(event) => setCode(event.target.value)}>
+                <option value="">Choose an approved code</option>
+                {history.release_codes.map((code) => (
+                  <option key={code}>{code}</option>
+                ))}
+              </select>
+            </label>
+            <button disabled={!code}>Approve quality release</button>
+          </fieldset>
+        </form>
+      )}
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -485,6 +646,7 @@ export default function Admin() {
         <ImportRejections batchId={batchId} setBatchId={setBatchId} />
         <ScheduleRetention />
         <ScheduleArchive />
+        <QualityInspections />
       </div>
     </main>
   )
