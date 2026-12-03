@@ -51,6 +51,7 @@ ADMIN_ROUTES = {
     ("POST", "/api/admin/quality/releases"),
     ("GET", "/api/admin/schedule-retention"),
     ("POST", "/api/admin/schedule-retention"),
+    ("POST", "/api/admin/schedule-expiration"),
     ("POST", "/api/import/erp-csv"),
     ("POST", "/api/import/erp-csv/preview"),
     ("POST", "/api/import/erp-feed"),

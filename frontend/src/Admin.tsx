@@ -13,6 +13,11 @@ type AdminResult = {
   items?: unknown[]
 }
 
+type ScheduleExpirationResult = AdminResult & {
+  applied: boolean
+  preview_token: string | null
+}
+
 const pageSize = 50
 const importTypes = {
   erp: { label: 'ERP CSV', path: '/api/import/erp-csv' },
@@ -397,6 +402,74 @@ function ScheduleRetention() {
           {mode !== 'list' && action.result.has_more && <p>More schedules match this cutoff.</p>}
         </>
       )}
+    </section>
+  )
+}
+
+function ScheduleExpiration() {
+  const action = useAction<ScheduleExpirationResult>()
+  const [cutoff, setCutoff] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const previewToken = action.result?.preview_token
+
+  async function request(token?: string) {
+    if (!cutoff.trim() || (token && !confirmed)) return
+    setConfirmed(false)
+    await action.run(() =>
+      api<ScheduleExpirationResult>(
+        '/api/admin/schedule-expiration',
+        jsonRequest('POST', { archived_through: cutoff.trim(), preview_token: token }),
+      ),
+    )
+  }
+
+  return (
+    <section aria-labelledby="expiration-heading">
+      <h2 id="expiration-heading">Permanent schedule expiration</h2>
+      <fieldset disabled={action.busy}>
+        <label>
+          Archive cutoff with UTC offset
+          <input
+            value={cutoff}
+            maxLength={64}
+            placeholder="2026-01-15T14:30:00Z"
+            onChange={(event) => {
+              setCutoff(event.target.value)
+              setConfirmed(false)
+              action.clear()
+            }}
+          />
+        </label>
+        <button disabled={!cutoff.trim()} onClick={() => void request()}>
+          Preview permanent deletion
+        </button>
+        <label className="admin-confirm">
+          <input
+            type="checkbox"
+            disabled={!previewToken}
+            checked={confirmed}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          I confirm permanent deletion of the schedules in this preview.
+        </label>
+        <button
+          disabled={!previewToken || !confirmed}
+          onClick={() => {
+            if (previewToken) void request(previewToken)
+          }}
+        >
+          Permanently delete previewed schedules
+        </button>
+      </fieldset>
+      <Feedback {...action}>
+        {action.result && (
+          <p>
+            {action.result.items?.length ?? 0} schedules{' '}
+            {action.result.applied ? 'permanently deleted' : 'eligible for deletion'}.
+          </p>
+        )}
+      </Feedback>
+      {action.result && <ResultDetails value={action.result.items} />}
     </section>
   )
 }
@@ -850,6 +923,7 @@ export default function Admin() {
         <ImportForm onBatch={setBatchId} />
         <ImportRejections batchId={batchId} setBatchId={setBatchId} />
         <ScheduleRetention />
+        <ScheduleExpiration />
         <ScheduleArchive />
         <ScheduleDispatch />
         <QualityInspections />

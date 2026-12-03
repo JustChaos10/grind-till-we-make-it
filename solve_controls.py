@@ -18,6 +18,8 @@ from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from models import SolveRequest
 
+EXPIRED_SCHEDULE_RECEIPT = {"schedule_history_expired": True}
+
 
 class SolvePool:
     """No queued jobs; cancellation never releases a still-running native job."""
@@ -85,4 +87,6 @@ async def claim_request(session, key: str | None, payload: dict) -> SolveRequest
     record = (await session.scalars(select(SolveRequest).where(SolveRequest.key_hash == key_hash))).one()
     if record.payload_hash != payload_hash:
         raise HTTPException(409, "Idempotency-Key was already used for a different scheduling request")
+    if record.response == EXPIRED_SCHEDULE_RECEIPT:
+        raise HTTPException(410, "The saved schedule from this request has expired")
     return record

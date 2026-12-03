@@ -52,7 +52,7 @@ it('requires a positive retention preview and clears confirmation when the cutof
   const request = vi.mocked(api)
   request.mockResolvedValue({ items: [{ id: 'saved-one' }], has_more: false })
   render(<Admin />)
-  const cutoff = screen.getByLabelText(/cutoff with utc offset/i)
+  const cutoff = screen.getByLabelText('Cutoff with UTC offset')
   const preview = screen.getByRole('button', { name: 'Preview archive by creation date' })
   const approve = screen.getByRole('checkbox', { name: /Archive an eligible batch/ })
   const apply = screen.getByRole('button', { name: 'Archive eligible batch' })
@@ -71,6 +71,31 @@ it('requires a positive retention preview and clears confirmation when the cutof
   expect(request.mock.calls[2]?.[1]?.body).toBe(
     JSON.stringify({ created_through: '2026-02-02T00:00:00Z', apply: true, limit: 50 }),
   )
+})
+
+it('deletes only the batch the administrator previewed and confirmed', async () => {
+  const request = vi.mocked(api)
+  request
+    .mockResolvedValueOnce({ items: [{ id: 'archived-schedule' }], preview_token: 'preview-hash' })
+    .mockResolvedValueOnce({ items: [{ id: 'archived-schedule' }], applied: true })
+  render(<Admin />)
+  const cutoff = '2025-01-01T00:00:00Z'
+  fireEvent.change(screen.getByLabelText('Archive cutoff with UTC offset'), {
+    target: { value: cutoff },
+  })
+  const confirm = screen.getByRole('checkbox', { name: /confirm permanent deletion/ })
+  const apply = screen.getByRole('button', { name: 'Permanently delete previewed schedules' })
+  expect(confirm).toBeDisabled()
+  fireEvent.click(screen.getByRole('button', { name: 'Preview permanent deletion' }))
+  await screen.findByText('1 schedules eligible for deletion.')
+  expect(apply).toBeDisabled()
+  fireEvent.click(confirm)
+  fireEvent.click(apply)
+  await screen.findByText('1 schedules permanently deleted.')
+  expect(request.mock.calls[1]?.[1]?.body).toBe(
+    JSON.stringify({ archived_through: cutoff, preview_token: 'preview-hash' }),
+  )
+  expect(apply).toBeDisabled()
 })
 
 it('records an inspection and approves the passing result for the current hold', async () => {

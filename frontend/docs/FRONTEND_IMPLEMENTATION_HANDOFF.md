@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Named administrators can permanently delete an eligible archived batch from `/admin` when the factory enables an expiration age. Confirmation applies only to the previewed batch. Released plans and referenced scenario comparisons stay available, and expiration leaves a named lifecycle event. The factory owner still needs to approve the age before enabling the setting. [Retention and expiration](../../README.md#api)
+
 - Named administrators can preview and apply a lot split from `/admin` for an imported order or existing set of lots that has not started production. The operation keeps the total quantity and previous order references, records the administrator, and rejects a stale preview. Verified with 158 backend and 90 frontend tests, Ruff, frontend lint and build, and an isolated SQLite migration upgrade, downgrade, and re-upgrade. In-progress work still requires a plant-approved process for handling consumed material and lot genealogy.
 
 - Bounded dispatch now reports a route-based objective lower bound and the largest possible gap from the delivered score to the optimum. Tests compare the bound to an exact solve with shared capacity for all three objective profiles. [Solver objective](API_CONTRACT_AND_METRICS.md#solver-objective-and-optimality-gap)

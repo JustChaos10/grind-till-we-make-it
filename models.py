@@ -176,13 +176,14 @@ class ScheduleLifecycleEvent(Base):
         Index("ix_schedule_lifecycle_events_version_id", "schedule_version_id", "id"),
         CheckConstraint(
             "(source = 'manual' AND action IN ('archive', 'restore') AND retention_cutoff IS NULL)"
-            " OR (source = 'retention' AND action = 'archive' AND retention_cutoff IS NOT NULL)",
+            " OR (source = 'retention' AND action = 'archive' AND retention_cutoff IS NOT NULL)"
+            " OR (source = 'expiration' AND action = 'expire' AND retention_cutoff IS NOT NULL AND actor_id IS NOT NULL)",
             name="ck_schedule_lifecycle_events_action_source",
         ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
-    schedule_version_id: Mapped[str] = mapped_column(ForeignKey("schedule_versions.id", ondelete="RESTRICT"))
+    schedule_version_id: Mapped[str] = mapped_column(String(80))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     action: Mapped[str] = mapped_column(String(16))
     source: Mapped[str] = mapped_column(String(16))

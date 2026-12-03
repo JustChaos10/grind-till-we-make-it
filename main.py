@@ -54,6 +54,7 @@ from solver import (
     uses_continuous_furnace,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
+from schedule_expiration import expiration_policy_days, expire_schedule_batch
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
@@ -90,6 +91,7 @@ def configured_planning_grid() -> PlanningGrid:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
+    expiration_policy_days()
     admin_accounts = configured_accounts()
     validate_observation_credentials(admin_accounts)
     erp_feed = configured_erp_feed()
@@ -145,6 +147,11 @@ class ScheduleRetentionRequest(StrictModel):
     created_through: str = Field(min_length=1, max_length=64)
     apply: bool = False
     limit: int = Field(default=50, ge=1, le=200)
+
+
+class ScheduleExpirationRequest(StrictModel):
+    archived_through: str = Field(min_length=1, max_length=64)
+    preview_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class SeedResponse(StrictModel):
@@ -692,6 +699,17 @@ async def schedule_retention_batch(
     """Preview or archive one batch without removing saved operations."""
     cutoff = factory_import.parse_timestamp(request.created_through, "created_through")
     return await archive_retention_batch(session, cutoff, apply=request.apply, limit=request.limit, actor_id=actor_id)
+
+
+@app.post("/api/admin/schedule-expiration")
+async def schedule_expiration(
+    request: ScheduleExpirationRequest, session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to expire schedules")
+    cutoff = factory_import.parse_timestamp(request.archived_through, "archived_through")
+    return await expire_schedule_batch(session, cutoff, request.preview_token, actor_id)
 
 
 async def archive_retention_batch(
