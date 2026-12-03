@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Planners can now pin up to 100 operations or freeze up to 3,000 operations. Requests with more than 20 placements use bounded dispatch. API checks preserved a full 3,000-operation plan and 100 explicit placements, and rejected oversized requests. [Operation pin and freeze contract](API_CONTRACT_AND_METRICS.md#operation-pins)
+
 - Signed-in planners, reviewers, and administrators can switch to the HTTPS workspaces explicitly linked to their local account. Each destination still checks its own account and permissions. Verified with 153 backend tests, 89 frontend tests, Ruff, frontend lint, and the production build. Factory ingress acceptance remains open. [Workspace access](../../docs/PLANNER_WEB_ACCESS.md)
 
 - Named administrators can release a current optimizer schedule to a configured ERP or MES adapter and review execution receipts. The feed serves an immutable operation manifest, and source-bound adapters can submit idempotent updates. Migration `0023_schedule_dispatch` keeps release history when a plan is archived. Verified with 147 backend tests, 88 frontend tests, Ruff, frontend lint, and the production build. The live adapter and end-to-end dispatch still need factory acceptance. [Dispatch setup](../../README.md#schedule-dispatch-and-execution-updates)

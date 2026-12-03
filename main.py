@@ -66,8 +66,9 @@ ERP_SYNC_LOCK = 449010103323
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
-MAX_OPERATION_PINS = 20
-MAX_FREEZE_OPERATIONS = 1_000
+MAX_OPERATION_PINS = 100
+MAX_FREEZE_OPERATIONS = 3_000
+CP_SAT_PIN_LIMIT = 20
 CYCLE_TIME_COLUMNS = {
     "Molding": "molding_cycle_mins",
     "Debinding": "debinding_cycle_mins",
@@ -1851,7 +1852,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         continuous_ids = {resource.id for resource in resources if continuous_feed(resource) is not None}
         pin_provenance, pins = await _load_operation_pins(session, request, input_snapshot_id, grid, continuous_ids)
         try:
-            use_dispatch = len(pins) > MAX_OPERATION_PINS or await solve_pool.run(
+            use_dispatch = len(pins) > CP_SAT_PIN_LIMIT or await solve_pool.run(
                 lambda: uses_continuous_furnace(specs, resources, part_map)
                 or exceeds_cp_sat_model_budget(specs, resources, part_map),
             )

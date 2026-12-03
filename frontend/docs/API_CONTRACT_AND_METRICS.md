@@ -305,13 +305,13 @@ gap. Saved schedules retain the original solver provenance.
 
 ### Operation pins
 
-`POST /api/schedule/optimize` accepts `pin_operation_ids` with up to 20 distinct
+`POST /api/schedule/optimize` accepts `pin_operation_ids` with up to 100 distinct
 IDs from one saved FIFO or optimized schedule. The saved run must have the same
 input fingerprint as the current factory. Pins keep the machine and both hours
 for the selected operations in the proposed schedule. Selecting any sintering
 operation includes all members of its saved furnace cycle. The proposed run
 keeps the cycle's membership, furnace, start and end. Each member counts toward
-the 20-operation limit. The FIFO comparison run uses its regular rules.
+the 100-operation limit. The FIFO comparison run uses its regular rules.
 A rejected run saves neither schedule. Saved proposed schedules record the
 source run and the requested operation IDs, including expanded furnace cycles,
 under `operation_pins`.
@@ -320,12 +320,12 @@ The same endpoint accepts `freeze_window` with `source_schedule_id` and
 `before_hour`. Send elapsed hours using the source schedule's 1-, 5-, or 15-minute
 increments. The cutoff must be positive and at most 1,000 hours. The optimizer pins every operation
 whose start hour is strictly below the cutoff. A batch whose start falls before
-the cutoff is preserved in full. The window must contain 1 to 1,000 operations.
+the cutoff is preserved in full. The window must contain 1 to 3,000 operations.
 The same input fingerprint requirement applies. Send either `freeze_window` or a
 nonempty `pin_operation_ids` array. Saved proposed schedules also record the cutoff
 as `operation_pins.freeze_before_hour`.
 
-If the estimated model exceeds the CP-SAT budget or the request freezes more than 20 operations, a run uses
+If the estimated model exceeds the CP-SAT budget or the request pins or freezes more than 20 operations, a run uses
 bounded dispatch. It reserves the requested placements, their route predecessors,
 and any furnace cycles they depend on. The optimizer validates the saved source
 against the current inputs and scores it alongside new dispatch candidates. The

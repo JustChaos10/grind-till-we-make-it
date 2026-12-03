@@ -546,10 +546,10 @@ def test_optimize_freezes_complete_cutoff_and_rejects_invalid_windows(client):
             'INSERT INTO scheduled_operations (id, schedule_version_id, work_order_id, resource_id, '
             'stage, start_hour, end_hour, is_late) SELECT ?, schedule_version_id, work_order_id, '
             'resource_id, stage, start_hour, end_hour, is_late FROM scheduled_operations WHERE id = ?',
-            [(f'overflow-{index}', operations[0]['id']) for index in range(999)],
+            [(f'overflow-{index}', operations[0]['id']) for index in range(2999)],
         )
     overflow = client.post(endpoint, json=payload)
-    assert overflow.status_code == 422 and 'more than 1000' in overflow.json()['detail']
+    assert overflow.status_code == 422 and 'more than 3000' in overflow.json()['detail']
     with sqlite3.connect(database) as connection:
         connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1 WHERE id = ?',
                            (operations[0]['work_order_id'],))
@@ -627,10 +627,10 @@ def test_optimize_preserves_a_saved_furnace_cohort_and_enforces_its_limit(client
             'stage, start_hour, end_hour, batch_id, is_late) '
             'SELECT ?, schedule_version_id, work_order_id, resource_id, stage, start_hour, end_hour, batch_id, is_late '
             'FROM scheduled_operations WHERE id = ?',
-            [(f'cycle-overflow-{index}', first['id']) for index in range(19)],
+            [(f'cycle-overflow-{index}', first['id']) for index in range(99)],
         )
     overflow = client.post(endpoint, json={'pin_operation_ids': [first['id']]})
-    assert overflow.status_code == 422 and 'more than 20' in overflow.json()['detail']
+    assert overflow.status_code == 422 and 'more than 100' in overflow.json()['detail']
 
 
 def test_large_schedule_keeps_pins_and_expanded_freeze_windows(client):
@@ -655,10 +655,14 @@ def test_large_schedule_keeps_pins_and_expanded_freeze_windows(client):
                     and row['end_hour'] <= kiln['start_hour']]
     cutoff = sorted(row['start_hour'] for row in source)[30] + 0.25
     frozen = [row for row in source if row['start_hour'] < cutoff]
-    assert 20 < len(frozen) < 1000
+    assert len(frozen) > 20
+    explicit = [row for row in source if row['stage'] == 'Molding'][:100]
+    assert len(explicit) == 100
+    assert client.post(endpoint, json={'pin_operation_ids': [row['id'] for row in explicit] + ['overflow']}).status_code == 422
 
     for payload, requested, retained in (
         ({'pin_operation_ids': [kiln['id']]}, cycle, cycle + predecessors),
+        ({'pin_operation_ids': [row['id'] for row in explicit]}, explicit, explicit),
         ({'freeze_window': {'source_schedule_id': source_id, 'before_hour': cutoff}}, frozen, frozen),
     ):
         response = client.post(endpoint, json=payload)
@@ -682,6 +686,46 @@ def test_large_schedule_keeps_pins_and_expanded_freeze_windows(client):
     invalid = client.post(endpoint, json={'pin_operation_ids': [kiln['id']]})
     assert invalid.status_code == 422
     assert invalid.json()['detail'] == 'The saved pin source failed schedule validation'
+
+
+def test_optimize_can_freeze_three_thousand_operations(client, monkeypatch):
+    import solver
+
+    monkeypatch.setattr(solver, 'CP_SAT_MODEL_UNIT_BUDGET', 0)
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        order_id = connection.execute(
+            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND plant = 'Hoskote' LIMIT 1"
+        ).fetchone()[0]
+        connection.execute("UPDATE work_orders SET status = 'COMPLETED' WHERE id != ?", (order_id,))
+        connection.execute(
+            "UPDATE work_orders SET quantity = 1, status = 'QUEUED', locked_until_hour = 0, "
+            "locked_resource_id = NULL WHERE id = ?", (order_id,),
+        )
+        connection.executemany(
+            "INSERT INTO work_orders (id, wo_number, part_id, plant, quantity, due_date_hours, priority, "
+            "current_stage, status, wip_age_hours, locked_until_hour, stage_transfers) "
+            "SELECT ?, ?, part_id, plant, quantity, due_date_hours, priority, current_stage, status, "
+            "wip_age_hours, locked_until_hour, stage_transfers FROM work_orders WHERE id = ?",
+            [(f'finishing-{index}', f'finishing-{index}', order_id) for index in range(2999)],
+        )
+
+    endpoint = '/api/schedule/optimize'
+    first = client.post(endpoint, json={})
+    assert first.status_code == 200, first.text
+    source_id = first.json()['comparison']['optimized']['schedule_version_id']
+    source = client.get(f'/api/schedules/{source_id}').json()['operations']
+    assert len(source) == 3000
+    cutoff = max(row['start_hour'] for row in source) + 0.25
+    frozen = client.post(endpoint, json={'freeze_window': {'source_schedule_id': source_id, 'before_hour': cutoff}})
+    assert frozen.status_code == 200, frozen.text
+    run = frozen.json()['comparison']['optimized']
+    assert run['dispatch_retained_operations'] == 3000
+    result = client.get(f"/api/schedules/{run['schedule_version_id']}").json()['operations']
+    fields = ('work_order_id', 'resource_id', 'start_hour', 'end_hour')
+    assert {tuple(row[field] for field in fields) for row in result} == {
+        tuple(row[field] for field in fields) for row in source
+    }
 
 
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):

@@ -7,6 +7,9 @@ import { StageQueueHistory } from './StageQueueHistory'
 import { ResourceUtilization } from './ResourceUtilization'
 import type { InputProvenance, Resource, ScenarioModifiers, SolverProvenance } from './types'
 
+const MAX_OPERATION_PINS = 100
+const MAX_FREEZE_OPERATIONS = 3000
+
 type Order = {
   id: string
   wo_number: string
@@ -169,7 +172,7 @@ export function DataDetails({
     canEditPins &&
     pins.length === 0 &&
     freezeOperations.length > 0 &&
-    freezeOperations.length <= 1000 &&
+    freezeOperations.length <= MAX_FREEZE_OPERATIONS &&
     !freezeHasInvalidBatch
   const [referenceId, setReferenceId] = useState('')
   const [definitions, setDefinitions] = useState<Definitions | null>(null)
@@ -558,9 +561,9 @@ export function DataDetails({
           {canPinSchedule && (
             <>
               <p>
-                Pin up to 20 operations from one schedule. The next optimization will preserve each
-                operation’s machine and hours. A furnace batch is pinned as a group and each member
-                counts toward the limit.{' '}
+                Pin up to {MAX_OPERATION_PINS} operations from one schedule. The next optimization
+                will preserve each operation’s machine and hours. A furnace batch is pinned as a
+                group and each member counts toward the limit.{' '}
                 <span role="status">
                   {freezeWindow
                     ? `A freeze before hour ${fmt(freezeWindow.beforeHour)} is selected.`
@@ -596,8 +599,8 @@ export function DataDetails({
                     ? 'Clear individual pins in the optimizer to set a freeze window.'
                     : validCutoff
                       ? `${freezeOperations.length} operations start before the cutoff.${
-                          freezeOperations.length > 1000
-                            ? ' Select an earlier cutoff to include at most 1,000.'
+                          freezeOperations.length > MAX_FREEZE_OPERATIONS
+                            ? ` Select an earlier cutoff to include at most ${fmt(MAX_FREEZE_OPERATIONS, 0)}.`
                             : ''
                         }${
                           freezeHasInvalidBatch
@@ -671,7 +674,7 @@ export function DataDetails({
                                 !canEditPins ||
                                 freezeWindow !== null ||
                                 (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
-                                pins.length + missing > 20
+                                pins.length + missing > MAX_OPERATION_PINS
                               }
                               onClick={() =>
                                 onTogglePin(
