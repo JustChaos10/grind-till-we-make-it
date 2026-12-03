@@ -53,7 +53,7 @@ with sync_playwright() as p:
             raise AssertionError(f'Unexpected API request: {path}')
     initial_page.route('**/api/**', route_initial)
     initial_page.goto(os.environ.get('INDOFLOW_FRONTEND_URL', 'http://127.0.0.1:5187'), wait_until='networkidle')
-    expect(initial_page.get_by_role('heading', name='Connect to the factory demo')).to_be_visible()
+    expect(initial_page.get_by_role('heading', name='Connect to the IndoFlow API')).to_be_visible()
     expect(initial_page.get_by_role('alert')).to_contain_text('Synthetic initial API failure')
     failures = check('Initial API failure welcome state', initial_page.locator('.welcome-panel'))
     failures += check('Initial API failure alert', initial_page.get_by_role('alert'))
@@ -109,7 +109,7 @@ with sync_playwright() as p:
         control = page.get_by_role('button', name=label, exact=True)
         control.hover()
         failures += check(f'Flow board control hover: {label}', control)
-    page.get_by_role('button', name='About Molding').focus()
+    page.get_by_role('button', name='Help for Molding').focus()
     failures += check('Stage help detail', page.locator('#stage-help-detail'))
     page.keyboard.press('Escape')
     fail_path = '/api/flow-board'
@@ -157,14 +157,14 @@ with sync_playwright() as p:
         control = page.get_by_label(control_name, exact=True)
         expect(control).to_have_attribute('aria-invalid', 'true')
     failures += check('Scenario field validation errors', page.locator('.scenario-controls'))
-    for selector in ('#machine-down', '#rush-order'):
-        control = page.locator(selector)
+    for selector in ('[id^="machine-down-"]', '[id^="rush-order-"]'):
+        control = page.locator(selector).first
         border = control.locator('..').evaluate("e => getComputedStyle(e).borderTopWidth")
         if border != '2px':
             raise AssertionError(f'{selector}: expected a visible error border, got {border}')
     page.screenshot(path='docs/screenshots/scenario-validation-errors.png', full_page=True)
-    for selector in ('#machine-down', '#rush-order'):
-        control = page.locator(selector)
+    for selector in ('[id^="machine-down-"]', '[id^="rush-order-"]'):
+        control = page.locator(selector).first
         control.select_option(index=1)
         expect(control).to_have_attribute('aria-invalid', 'false')
         border = control.locator('..').evaluate("e => getComputedStyle(e).borderTopWidth")

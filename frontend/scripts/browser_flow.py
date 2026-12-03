@@ -117,7 +117,7 @@ with sync_playwright() as playwright:
         if width == 320:
             page.screenshot(path='docs/screenshots/board-320-help.png', full_page=True)
     page.set_viewport_size({'width': 1280, 'height': 800})
-    help_button = page.get_by_role('button', name='About Molding')
+    help_button = page.get_by_role('button', name='Help for Molding')
     help_button.focus()
     expect(help_button).to_have_attribute('aria-expanded', 'true')
     page.keyboard.press('Space')
@@ -151,7 +151,8 @@ with sync_playwright() as playwright:
     page.get_by_role('button', name='Dismiss').click()
     expect(page.get_by_text('The latest optimization failed. Showing the last successful result.')).to_be_visible()
     fail_run = ''
-    page.get_by_role('button', name='Run optimization').click()
+    # After a failure the action is labelled as a retry.
+    page.get_by_role('button', name='Retry optimization').click()
     expect(page.get_by_text('The latest optimization failed. Showing the last successful result.')).to_have_count(0)
     check_document_width(page)
     page.set_viewport_size({'width': 390, 'height': 844})
@@ -292,7 +293,7 @@ with sync_playwright() as playwright:
     touch_page = touch_context.new_page()
     touch_page.route('**/api/**', route_api)
     touch_page.goto(BASE, wait_until='networkidle')
-    touch_help = touch_page.get_by_role('button', name='About Molding')
+    touch_help = touch_page.get_by_role('button', name='Help for Molding')
     touch_help.tap()
     expect(touch_help).to_have_attribute('aria-expanded', 'true')
     expect(touch_page.get_by_text('Molding forms parts from feedstock.', exact=False)).to_be_visible()
