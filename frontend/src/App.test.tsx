@@ -1092,6 +1092,78 @@ describe('frontend data states', () => {
     })
   })
 
+  it('pins a timeline operation and sends its saved operation ID with the next run', async () => {
+    const operation = makeOperations(1)[0]
+    const metrics = {
+      late_orders: 0,
+      avg_wip_age_hours: 10,
+      throughput: 1,
+      throughput_horizon_hours: 168,
+      furnace_batch_efficiency_pct: 0,
+      makespan_hours: 1,
+      bottleneck_resource_id: null,
+      resource_busy_hours: {},
+      weighted_tardiness_hours: 0,
+    }
+    const optimizeBodies: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input)
+      if (path.endsWith('/api/schedule/optimize')) optimizeBodies.push(String(init?.body))
+      const body = path.endsWith('/api/flow-board')
+        ? { ...emptyBoard, total_wip_orders: 1 }
+        : path.endsWith('/api/catalog')
+          ? makeCatalog()
+          : path.endsWith('/api/schedule/optimize')
+            ? {
+                comparison: {
+                  baseline: { ...metrics, schedule_version_id: 'baseline-1' },
+                  optimized: { ...metrics, schedule_version_id: 'proposed-1' },
+                  delta: {
+                    late_orders: 0,
+                    avg_wip_age_hours: 0,
+                    throughput: 0,
+                    furnace_batch_efficiency_pct: 0,
+                  },
+                },
+                gantt: { baseline: [operation], optimized: [operation] },
+                why_late: { baseline: [], optimized: [] },
+              }
+            : path.endsWith('/api/schedules/proposed-1')
+              ? {
+                  operations: [
+                    {
+                      id: 'saved-op-7',
+                      work_order_id: operation.work_order_id,
+                      resource_id: operation.resource_id,
+                      stage: operation.stage,
+                      start_hour: operation.start_hour,
+                      end_hour: operation.end_hour,
+                      batch_id: null,
+                      modeled_wait_hours: 0,
+                    },
+                  ],
+                }
+              : { message: 'ok' }
+      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
+    await screen.findByText('Proposed model schedule ready')
+    fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
+    )
+    expect(
+      await screen.findByText('Pinned. The next optimization keeps this machine and time.'),
+    ).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove pin' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: /^Run optimization$/ }))
+    await waitFor(() => expect(optimizeBodies).toHaveLength(2))
+    expect(JSON.parse(optimizeBodies[1]).pin_operation_ids).toEqual(['saved-op-7'])
+  })
+
   it('posts one optimizer request and labels the API result as a proposed schedule', async () => {
     let finishOptimize: ((response: Response) => void) | undefined
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {

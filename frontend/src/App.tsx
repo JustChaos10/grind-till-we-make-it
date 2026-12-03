@@ -90,6 +90,26 @@ const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = 
 type Page = 'board' | 'optimizer' | 'scenario'
 // The founder demo uses the compact synthetic profile, sized for the exact CP-SAT model.
 const DEMO_SEED_PATH = '/api/seed?only_safe=true&profile=compact'
+const MAX_OPERATION_PINS = 100
+
+/** Add a pin group, or remove it when every member is already pinned. */
+function togglePinGroup(current: OperationPin[], group: OperationPin[]) {
+  const selected = new Set(current.map((item) => item.id))
+  const additions = group.filter((item) => !selected.has(item.id))
+  if (additions.length > 0) return [...current, ...additions]
+  const groupIds = new Set(group.map((item) => item.id))
+  return current.filter((item) => !groupIds.has(item.id))
+}
+
+const samePlacement = (
+  a: Pick<OperationPin, 'work_order_id' | 'stage' | 'resource_id' | 'start_hour' | 'end_hour'>,
+  b: Pick<OperationPin, 'work_order_id' | 'stage' | 'resource_id' | 'start_hour' | 'end_hour'>,
+) =>
+  a.work_order_id === b.work_order_id &&
+  a.stage === b.stage &&
+  a.resource_id === b.resource_id &&
+  Math.abs(a.start_hour - b.start_hour) < 1e-6 &&
+  Math.abs(a.end_hour - b.end_hour) < 1e-6
 const FACTORY_READ_TIMEOUT_MS = 20_000
 
 function ObjectiveSelect({
@@ -199,6 +219,8 @@ function App() {
     Partial<Record<ObjectiveProfile, { snapshot: string; fingerprint: string }>>
   >({})
   const [operationPins, setOperationPins] = useState<OperationPin[]>([])
+  const [timelinePinStatus, setTimelinePinStatus] = useState('')
+  const savedOperations = useRef(new Map<string, Omit<OperationPin, 'scheduleId'>[]>())
   const [freezeWindow, setFreezeWindow] = useState<FreezeWindow | null>(null)
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
   const [optimizationSnapshotStale, setOptimizationSnapshotStale] = useState(false)
@@ -395,6 +417,59 @@ function App() {
     [optimization, scheduleTab],
   )
   const maxHour = scheduleEndHour(shownOperations)
+  const timelineScheduleId = optimization?.comparison[scheduleTab].schedule_version_id ?? null
+  const timelinePinBlocked = !timelineScheduleId
+    ? 'This result has no saved run to pin from.'
+    : busy !== null
+      ? 'Wait for the current request to finish.'
+      : operationPins.length > 0 && operationPins[0].scheduleId !== timelineScheduleId
+        ? 'Existing pins come from another saved run. Clear them in the optimizer first.'
+        : null
+
+  async function toggleTimelinePin(
+    operation: Pick<
+      OperationPin,
+      'work_order_id' | 'stage' | 'resource_id' | 'start_hour' | 'end_hour'
+    >,
+  ) {
+    const scheduleId = timelineScheduleId
+    if (!scheduleId || timelinePinBlocked) return
+    try {
+      let rows = savedOperations.current.get(scheduleId)
+      if (!rows) {
+        const detail = await api<{ operations: Omit<OperationPin, 'scheduleId'>[] }>(
+          `/api/schedules/${encodeURIComponent(scheduleId)}`,
+        )
+        rows = detail.operations
+        savedOperations.current.set(scheduleId, rows)
+      }
+      const match = rows.find((row) => samePlacement(row, operation))
+      if (!match) {
+        setTimelinePinStatus('This operation is not in the saved run. Run optimization again.')
+        return
+      }
+      const cycle = furnaceCycleKey(match)
+      const group = (cycle ? rows.filter((row) => furnaceCycleKey(row) === cycle) : [match]).map(
+        (row) => ({ ...row, scheduleId }),
+      )
+      const removing = group.every((member) => operationPins.some((pin) => pin.id === member.id))
+      const added = group.filter((member) => !operationPins.some((pin) => pin.id === member.id))
+      if (!removing && operationPins.length + added.length > MAX_OPERATION_PINS) {
+        setTimelinePinStatus(`Pin up to ${MAX_OPERATION_PINS} operations from one saved run.`)
+        return
+      }
+      setOperationPins((current) => togglePinGroup(current, group))
+      setTimelinePinStatus(
+        removing
+          ? 'Pin removed.'
+          : group.length > 1
+            ? `Pinned the whole furnace batch (${group.length} lots). The next run keeps its furnace and times.`
+            : 'Pinned. The next optimization keeps this machine and time.',
+      )
+    } catch (e) {
+      setTimelinePinStatus(e instanceof Error ? e.message : 'Could not load the saved run.')
+    }
+  }
   const optimizationChanges = useMemo(
     () =>
       optimization
@@ -1340,6 +1415,21 @@ function App() {
                       maxHour={maxHour}
                       provenance={optimization.comparison.optimized.provenance}
                       focusWorkOrderRequest={focusWorkOrderRequest}
+                      pinAction={
+                        readOnly
+                          ? undefined
+                          : {
+                              isPinned: (operation) =>
+                                operationPins.some(
+                                  (pin) =>
+                                    pin.scheduleId === timelineScheduleId &&
+                                    samePlacement(pin, operation),
+                                ),
+                              onToggle: (operation) => void toggleTimelinePin(operation),
+                              disabledReason: timelinePinBlocked,
+                              status: timelinePinStatus,
+                            }
+                      }
                     />
                   </section>
                   <section className="panel late-panel">
@@ -2051,15 +2141,7 @@ function App() {
               freezeWindow={freezeWindow}
               canEditPins={!readOnly && !busy && !optimizationFailed}
               onSetFreezeWindow={setFreezeWindow}
-              onTogglePin={(group) =>
-                setOperationPins((current) => {
-                  const selected = new Set(current.map((item) => item.id))
-                  const additions = group.filter((item) => !selected.has(item.id))
-                  if (additions.length > 0) return [...current, ...additions]
-                  const groupIds = new Set(group.map((item) => item.id))
-                  return current.filter((item) => !groupIds.has(item.id))
-                })
-              }
+              onTogglePin={(group) => setOperationPins((current) => togglePinGroup(current, group))}
               onOpenOptimizer={() => navigateTo('optimizer')}
             />
           )}

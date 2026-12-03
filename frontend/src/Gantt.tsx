@@ -123,11 +123,19 @@ export function Gantt({
   maxHour,
   provenance,
   focusWorkOrderRequest,
+  pinAction,
 }: {
   operations: Operation[]
   maxHour: number
   provenance?: InputProvenance | null
   focusWorkOrderRequest?: { order: string; sequence: number }
+  /** Lets the optimizer pin the selected placement for the next run. */
+  pinAction?: {
+    isPinned: (operation: Operation) => boolean
+    onToggle: (operation: Operation) => void
+    disabledReason?: string | null
+    status?: string
+  }
 }) {
   const emptyFilters = { stage: '', plant: '', resource: '', order: '', status: '' }
   const [filterState, setFilterState] = useState({ filters: emptyFilters, sequence: 0 })
@@ -788,6 +796,25 @@ export function Gantt({
             <span id={`${detailId}-provenance`}>
               Modeled operation · not a committed production order
             </span>
+            {selectedOperation && pinAction && (
+              <span className="gantt-pin">
+                <button
+                  type="button"
+                  className="secondary-button"
+                  disabled={Boolean(pinAction.disabledReason)}
+                  aria-describedby={pinAction.disabledReason ? `${detailId}-pin-reason` : undefined}
+                  onClick={() => pinAction.onToggle(selectedOperation)}
+                >
+                  {pinAction.isPinned(selectedOperation)
+                    ? 'Remove pin'
+                    : 'Pin this machine and time for the next run'}
+                </button>
+                {pinAction.disabledReason && (
+                  <small id={`${detailId}-pin-reason`}>{pinAction.disabledReason}</small>
+                )}
+                <small role="status">{pinAction.status}</small>
+              </span>
+            )}
             {selectedOperation && (
               <button
                 type="button"

@@ -89,3 +89,13 @@
 .gantt-local-time {
   display: block;
 }
+.gantt-pin {
+  display: grid;
+  gap: var(--space-1);
+  justify-items: start;
+  margin-top: var(--space-1);
+}
+.gantt-pin small {
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+}
