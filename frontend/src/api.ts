@@ -195,6 +195,12 @@ const delta = (value: unknown) =>
     optional(number),
   ) &&
   fields(value, ['bottleneck_before', 'bottleneck_after'], optional(string))
+const objectiveComparison = (value: unknown) =>
+  record(value) &&
+  typeof value.profile === 'string' &&
+  value.profile in objectiveLabels &&
+  fields(value, ['reference_value', 'proposed_value'], number) &&
+  typeof value.proposed_worse === 'boolean'
 const operation = (value: unknown) =>
   record(value) &&
   fields(
@@ -272,6 +278,7 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     metrics(value.comparison.baseline) &&
     metrics(value.comparison.optimized) &&
     delta(value.comparison.delta) &&
+    optional(objectiveComparison)(value.comparison.objective) &&
     paired(value.gantt, operation) &&
     paired(value.why_late, lateOrder),
   '/api/schedule/simulate': (value) =>

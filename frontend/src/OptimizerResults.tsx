@@ -86,6 +86,7 @@ export function OptimizerResults({
         changes={optimizationChanges}
         sameAsProfiles={sameObjectivePlans}
         crossPlant={crossPlantOrders(optimization.gantt.optimized)}
+        objective={optimization.comparison.objective}
       />
       <details className="optimizer-metadata">
         <summary>Saved model versions</summary>

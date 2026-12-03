@@ -1,5 +1,5 @@
 import { ArrowDownRight, ArrowUpRight, CircleCheck, Info, Minus, TriangleAlert } from 'lucide-react'
-import { fmt } from './api'
+import { fmt, objectiveLabels } from './api'
 import {
   checkedFamilies,
   isMixedLateness,
@@ -11,7 +11,7 @@ import {
   type Direction,
   type TradeoffRow,
 } from './decisionSummaryData'
-import type { Metrics, SolverProvenance } from './types'
+import type { Metrics, ObjectiveComparison, SolverProvenance } from './types'
 import './DecisionSummary.css'
 
 const directionText: Record<Direction, string> = {
@@ -63,6 +63,7 @@ export function DecisionSummary({
   capacityNoise = false,
   stacked = false,
   crossPlant = 0,
+  objective,
 }: {
   kind: 'optimization' | 'scenario'
   before: Metrics
@@ -77,6 +78,8 @@ export function DecisionSummary({
   stacked?: boolean
   /** Orders moved between plants in the shown plan. */
   crossPlant?: number
+  /** Both plans scored on the solver objective, when the API provides it. */
+  objective?: ObjectiveComparison
 }) {
   const rows = tradeoffRows(before, after)
   const method = methodNote(provenance)
@@ -118,6 +121,21 @@ export function DecisionSummary({
           <div>
             <b>{method.title}</b>
             <span>{method.detail}</span>
+          </div>
+        </div>
+      )}
+      {objective?.proposed_worse && (
+        <div className="decision-note caution" role="note">
+          <TriangleAlert size={16} aria-hidden="true" />
+          <div>
+            <b>The {beforeLabel} scores better on the objective this run minimized</b>
+            <span>
+              On the {objectiveLabels[objective.profile]} objective, the {afterLabel.toLowerCase()}{' '}
+              plan scores {objective.proposed_value.toLocaleString('en-US')} and the {beforeLabel}{' '}
+              scores {objective.reference_value.toLocaleString('en-US')} (lower is better). Pinned
+              operations or the solver time limit can cause this. Find out why before using this
+              plan.
+            </span>
           </div>
         </div>
       )}

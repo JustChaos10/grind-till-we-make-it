@@ -352,6 +352,20 @@ same objective, planning interval, and inputs. FIFO plans and the fallback for
 a CP-SAT run with no feasible solution omit the gap. Saved schedules retain
 their original solver provenance.
 
+The weighted model score is computed from the returned plan's completion times,
+with the same function for CP-SAT and dispatch. CP-SAT 9.15 can report an
+objective from an earlier solution than the one it returns, so the API does not
+use the solver's reported value. Runs saved before this change may show that
+higher value.
+
+`POST /api/schedule/optimize` also returns `comparison.objective`: the FIFO
+reference and the proposed plan scored on the requested profile
+(`reference_value`, `proposed_value`, lower is better) and `proposed_worse`.
+The FIFO reference is not an input to the solver, so a proposed plan can score
+worse, for example with pins or a short time limit. The Decision Summary shows
+a caution when `proposed_worse` is true. The field is optional for older
+backends.
+
 ### Operation pins
 
 `POST /api/schedule/optimize` accepts `pin_operation_ids` with up to 100 distinct

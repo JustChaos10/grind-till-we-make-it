@@ -159,4 +159,33 @@ describe('DecisionSummary', () => {
     expect(summary).not.toHaveTextContent('requires a named administrator')
     expect(summary).toHaveTextContent('1 order moves between plants in this plan')
   })
+
+  it('warns when the FIFO reference scores better on the minimized objective', () => {
+    const summary = (proposed_worse: boolean) => (
+      <DecisionSummary
+        kind="optimization"
+        before={metrics()}
+        after={metrics()}
+        beforeLabel="FIFO reference"
+        afterLabel="Proposed"
+        provenance={provenance}
+        objective={{
+          profile: 'due_dates',
+          reference_value: 4_900_000,
+          proposed_value: proposed_worse ? 5_100_000 : 4_800_000,
+          proposed_worse,
+        }}
+      />
+    )
+    const { rerender } = render(summary(true))
+    const note = screen.getByText(/scores better on the objective/).closest('[role="note"]')
+    expect(note).toHaveTextContent(
+      'The FIFO reference scores better on the objective this run minimized',
+    )
+    expect(note).toHaveTextContent(
+      'On the Prioritize due dates objective, the proposed plan scores 5,100,000 and the FIFO reference scores 4,900,000 (lower is better).',
+    )
+    rerender(summary(false))
+    expect(screen.queryByText(/scores better on the objective/)).toBeNull()
+  })
 })

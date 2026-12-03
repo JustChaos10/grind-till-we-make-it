@@ -136,6 +136,14 @@ export type LateOrder = {
   explanation: string
 }
 
+/** Both plans scored on the objective the solver minimized. Lower is better. */
+export type ObjectiveComparison = {
+  profile: ObjectiveProfile
+  reference_value: number
+  proposed_value: number
+  proposed_worse: boolean
+}
+
 export type OptimizeResponse = {
   comparison: {
     baseline: SavedMetrics
@@ -146,6 +154,7 @@ export type OptimizeResponse = {
       throughput: number
       furnace_batch_efficiency_pct: number
     }
+    objective?: ObjectiveComparison
   }
   gantt: { baseline: ScheduledOperation[]; optimized: ScheduledOperation[] }
   why_late: { baseline: LateOrder[]; optimized: LateOrder[] }

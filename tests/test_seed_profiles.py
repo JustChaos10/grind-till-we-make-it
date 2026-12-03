@@ -1,6 +1,8 @@
 """Synthetic seed profiles: neutral naming, solver size and honest labelling."""
 import random
 
+import pytest
+
 import solver
 from seed import (
     COMPACT_ORDER_COUNT, COMPACT_SEED, PLANT_A, PLANT_B, make_compact_resources, make_compact_work_orders,
@@ -69,6 +71,10 @@ def test_compact_profile_seeds_labels_and_schedules_with_the_exact_solver(client
         assert checked["wip_locks"] == 1
         assert checked["plant_transfers"] == 1
         assert checked["furnace_batches"] > 0
+        objective = result["comparison"]["objective"]
+        assert objective["profile"] == "balanced"
+        assert objective["proposed_value"] == pytest.approx(optimized["objective_value"])
+        assert objective["proposed_worse"] == (objective["proposed_value"] > objective["reference_value"])
         assert client.post("/api/seed", params={"profile": "unknown"}).status_code == 422
     finally:
         assert client.post("/api/seed").status_code == 200

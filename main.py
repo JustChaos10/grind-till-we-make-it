@@ -55,8 +55,8 @@ from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
     CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
-    ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, solve as run_solver,
-    uses_continuous_furnace,
+    ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, schedule_objective_value,
+    solve as run_solver, uses_continuous_furnace,
 )
 from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
 from schedule_expiration import configured_expiration_policy, expire_schedule_batch, expire_scheduled_batch
@@ -2275,6 +2275,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                 optimized_result.metrics["furnace_batch_efficiency_pct"] - baseline_result.metrics["furnace_batch_efficiency_pct"], 1
             ),
         },
+        "objective": _objective_comparison(specs, baseline_result, optimized_result, request.objective_profile, grid),
     }
     return {
         "comparison": comparison,
@@ -2286,6 +2287,18 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
             "baseline": _why_late(baseline_result, work_orders),
             "optimized": _why_late(optimized_result, work_orders),
         },
+    }
+
+
+def _objective_comparison(specs, baseline_result, optimized_result, profile: ObjectiveProfile, grid) -> dict:
+    """Score both plans on the objective the solver minimized, so a regression is visible."""
+    reference = schedule_objective_value(specs, baseline_result.operations, objective_profile=profile, grid=grid)
+    proposed = schedule_objective_value(specs, optimized_result.operations, objective_profile=profile, grid=grid)
+    return {
+        "profile": profile,
+        "reference_value": reference,
+        "proposed_value": proposed,
+        "proposed_worse": proposed > reference,
     }
 
 
