@@ -112,6 +112,13 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     schedule = {'schedule_id': solve.json()['comparison']['optimized']['schedule_version_id']}
     assert client.post(capacity_path, params=schedule, headers={'Authorization': 'Bearer legacy-token'}).status_code == 403
     assert client.post(capacity_path, params=schedule, headers=admin).status_code == 409
+    monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'route-mes')
+    monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'b' * 64)
+    release_path = '/api/admin/schedule-dispatch'
+    approval = {'schedule_version_id': schedule['schedule_id'], 'planning_origin': '2026-03-03T00:00:00Z'}
+    blocked = client.post(release_path, json=approval, headers=admin)
+    assert blocked.status_code == 409, blocked.text
+    assert 'capacity are not configured' in blocked.json()['detail']
     capacity = {
         'docks': [{'plant': plant, 'slots': 1} for plant in ('Route A', 'Route B')],
         'lanes': [{'origin': 'Route A', 'destination': 'Route B', 'vehicles': 1,
@@ -127,12 +134,35 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     assert trip['depart_hour'] - trip['load_start_hour'] == 0.25
     assert trip['unload_end_hour'] - trip['arrive_hour'] == 0.25
     assert transport.json()['model_hour_zero'] is None
-    capacity['docks'][0]['closures'] = [{'start': '2026-03-03T00:00:00Z', 'end': '2026-03-03T08:00:00Z'}]
+    capacity['docks'][0]['closures'] = [{'start': '2026-03-03T00:00:00Z', 'end': '2026-03-10T00:00:00Z'}]
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
     missing_origin = client.post(capacity_path, params=schedule, headers=admin)
     assert missing_origin.status_code == 409, missing_origin.text
     assert 'time-zone-aware model hour zero' in missing_origin.json()['detail']
+    blocked = client.post(release_path, json=approval, headers=admin)
+    assert blocked.status_code == 409, blocked.text
+    assert 'cannot fit' in blocked.json()['detail']
+    assert client.get(release_path, params={'schedule_version_id': schedule['schedule_id']}, headers=admin).status_code == 404
     del capacity['docks'][0]['closures']
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
+    with monkeypatch.context() as pending:
+        pending.setattr('main.plan_capacity', lambda *_: {
+            'status': 'inconclusive', 'trips': [], 'detail': 'The capacity check reached its time limit.',
+        })
+        blocked = client.post(release_path, json=approval, headers=admin)
+        assert blocked.status_code == 409, blocked.text
+        assert 'time limit' in blocked.json()['detail']
+    released = client.post(release_path, json=approval, headers=admin)
+    assert released.status_code == 200, released.text
+    feed = '/api/integration/schedule-dispatch'
+    feed_params = {'dispatch_id': released.json()['id']}
+    feed_headers = {'Authorization': 'Bearer ' + 'b' * 64}
+    manifest = client.get(feed, params=feed_params, headers=feed_headers)
+    assert manifest.status_code == 200, manifest.text
+    assert manifest.json()['transport_trips'] == transport.json()['trips']
+    monkeypatch.delenv('INDOFLOW_TRANSPORT_CAPACITY')
+    assert client.post(release_path, json=approval, headers=admin).json() == released.json()
+    assert client.get(feed, params=feed_params, headers=feed_headers).json() == manifest.json()
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
     with sqlite3.connect(client.app.state.database_path) as db:
         db.execute("UPDATE work_orders SET status = 'IN_PROGRESS' WHERE wo_number = 'ROUTE-WO'")

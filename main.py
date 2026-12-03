@@ -422,7 +422,8 @@ async def approve_schedule_dispatch(
     source = os.getenv(f"{DISPATCH_FEED}_SOURCE", "")
     if not source or not os.getenv(f"{DISPATCH_FEED}_TOKEN"):
         raise HTTPException(503, "Schedule dispatch feed is not configured")
-    origin = utc_timestamp(request.planning_origin)
+    planning_origin = request.planning_origin.astimezone(timezone.utc)
+    origin = utc_timestamp(planning_origin)
     await factory_import.lock_factory(session, write=True)
     version = await session.scalar(select(ScheduleVersion).where(
         ScheduleVersion.id == request.schedule_version_id,
@@ -440,7 +441,8 @@ async def approve_schedule_dispatch(
     calendar_origin = provenance.get("model_hour_zero")
     if calendar_origin and utc_timestamp(factory_import.parse_timestamp(calendar_origin, "model_hour_zero")) != origin:
         raise HTTPException(409, "Planning origin must match the saved factory calendar")
-    if provenance.get("input_snapshot_id") != factory_fingerprint(*await _load_factory(session)):
+    resources, parts, work_orders = await _load_factory(session)
+    if provenance.get("input_snapshot_id") != factory_fingerprint(resources, parts, work_orders):
         raise HTTPException(409, "Factory inputs changed. Optimize again before releasing a schedule.")
     latest = await session.scalar(select(ScheduleDispatch).order_by(ScheduleDispatch.id.desc()).limit(1))
     if latest is not None:
@@ -458,6 +460,23 @@ async def approve_schedule_dispatch(
     )).all()
     if not rows:
         raise HTTPException(409, "Schedule has no operations to release")
+    transport_trips = []
+    if any(order.stage_transfers for order in work_orders):
+        if provenance.get("operation_count") != len(rows) or "planning_step_minutes" not in provenance:
+            raise HTTPException(409, "Optimize again before checking transport for this release.")
+        try:
+            grid = PlanningGrid(provenance["planning_step_minutes"])
+            trips = scheduled_trips((operation for operation, _, _ in rows), resources, work_orders, grid)
+            if trips:
+                capacity = configured_transport_capacity()
+                if capacity is None:
+                    raise ValueError("Transport fleet and dock capacity are not configured")
+                transport = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, planning_origin))
+                if transport["status"] != "feasible":
+                    raise ValueError(transport["detail"])
+                transport_trips = transport["trips"]
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(409, str(exc)) from exc
     operations = [{
         "id": operation.id,
         "work_order_id": operation.work_order_id,
@@ -469,10 +488,12 @@ async def approve_schedule_dispatch(
         "start_hour": operation.start_hour,
         "end_hour": operation.end_hour,
     } for operation, wo_number, source_order_number in rows]
+    manifest = {"schema_version": 1, "input_snapshot_id": provenance["input_snapshot_id"], "operations": operations}
+    if transport_trips:
+        manifest["transport_trips"] = transport_trips
     release = ScheduleDispatch(
         schedule_version_id=version.id, source=source, actor_id=actor_id,
-        released_at=datetime.now(timezone.utc), planning_origin=request.planning_origin.astimezone(timezone.utc),
-        manifest={"schema_version": 1, "input_snapshot_id": provenance["input_snapshot_id"], "operations": operations},
+        released_at=datetime.now(timezone.utc), planning_origin=planning_origin, manifest=manifest,
     )
     session.add(release)
     await session.commit()
