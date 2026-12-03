@@ -10,6 +10,46 @@ afterEach(() => {
   vi.resetAllMocks()
 })
 
+it('requires a fresh preview and confirmation before updating registered master data', async () => {
+  const request = vi.mocked(api)
+  const before = { cycle_times_mins: { Finishing: 1 } }
+  const after = { cycle_times_mins: { Finishing: 2 } }
+  request
+    .mockResolvedValueOnce({ applied: false, preview_token: 'first', before, after })
+    .mockResolvedValueOnce({ applied: false, preview_token: 'second', before, after })
+    .mockResolvedValueOnce({ applied: true, actor_id: 'alice', change_id: 42, before, after })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Registered SKU'), { target: { value: 'SKU-7' } })
+  fireEvent.change(screen.getByLabelText('Route stages in order, separated by commas'), {
+    target: { value: 'Finishing' },
+  })
+  fireEvent.change(screen.getByLabelText('Cycle times in minutes (JSON object)'), {
+    target: { value: '{"Finishing":2}' },
+  })
+  const reason = screen.getByLabelText('Master data change reason')
+  fireEvent.change(reason, { target: { value: 'First reason' } })
+  const preview = screen.getByRole('button', { name: 'Preview master data change' })
+  fireEvent.click(preview)
+  await screen.findByText('Master data preview ready.')
+  expect(screen.getByRole('button', { name: 'Apply master data change' })).toBeDisabled()
+  fireEvent.change(reason, { target: { value: 'Revised process sheet' } })
+  expect(screen.queryByRole('button', { name: 'Apply master data change' })).toBeNull()
+  fireEvent.click(preview)
+  await screen.findByText('Master data preview ready.')
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Confirm this master data change' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Apply master data change' }))
+  await screen.findByText('Master data updated by alice. Change #42.')
+  const [path, options] = request.mock.lastCall!
+  expect(path).toBe('/api/admin/master-data-change')
+  expect(JSON.parse(String(options?.body))).toMatchObject({
+    sku_code: 'SKU-7',
+    process_route: ['Finishing'],
+    cycle_times_mins: { Finishing: 2 },
+    reason: 'Revised process sheet',
+    preview_token: 'second',
+  })
+})
+
 it('checks the fleet and docks for a saved schedule and clears stale results', async () => {
   const request = vi.mocked(api)
   request

@@ -40,8 +40,10 @@ import factory_import  # noqa: F401 - register metadata before database initiali
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
+from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
-    FactorySnapshot, Part, QualityInspection, QualityRelease, Resource, ScheduleDispatch, ScheduleExecutionEvent,
+    FactoryMasterChange, FactorySnapshot, Part, QualityInspection, QualityRelease, Resource,
+    ScheduleDispatch, ScheduleExecutionEvent,
     ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
@@ -1052,6 +1054,9 @@ async def _reconcile_erp_csv(
     reserved_order_ids = {str(row.get(order_header) or "").strip().casefold() for row in rows}
     generated_lot_ids: set[str] = set()
     seen_orders: set[str] = set()
+    revised_parts = set(await session.scalars(select(FactoryMasterChange.subject_id).where(
+        FactoryMasterChange.kind == "sku_process",
+    )))
     resources = (await session.scalars(select(Resource))).all()
     known_plants = sorted({resource.plant for resource in resources})
     known_alloys = {alloy for resource in resources for alloy in resource.alloy_compatibility} | set(ALLOYS)
@@ -1293,6 +1298,9 @@ async def _reconcile_erp_csv(
         status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
         if status == "CANCELED":
             status = "CANCELLED"
+        if (existing_order and existing_order.part_id in revised_parts
+                and existing_order.status in TERMINAL_ORDER_STATUSES and status not in TERMINAL_ORDER_STATUSES):
+            errors.append("Use a new ERP work order for a SKU with a revised process")
         release = None
         local_release = local_releases.get(existing_order.id) if existing_order else None
         if existing_order and existing_order.id in awaiting_quality_transfers:
@@ -1524,6 +1532,17 @@ class ConfirmedWorkOrderRequest(BaseModel):
 
     wo_number: str = Field(min_length=1, max_length=40)
     preview_token: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/admin/master-data-change")
+async def update_master_data(
+    request: Annotated[SkuChange | ResourceMove, Field(discriminator="kind")],
+    actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to change master data")
+    await factory_import.lock_factory(session, write=request.preview_token is not None)
+    return await change_master_data(session, request, actor_id)
 
 
 @app.post("/api/admin/work-order-lot-split")

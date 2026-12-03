@@ -106,6 +106,18 @@ class WorkOrderLotSplit(Base):
     plan: Mapped[dict] = mapped_column(JSON)
 
 
+class FactoryMasterChange(Base):
+    __tablename__ = "factory_master_changes"
+    __table_args__ = (Index("ix_factory_master_change_subject", "kind", "subject_id", "id"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    kind: Mapped[str] = mapped_column(String(20))
+    subject_id: Mapped[str] = mapped_column(String(80))
+    actor_id: Mapped[str] = mapped_column(String(64))
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    change: Mapped[dict] = mapped_column(JSON)
+
+
 class WorkOrderTransferChange(Base):
     __tablename__ = "work_order_transfer_changes"
 

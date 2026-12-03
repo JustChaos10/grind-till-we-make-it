@@ -2,6 +2,10 @@
 
 ## Current state
 
+Named administrators can preview and apply registered SKU process revisions and move resources between plants or stages. A SKU revision requires closed work. A move preserves the old identity and starts the new resource inactive without inherited qualifications or calendars. The audit records the approved change. [Master data controls](../../README.md#factory-imports-and-freshness)
+
+The Edge walkthrough used an isolated synthetic database to verify preview, confirmation, and a resource move. It checked that the successor stayed inactive and the audit saved the named administrator. The full backend suite passed 190 tests and the frontend suite passed 97. Ruff, frontend lint, and the production build passed. Factory acceptance still requires approved plant data and procedures. [Master data API](API_CONTRACT_AND_METRICS.md#registered-master-data-changes)
+
 Quality approval can authorize a cross-plant transfer. The order stays on hold until a named administrator records arrival at the approved destination through **Quality inspections** in `/admin`. The receipt queues the next operation at that plant, preserves later transfers, and records both approval and arrival evidence. ERP updates to that order resume with a timestamp newer than the recorded receipt. The plant must validate its approval and arrival procedures. [Quality workflow](../../README.md#factory-imports-and-freshness)
 
 The Gantt keeps the selected operation when a new result changes its resource or scheduled times. The scheduling API returns an operation key for unique stage instances and can use a producer key to distinguish repeated instances. If a legacy result has ambiguous matches, the Gantt clears the selection. The synthetic Edge walkthrough, 187 backend tests, 95 frontend tests, Ruff, frontend lint, and the production build passed. [Operation keys](API_CONTRACT_AND_METRICS.md)
@@ -12,7 +16,7 @@ Named administrators can check a saved schedule under **Transport capacity** in 
 
 On 2026-12-03, PostgreSQL 16.16 upgraded from a populated legacy revision through `0027_debinding_recipe`. The dump and restore preserved all 18 application tables, the migration revision, and the lifecycle event sequence. The same milestone passed 167 backend tests, 93 frontend tests, Ruff, frontend lint, and the frontend production build. The recovery fixture uses synthetic records. [PostgreSQL recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)
 
-Continuous Debinding uses a separate approved recipe. Register the qualified Debinding line first, then supply `debinding_recipe_id` when importing the new SKU. The scheduler applies feed cadence, residence time, load limits, calendars, and recipe changes. Saved scenarios retain the recipe and lane configuration for replay. SKUs without a registered Debinding recipe use batch resources. Existing SKU recipe changes need an approved master-data path. [Configuration](../../README.md#factory-imports-and-freshness)
+Continuous Debinding uses a separate approved recipe. Register the qualified Debinding line first, then supply `debinding_recipe_id` when importing a SKU or revising its process. The scheduler applies feed cadence, residence time, load limits, calendars, and recipe changes. Saved scenarios retain the recipe and lane configuration for replay. SKUs without a registered Debinding recipe use batch resources. [Configuration](../../README.md#factory-imports-and-freshness)
 
 Named administrators can download a portable scenario replay from Factory administration. The offline verifier checks the captured input snapshot, original runtime, and both saved result fingerprints. Retain the matching source and solver environment for runs that require later verification. [Replay export](API_CONTRACT_AND_METRICS.md)
 

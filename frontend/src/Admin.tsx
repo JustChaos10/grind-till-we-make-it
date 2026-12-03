@@ -1339,6 +1339,176 @@ function TransportPreview() {
   )
 }
 
+type MasterDataResult = {
+  applied: boolean
+  preview_token?: string
+  actor_id?: string
+  change_id?: number
+  before: object
+  after: object
+}
+
+function MasterDataChange() {
+  const action = useAction<MasterDataResult>()
+  const [kind, setKind] = useState('sku_process')
+  const [preview, setPreview] = useState<{ payload: object; token: string } | null>(null)
+  const [confirmed, setConfirmed] = useState(false)
+
+  function clearPreview() {
+    setPreview(null)
+    setConfirmed(false)
+    action.clear()
+  }
+
+  async function previewChange(form: HTMLFormElement) {
+    const fields = new FormData(form)
+    clearPreview()
+    await action.run(async () => {
+      const payload: Record<string, unknown> = Object.fromEntries(fields)
+      payload.kind = kind
+      if (kind === 'sku_process') {
+        payload.process_route = String(fields.get('process_route'))
+          .split(',')
+          .map((stage) => stage.trim())
+        try {
+          payload.cycle_times_mins = JSON.parse(String(fields.get('cycle_times_mins')))
+        } catch {
+          throw new Error('Enter cycle times as a JSON object with a number for each stage.')
+        }
+      }
+      const result = await api<MasterDataResult>(
+        '/api/admin/master-data-change',
+        jsonRequest('POST', payload),
+      )
+      if (result.preview_token) setPreview({ payload, token: result.preview_token })
+      return result
+    })
+  }
+
+  async function applyChange() {
+    if (!preview || !confirmed) return
+    const { payload, token } = preview
+    setPreview(null)
+    setConfirmed(false)
+    await action.run(() =>
+      api<MasterDataResult>(
+        '/api/admin/master-data-change',
+        jsonRequest('POST', {
+          ...payload,
+          preview_token: token,
+        }),
+      ),
+    )
+  }
+
+  return (
+    <section className="admin-card" aria-labelledby="master-change-heading">
+      <h2 id="master-change-heading">Change registered master data</h2>
+      <form
+        onChange={clearPreview}
+        onSubmit={(event) => {
+          event.preventDefault()
+          void previewChange(event.currentTarget)
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Master data change
+            <select value={kind} onChange={(event) => setKind(event.target.value)}>
+              <option value="sku_process">Revise SKU process</option>
+              <option value="resource_move">Move resource to a different plant or stage</option>
+            </select>
+          </label>
+          {kind === 'sku_process' ? (
+            <>
+              <p>Close active and released work for the SKU before revising its process.</p>
+              <label>
+                Registered SKU
+                <input name="sku_code" required maxLength={40} />
+              </label>
+              <label>
+                Route stages in order, separated by commas
+                <input name="process_route" required />
+              </label>
+              <label>
+                Cycle times in minutes (JSON object)
+                <textarea name="cycle_times_mins" required placeholder={'{"Finishing": 2}'} />
+              </label>
+              <label>
+                Sintering recipe ID
+                <input name="sintering_recipe_id" maxLength={64} />
+              </label>
+              <label>
+                Continuous debinding recipe ID
+                <input name="debinding_recipe_id" maxLength={64} />
+              </label>
+            </>
+          ) : (
+            <>
+              <p>
+                The new resource starts inactive. Import its qualifications and calendar before
+                enabling it.
+              </p>
+              <label>
+                Registered resource ID
+                <input name="resource_id" required maxLength={80} />
+              </label>
+              <label>
+                New resource ID
+                <input name="successor_id" required maxLength={80} />
+              </label>
+              <label>
+                New resource name
+                <input name="successor_name" required maxLength={120} />
+              </label>
+              <label>
+                Destination plant
+                <input name="plant" required maxLength={32} />
+              </label>
+              <label>
+                Destination stage
+                <input name="stage" required maxLength={32} />
+              </label>
+            </>
+          )}
+          <label>
+            Master data change reason
+            <textarea name="reason" required maxLength={500} />
+          </label>
+          <button type="submit">Preview master data change</button>
+        </fieldset>
+      </form>
+      <Feedback busy={action.busy} error={action.error}>
+        {action.result?.applied
+          ? `Master data updated by ${action.result.actor_id}. Change #${action.result.change_id}.`
+          : preview && 'Master data preview ready.'}
+      </Feedback>
+      {action.result && (
+        <ResultDetails value={{ before: action.result.before, after: action.result.after }} />
+      )}
+      {preview && (
+        <>
+          <label>
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            Confirm this master data change
+          </label>
+          <button
+            type="button"
+            disabled={!confirmed || action.busy}
+            onClick={() => void applyChange()}
+          >
+            Apply master data change
+          </button>
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -1372,6 +1542,7 @@ export default function Admin() {
         <QualityInspections />
         <WorkOrderLotSplit />
         <WorkOrderTransfers />
+        <MasterDataChange />
       </div>
     </main>
   )

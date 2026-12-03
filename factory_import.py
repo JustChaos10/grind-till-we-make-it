@@ -9,7 +9,7 @@ from sqlalchemy import DateTime, Integer, JSON, String, select, text
 from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
-from models import Base, Part, Resource, WorkOrder
+from models import Base, FactoryMasterChange, Part, Resource, WorkOrder
 from domain import ALLOYS, CONTINUOUS_STAGES, factory_code, stage_name
 from seed import RECIPES
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
@@ -250,6 +250,11 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
     batch = await begin_batch(session, "resources", timestamp, actor_id=actor_id)
     resources = {r.id: r for r in (await session.scalars(select(Resource))).all()}
     names = {r.name.casefold(): r.id for r in resources.values()}
+    moves = (await session.scalars(select(FactoryMasterChange).where(
+        FactoryMasterChange.kind == "resource_move",
+    ))).all()
+    retired = {move.subject_id for move in moves}
+    successors = {move.change["after"]["id"] for move in moves}
     seen = set()
     created = updated = unchanged = 0
     rejected = []
@@ -300,6 +305,10 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
                 errors.append("continuous setup must be zero for one recipe or 1 to 60000 minutes for multiple recipes")
         if existing and (existing.plant != plant or existing.stage != stage):
             errors.append("an existing resource's plant and stage cannot be changed")
+        if rid in retired:
+            errors.append("the resource identity is retired; import the successor resource instead")
+        if rid in successors and status == "ACTIVE" and not alloys:
+            errors.append("a moved resource requires at least one alloy qualification before activation")
         if errors:
             rejected.append({"row": number, "resource_id": rid, "errors": errors})
             continue

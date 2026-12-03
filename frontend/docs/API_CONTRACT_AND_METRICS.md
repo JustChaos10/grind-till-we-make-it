@@ -288,6 +288,15 @@ At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** 
 
 Site-defined stages use the canonical form `Site: CODE` in resources, the ERP order's current stage and part route, schedule rows, and observed queue history. A new SKU supplies a JSON map of minutes per part in `site_cycle_times_mins`. Each remaining site step requires a qualified resource at its assigned plant. The flow board lists the stages as separate queues because the route can vary by SKU.
 
+### Registered master data changes
+
+`POST /api/admin/master-data-change` requires a named administrator and a `reason`. Send one of these requests.
+
+- `kind: "sku_process"` with `sku_code`, ordered `process_route`, and `cycle_times_mins` keyed by route stage. Supply `sintering_recipe_id` for Sintering and `debinding_recipe_id` when using an approved continuous Debinding recipe. Close active work orders and finish or cancel their released operations before changing the process.
+- `kind: "resource_move"` with `resource_id`, `successor_id`, `successor_name`, `plant`, and `stage`. A move retires the source ID and creates an inactive successor. The destination requires its own qualifications and calendar. Active locks, unfinished released operations, or an invalid remaining factory plan block the move.
+
+Send the request without `preview_token` to inspect the `before` and `after` values. To apply the change, repeat the request with the returned `preview_token`. A stale or mismatched preview returns HTTP 409. The applied response includes `change_id` and `actor_id` for the audit record.
+
 ### Factory-published plan comparison
 
 - `POST /api/import/published-schedules` requires the administrator token. Send `schedule_id` from a saved optimized run, `source_system`, `source_revision`, `planning_origin` and `operations`. Each operation has `wo_number`, `stage`, `starts_at` and `ends_at`. Send timestamps with a UTC offset. A source revision can be imported once per input fingerprint.

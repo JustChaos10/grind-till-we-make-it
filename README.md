@@ -186,6 +186,8 @@ This backend is a scheduling prototype, not a validated Indo-MIM production exec
 
 ### Factory imports and freshness
 
+Use **Change registered master data** in `/admin` or `POST /api/admin/master-data-change` with a named admin account. Preview the change before applying it with the returned `preview_token`. A SKU process revision requires closed work orders and finished dispatch operations for that SKU. A resource move preserves the source ID for history, retires it, and creates a new inactive ID at the destination. Add destination qualifications and a calendar before activation. The audit records the administrator, reason, and before and after values.
+
 Factory imports require the admin token. In production, send an `X-Source-Timestamp` header containing the source snapshot time as ISO 8601 with a timezone. For each source (`resources`, `erp`, or `calendar`), a successful batch must have a strictly newer timestamp than the previous successful batch. Equal or older timestamps return HTTP 409. In development only, an unstamped batch is allowed until a stamped batch is accepted. If a stamped batch follows an unstamped batch, its timestamp must be later than the unstamped batch's receipt time. Batches with only rejected rows do not advance the watermark. All import types are serialized across PostgreSQL workers; SQLite uses an immediate write transaction.
 
 Bootstrap an empty database with `POST /api/import/resources`, sending `application/json` like:
