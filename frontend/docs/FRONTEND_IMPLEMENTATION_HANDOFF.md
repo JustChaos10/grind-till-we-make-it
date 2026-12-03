@@ -2,7 +2,7 @@
 
 ## Takeover status (Claude Code, 2026-12-03)
 
-- **Branch:** `feat/frontend-experience`, 12 commits from `a77a6c1` to `184c2f1` on top of `ea5d811`. Not pushed. Render auto-deploys on commit, so push only with explicit approval. Three regenerated screenshots in `frontend/docs/screenshots/real-api-*.png` and `frontend/test-output.txt` predate the takeover and are left uncommitted pending a decision.
+- **Branch:** `feat/frontend-experience`, commits `a77a6c1` through `607ccf1` on top of `ea5d811` (`git log ea5d811..HEAD`). Not pushed. Render auto-deploys on commit, so push only with explicit approval. Three regenerated screenshots in `frontend/docs/screenshots/real-api-*.png` and `frontend/test-output.txt` predate the takeover and are left uncommitted pending a decision.
 - **Objective:** a credible founder demo on clearly labelled synthetic data, positioned as a MIM-aware planning and decision-support layer. See [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md).
 - **Completed:**
   - Correctness and safety:
@@ -21,8 +21,12 @@
     - CI runs on feature branches and runs frontend tests.
     - Model/migration drift test.
     - Admin page grouped with navigation.
-    - `App.tsx` split from 2,310 to 1,791 lines.
+    - `App.tsx` split from 2,310 to 1,566 lines (ScenarioResults, OptimizerResults, MetricCards, ObjectiveSelect, appHelpers).
     - Founder-demo preflight script.
+    - Revived fixture scripts `browser_flow.py`, `keyboard_acceptance.py` and `contrast_states.py`.
+  - Accessibility: timeline bar names start with their visible label (WCAG 2.5.3). An axe 4.14.1 WCAG 2.2 AA scan of board, optimizer, scenario and admin at 1440 and 390 px leaves only timeline `target-size`, which the operation list covers.
+  - Founder ask: [DATA_REQUEST.md](../../docs/DATA_REQUEST.md) lists the files and fields for an offline historical review.
+  - An independent review of these commits found no critical or high issues. Its two valid findings were fixed: stale timeline pin requests, and a startup warning when reviewers run without a reviewer token.
 - **Architectural decisions:**
   - The validation receipt lives in provenance, not metrics, so result fingerprints are unchanged.
   - The seed profile is recorded in the marker batch ID (`demo-<profile>-<uuid>`), so no migration was needed.
@@ -30,11 +34,12 @@
   - The compact size was chosen by a solver-robustness rule, not by results.
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
-- **Tests (all passing on `184c2f1`):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (206 tests) and `ruff check .`.
-  - Frontend (in `frontend/`): `npx vitest run` (118 tests), `npm run lint`, `npm run build`.
+- **Tests (all passing on `607ccf1`):**
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (207 tests) and `ruff check .`.
+  - Frontend (in `frontend/`): `npx vitest run` (119 tests), `npm run lint`, `npm run build`.
   - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
+  - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
   - Editing `main.py`, `solver.py` or `validator.py` invalidates verified replay of runs saved before the edit.
   - CP-SAT runs with 4 workers and a wall-clock limit, so exact replay of a non-optimal run can fail spuriously.
