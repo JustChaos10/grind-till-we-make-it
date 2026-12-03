@@ -1,0 +1,89 @@
+"""Verify a trusted IndoFlow replay bundle in its archived scheduling runtime."""
+
+import argparse
+import asyncio
+import json
+from pathlib import Path
+import re
+
+from fastapi import HTTPException
+
+
+BUNDLE_VERSION = 1
+MAX_BUNDLE_BYTES = 64 * 1024 * 1024
+FINGERPRINT = re.compile(r"sha256:[a-f0-9]{64}")
+
+
+def check_bundle(bundle: dict, supported_snapshot_version: int) -> None:
+    from provenance import snapshot_fingerprint
+
+    if not isinstance(bundle, dict) or bundle.get("bundle_version") != BUNDLE_VERSION:
+        raise ValueError("Unsupported replay bundle version")
+    if bundle.get("snapshot_version") != supported_snapshot_version:
+        raise ValueError("Unsupported factory snapshot version")
+    provenance = bundle.get("verification")
+    if (not isinstance(provenance, dict) or provenance.get("version") != 1
+            or any(not FINGERPRINT.fullmatch(str(provenance.get(key)))
+                   for key in ("runtime", "reference", "scenario"))):
+        raise ValueError("The scenario has no valid runtime and result fingerprints")
+    if not isinstance(bundle.get("scenario_inputs"), dict) or not isinstance(bundle.get("captured_at"), str):
+        raise ValueError("The scenario has incomplete saved inputs")
+    snapshot = bundle.get("factory_snapshot")
+    try:
+        if (not isinstance(snapshot, dict) or set(snapshot) != {"resources", "parts", "orders"}
+                or snapshot_fingerprint(snapshot) != bundle.get("snapshot_id")):
+            raise ValueError("Snapshot fingerprint mismatch")
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("The factory snapshot failed its integrity check") from error
+
+
+async def verify_bundle(bundle: dict) -> None:
+    from main import PlanningGrid, ScenarioRequest, _simulate_run
+    from models import Part, Resource, WorkOrder
+    from provenance import REPLAY_SNAPSHOT_VERSION
+    from replay_verification import solver_runtime
+
+    check_bundle(bundle, REPLAY_SNAPSHOT_VERSION)
+    expected = bundle["verification"]
+    if solver_runtime() != expected["runtime"]:
+        raise ValueError(f"Load the original scheduling runtime {expected['runtime']}")
+    snapshot = bundle["factory_snapshot"]
+    try:
+        factory = (
+            [Resource(**row) for row in snapshot["resources"]],
+            [Part(**row) for row in snapshot["parts"]],
+            [WorkOrder(**row) for row in snapshot["orders"]],
+        )
+        inputs = ScenarioRequest.model_validate({
+            **bundle["scenario_inputs"],
+            "objective_profile": bundle["objective_profile"],
+            "time_limit_seconds": bundle["time_limit_seconds"],
+            "save_name": None,
+        })
+        grid = PlanningGrid(bundle["planning_step_minutes"])
+    except (KeyError, TypeError, ValueError) as error:
+        raise ValueError("The scenario uses incompatible saved inputs") from error
+    result = await _simulate_run(
+        inputs, None, factory=factory, captured_at=bundle["captured_at"], grid=grid, expected_replay=expected,
+    )
+    if result["provenance"]["input_snapshot_id"] != bundle["snapshot_id"]:
+        raise ValueError("The verifier loaded different factory inputs")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("bundle", type=Path)
+    args = parser.parse_args()
+    try:
+        with args.bundle.open("rb") as source:
+            raw = source.read(MAX_BUNDLE_BYTES + 1)
+        if len(raw) > MAX_BUNDLE_BYTES:
+            raise ValueError("Replay bundle exceeds 64 MiB")
+        asyncio.run(verify_bundle(json.loads(raw)))
+    except (OSError, ValueError, HTTPException) as error:
+        parser.exit(1, f"Replay verification failed. {getattr(error, 'detail', str(error))}\n")
+    print("Verified both saved schedules using the original runtime and factory snapshot.")
+
+
+if __name__ == "__main__":
+    main()

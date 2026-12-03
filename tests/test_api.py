@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import asyncio
+from hashlib import sha256
+import json
 import sqlite3
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +10,7 @@ import pytest
 
 import main
 import seed
+from verify_replay_bundle import verify_bundle
 
 
 def test_scenario_changes_an_order_without_changing_the_reference_or_database(client, monkeypatch):
@@ -139,6 +143,41 @@ def test_replay_saved_scenario_with_original_factory_inputs(client):
     legacy = client.post(endpoint, json=replay)
     assert legacy.status_code == 200, legacy.text
     assert legacy.json()['replayed_scenario']['source'] == 'current'
+
+
+def test_named_admin_can_download_and_verify_archived_replay(client, monkeypatch, tmp_path):
+    assert client.post('/api/seed').status_code == 200
+    saved = client.post(
+        '/api/schedule/simulate', json={'save_name': 'Portable replay'},
+        headers={'Idempotency-Key': 'portable-replay'},
+    )
+    assert saved.status_code == 200, saved.text
+    scenario = saved.json()['saved_scenario']
+    secret = 'a' * 64
+    accounts = tmp_path / 'admins.json'
+    accounts.write_text(json.dumps({'alice': sha256(secret.encode()).hexdigest()}), encoding='utf-8')
+    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(accounts))
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'shared')
+    admin = {'Authorization': f'Bearer {secret}'}
+    endpoint = '/api/admin/schedule-replay-bundle'
+    query = {'schedule_id': scenario['id']}
+    assert client.get(endpoint, params=query).status_code == 403
+    assert client.get(endpoint, params=query, headers={'Authorization': 'Bearer shared'}).status_code == 403
+    assert client.get(endpoint, params={'schedule_id': scenario['reference_id']}, headers=admin).status_code == 404
+    archived = client.put(f"/api/schedules/{scenario['id']}/archive", headers=admin, json={'archived': True})
+    assert archived.status_code == 200, archived.text
+    response = client.get(endpoint, params=query, headers=admin)
+    assert response.status_code == 200, response.text
+    assert response.headers['Cache-Control'] == 'no-store'
+    assert response.headers['Content-Disposition'] == f'attachment; filename="indoflow-replay-{scenario["id"]}.json"'
+    bundle = response.json()
+    asyncio.run(verify_bundle(bundle))
+    with pytest.raises(ValueError, match='integrity check'):
+        asyncio.run(verify_bundle({**bundle, 'snapshot_id': 'wrong'}))
+    with pytest.raises(ValueError, match='original scheduling runtime'):
+        asyncio.run(verify_bundle({**bundle, 'verification': {
+            **bundle['verification'], 'runtime': f'sha256:{"0" * 64}',
+        }}))
 
 
 def test_verified_replay_requires_matching_runtime_and_results(client, monkeypatch):

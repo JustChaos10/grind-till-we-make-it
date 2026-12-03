@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import func, select, text, tuple_, update
@@ -38,7 +39,7 @@ from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
 from models import (
-    Part, QualityInspection, QualityRelease, Resource, ScheduleDispatch, ScheduleExecutionEvent,
+    FactorySnapshot, Part, QualityInspection, QualityRelease, Resource, ScheduleDispatch, ScheduleExecutionEvent,
     ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
@@ -58,6 +59,7 @@ from schedule_expiration import expiration_policy_days, expire_schedule_batch
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
+from verify_replay_bundle import BUNDLE_VERSION, MAX_BUNDLE_BYTES, check_bundle
 from work_order_lot_splits import apply_split, preview_split
 from work_order_transfers import order_transfer_plan
 
@@ -2123,6 +2125,48 @@ async def replay_scenario(
                 **({"verified_result": True} if expected is not None else {}),
             },
         }
+
+
+@app.get("/api/admin/schedule-replay-bundle")
+async def download_replay_bundle(
+    schedule_id: Annotated[str, Query(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")],
+    session: AsyncSession = Depends(get_session),
+    actor: str | None = Depends(require_admin),
+) -> JSONResponse:
+    if actor is None:
+        raise HTTPException(403, "A named administrator is required to export factory inputs")
+    version = await session.get(ScheduleVersion, schedule_id)
+    if version is None or version.mode != "SCENARIO":
+        raise HTTPException(404, "Saved scenario not found")
+    provenance = version.provenance or {}
+    snapshot_id = provenance.get("input_snapshot_id")
+    snapshot = await session.get(FactorySnapshot, snapshot_id) if snapshot_id else None
+    if snapshot is None or snapshot.schema_version != provenance.get("replay_snapshot_version"):
+        raise HTTPException(409, "The original factory snapshot is missing or uses an unsupported version")
+    bundle = {
+        "bundle_version": BUNDLE_VERSION,
+        "schedule_id": schedule_id,
+        "snapshot_version": snapshot.schema_version,
+        "snapshot_id": snapshot_id,
+        "factory_snapshot": snapshot.payload,
+        "captured_at": provenance.get("captured_at"),
+        "planning_step_minutes": provenance.get("planning_step_minutes"),
+        "objective_profile": provenance.get("objective_profile"),
+        "time_limit_seconds": provenance.get("scenario_time_limit_seconds"),
+        "scenario_inputs": provenance.get("scenario_inputs"),
+        "verification": provenance.get("replay_verification"),
+    }
+    try:
+        check_bundle(bundle, REPLAY_SNAPSHOT_VERSION)
+        response = JSONResponse(bundle, headers={
+            "Content-Disposition": f'attachment; filename="indoflow-replay-{schedule_id}.json"',
+            "Cache-Control": "no-store",
+        })
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    if len(response.body) > MAX_BUNDLE_BYTES:
+        raise HTTPException(413, "Replay bundle exceeds 64 MiB")
+    return response
 
 
 def _scenario_grid_hour(hour: float, grid: PlanningGrid, collection: str, index: int, field: str) -> float:

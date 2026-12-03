@@ -1085,6 +1085,20 @@ export default function Admin() {
         <ScheduleRetention />
         <ScheduleExpiration />
         <ScheduleArchive />
+        <section className="admin-card" aria-labelledby="replay-export-heading">
+          <h2 id="replay-export-heading">Export scenario replay</h2>
+          <p>
+            Download the saved factory inputs and result fingerprints for verification with the
+            original solver.
+          </p>
+          <form action="/api/admin/schedule-replay-bundle" method="get">
+            <label>
+              Saved scenario ID
+              <input name="schedule_id" required maxLength={128} pattern="[A-Za-z0-9_\\-]+" />
+            </label>
+            <button type="submit">Download replay bundle</button>
+          </form>
+        </section>
         <ScheduleDispatch />
         <QualityInspections />
         <WorkOrderLotSplit />
