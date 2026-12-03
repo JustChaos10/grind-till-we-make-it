@@ -6,7 +6,7 @@ import os
 from typing import Annotated
 
 from ortools.sat.python import cp_model
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from domain import PlanningGrid
 
@@ -14,6 +14,7 @@ MAX_TRIPS = 500
 PlantName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Capacity = Annotated[int, Field(ge=1, le=100)]
 HandlingMinutes = Annotated[int, Field(ge=1, le=720)]
+PositioningMinutes = Annotated[int, Field(ge=0, le=1440)]
 
 
 class Dock(BaseModel):
@@ -26,25 +27,53 @@ class Lane(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     origin: PlantName
     destination: PlantName
-    vehicles: Capacity
+    vehicles: Capacity | None = None
+    fleet: PlantName | None = None
+    positioning_minutes: PositioningMinutes | None = None
+    return_minutes: PositioningMinutes | None = None
     loading_minutes: HandlingMinutes
     unloading_minutes: HandlingMinutes
+
+    @model_validator(mode="after")
+    def validate_allocation(self):
+        if self.fleet is None and self.vehicles is not None:
+            if self.positioning_minutes is None and self.return_minutes is None:
+                return self
+        elif self.fleet is not None and self.vehicles is None:
+            if self.positioning_minutes is not None and self.return_minutes is not None:
+                return self
+        raise ValueError("Use either dedicated vehicles or a shared fleet with positioning and return times")
+
+
+class Fleet(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    name: PlantName
+    home_plant: PlantName
+    vehicles: Capacity
 
 
 class CapacityConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     docks: list[Dock] = Field(min_length=2, max_length=100)
     lanes: list[Lane] = Field(min_length=1, max_length=256)
+    fleets: list[Fleet] = Field(default_factory=list, max_length=100)
 
 
-def configured_transport_capacity():
+@dataclass(frozen=True)
+class TransportCapacity:
+    docks: dict[str, int]
+    lanes: dict[tuple[str, str], Lane]
+    fleets: dict[str, Fleet]
+
+
+def configured_transport_capacity() -> TransportCapacity | None:
     raw = os.getenv("INDOFLOW_TRANSPORT_CAPACITY", "").strip()
     if not raw:
         return None
     try:
         config = CapacityConfig.model_validate_json(raw)
     except (ValidationError, ValueError) as exc:
-        raise ValueError("INDOFLOW_TRANSPORT_CAPACITY requires valid docks and lanes") from exc
+        raise ValueError("INDOFLOW_TRANSPORT_CAPACITY requires valid docks, lanes, and fleets") from exc
     docks = {dock.plant.casefold(): dock.slots for dock in config.docks}
     lanes = {(lane.origin.casefold(), lane.destination.casefold()): lane for lane in config.lanes}
     if len(docks) != len(config.docks) or len(lanes) != len(config.lanes):
@@ -52,7 +81,21 @@ def configured_transport_capacity():
     if any(origin == destination or origin not in docks or destination not in docks
            for origin, destination in lanes):
         raise ValueError("Each transport lane requires docks at two different plants")
-    return docks, lanes
+    fleets = {fleet.name.casefold(): fleet for fleet in config.fleets}
+    if len(fleets) != len(config.fleets):
+        raise ValueError("Transport capacity requires unique fleet names")
+    for lane in lanes.values():
+        if lane.fleet is None:
+            continue
+        fleet = fleets.get(lane.fleet.casefold())
+        if fleet is None:
+            raise ValueError(f"Transport lane references unknown fleet {lane.fleet}")
+        home = fleet.home_plant.casefold()
+        if (lane.positioning_minutes == 0) != (home == lane.origin.casefold()) or (
+            (lane.return_minutes == 0) != (home == lane.destination.casefold())
+        ):
+            raise ValueError("Shared fleet travel must be positive away from the depot and zero at the depot")
+    return TransportCapacity(docks, lanes, fleets)
 
 
 @dataclass(frozen=True)
@@ -98,37 +141,45 @@ def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[T
     return sorted(trips, key=lambda trip: (trip.due, trip.order_id, trip.stage))
 
 
-def plan_capacity(trips: list[Trip], capacity, grid: PlanningGrid) -> dict:
-    docks, lanes = capacity
+def plan_capacity(trips: list[Trip], capacity: TransportCapacity, grid: PlanningGrid) -> dict:
     model = cp_model.CpModel()
     dock_intervals = defaultdict(list)
-    lane_intervals = defaultdict(list)
+    vehicle_intervals = defaultdict(list)
+    vehicles = {}
     timings = []
     missing_lanes = sorted({(trip.origin, trip.destination) for trip in trips
-                            if (trip.origin.casefold(), trip.destination.casefold()) not in lanes})
+                            if (trip.origin.casefold(), trip.destination.casefold()) not in capacity.lanes})
     if missing_lanes:
         missing = ", ".join(f"{origin} to {destination}" for origin, destination in missing_lanes)
         raise ValueError(f"Configure transport capacity for {missing}")
     for index, trip in enumerate(trips):
         lane_key = (trip.origin.casefold(), trip.destination.casefold())
-        lane = lanes[lane_key]
+        lane = capacity.lanes[lane_key]
+        fleet = capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else None
+        positioning = grid.minutes_to_ticks(lane.positioning_minutes or 0)
+        returning = grid.minutes_to_ticks(lane.return_minutes or 0)
         loading = grid.minutes_to_ticks(lane.loading_minutes)
         unloading = grid.minutes_to_ticks(lane.unloading_minutes)
         duration = loading + trip.transit + unloading
-        if trip.due - duration < trip.available:
+        earliest_load = max(trip.available, positioning)
+        if trip.due - duration < earliest_load:
             return {"status": "infeasible", "trips": [],
-                    "detail": f"{trip.order_number} has too little time before {trip.stage} for loading, transit, and unloading."}
-        start = model.new_int_var(trip.available, trip.due - duration, f"start_{index}")
-        lane_intervals[lane_key].append(model.new_fixed_size_interval_var(start, duration, f"vehicle_{index}"))
+                    "detail": f"{trip.order_number} has too little time before {trip.stage} for its transfer."}
+        start = model.new_int_var(earliest_load, trip.due - duration, f"start_{index}")
+        vehicle_key = ("shared", fleet.name.casefold()) if fleet else ("dedicated", *lane_key)
+        vehicles[vehicle_key] = fleet.vehicles if fleet else lane.vehicles
+        vehicle_intervals[vehicle_key].append(model.new_fixed_size_interval_var(
+            start - positioning, positioning + duration + returning, f"vehicle_{index}",
+        ))
         dock_intervals[lane_key[0]].append(model.new_fixed_size_interval_var(start, loading, f"pickup_{index}"))
         dock_intervals[lane_key[1]].append(model.new_fixed_size_interval_var(
             start + loading + trip.transit, unloading, f"delivery_{index}",
         ))
-        timings.append((trip, start, loading, unloading))
+        timings.append((trip, start, loading, unloading, fleet, positioning, returning))
     for key, intervals in dock_intervals.items():
-        model.add_cumulative(intervals, [1] * len(intervals), docks[key])
-    for key, intervals in lane_intervals.items():
-        model.add_cumulative(intervals, [1] * len(intervals), lanes[key].vehicles)
+        model.add_cumulative(intervals, [1] * len(intervals), capacity.docks[key])
+    for key, intervals in vehicle_intervals.items():
+        model.add_cumulative(intervals, [1] * len(intervals), vehicles[key])
     solver = cp_model.CpSolver()
     solver.parameters.max_time_in_seconds = 3.0
     solver.parameters.num_search_workers = 1
@@ -140,14 +191,21 @@ def plan_capacity(trips: list[Trip], capacity, grid: PlanningGrid) -> dict:
     if status not in {cp_model.OPTIMAL, cp_model.FEASIBLE}:
         raise RuntimeError("The transport capacity model failed validation")
     result = []
-    for trip, start, loading, unloading in timings:
+    for trip, start, loading, unloading, fleet, positioning, returning in timings:
         pickup = solver.value(start)
         departure = pickup + loading
         arrival = departure + trip.transit
-        result.append({
+        row = {
             "work_order_id": trip.order_id, "work_order_number": trip.order_number, "stage": trip.stage,
             "origin": trip.origin, "destination": trip.destination,
             "load_start_hour": grid.ticks_to_hours(pickup), "depart_hour": grid.ticks_to_hours(departure),
             "arrive_hour": grid.ticks_to_hours(arrival), "unload_end_hour": grid.ticks_to_hours(arrival + unloading),
-        })
+        }
+        if fleet:
+            row["fleet"] = {
+                "name": fleet.name, "home_plant": fleet.home_plant,
+                "start_hour": grid.ticks_to_hours(pickup - positioning),
+                "return_hour": grid.ticks_to_hours(arrival + unloading + returning),
+            }
+        result.append(row)
     return {"status": "feasible", "trips": result, "detail": None}

@@ -1111,6 +1111,7 @@ type TransportResult = {
     depart_hour: number
     arrive_hour: number
     unload_end_hour: number
+    fleet?: { name: string; home_plant: string; start_hour: number; return_hour: number }
   }[]
 }
 
@@ -1187,6 +1188,14 @@ function TransportPreview() {
                 Load {modelHour.format(trip.load_start_hour)} · Depart{' '}
                 {modelHour.format(trip.depart_hour)} · Arrive {modelHour.format(trip.arrive_hour)} ·
                 Unloaded {modelHour.format(trip.unload_end_hour)}
+                {trip.fleet && (
+                  <>
+                    <br />
+                    {trip.fleet.name} from {trip.fleet.home_plant} · Reserved{' '}
+                    {modelHour.format(trip.fleet.start_hour)} to{' '}
+                    {modelHour.format(trip.fleet.return_hour)}
+                  </>
+                )}
               </li>
             ))}
           </ol>

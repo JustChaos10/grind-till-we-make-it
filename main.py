@@ -2202,6 +2202,7 @@ async def preview_schedule_transport(
     capacity = configured_transport_capacity()
     if capacity is None:
         raise HTTPException(409, "Transport fleet and dock capacity are not configured")
+    await factory_import.lock_factory(session)
     version = await session.get(ScheduleVersion, schedule_id)
     if version is None:
         raise HTTPException(404, "Saved schedule not found")
@@ -2223,6 +2224,7 @@ async def preview_schedule_transport(
     try:
         grid = PlanningGrid(provenance["planning_step_minutes"])
         trips = scheduled_trips(rows, resources, orders, grid)
+        await session.rollback()
         result = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid))
     except (KeyError, ValueError) as exc:
         raise HTTPException(409, str(exc)) from exc
@@ -2240,6 +2242,7 @@ async def download_replay_bundle(
 ) -> JSONResponse:
     if actor is None:
         raise HTTPException(403, "A named administrator is required to export factory inputs")
+    await factory_import.lock_factory(session)
     version = await session.get(ScheduleVersion, schedule_id)
     if version is None or version.mode != "SCENARIO":
         raise HTTPException(404, "Saved scenario not found")

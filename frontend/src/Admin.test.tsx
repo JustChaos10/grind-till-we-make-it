@@ -29,6 +29,7 @@ it('checks the fleet and docks for a saved schedule and clears stale results', a
           depart_hour: 1.25,
           arrive_hour: 2.75,
           unload_end_hour: 3,
+          fleet: { name: 'Shared fleet', home_plant: 'A', start_hour: 1, return_hour: 3.5 },
         },
       ],
     })
@@ -46,6 +47,7 @@ it('checks the fleet and docks for a saved schedule and clears stale results', a
   fireEvent.click(check)
   await screen.findByText('LOT-3 before Sintering')
   expect(screen.getByText(/Arrive 2.75/)).toBeVisible()
+  expect(screen.getByText(/Shared fleet from A · Reserved 1 to 3.5/)).toBeVisible()
   expect(request).toHaveBeenCalledWith('/api/admin/transport-preview?schedule_id=saved-plan_1', {
     method: 'POST',
   })

@@ -52,3 +52,51 @@ def test_same_dock_cannot_load_and_unload_on_distinct_lanes(capacity):
     departing = Trip('o-2', 'LOT-2', 'Sintering', 'B', 'A', 6, 13, 5)
     assert plan_capacity([arriving, departing], capacity(), grid)['status'] == 'infeasible'
     assert plan_capacity([arriving, departing], capacity(slots=2), grid)['status'] == 'feasible'
+
+
+@pytest.fixture
+def depot_config():
+    return {
+        'docks': [{'plant': 'A', 'slots': 2}, {'plant': 'B', 'slots': 2}],
+        'fleets': [{'name': 'Depot', 'home_plant': 'A', 'vehicles': 1}],
+        'lanes': [
+            {'origin': 'A', 'destination': 'B', 'fleet': 'depot', 'positioning_minutes': 0,
+             'return_minutes': 16, 'loading_minutes': 15, 'unloading_minutes': 15},
+            {'origin': 'B', 'destination': 'A', 'fleet': 'Depot', 'positioning_minutes': 16,
+             'return_minutes': 0, 'loading_minutes': 15, 'unloading_minutes': 15},
+        ],
+    }
+
+
+def test_depot_fleet_counts_positioning_and_return_across_lanes(monkeypatch, depot_config):
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    capacity = configured_transport_capacity()
+    grid = PlanningGrid(15)
+    outbound = Trip('o-1', 'LOT-1', 'Sintering', 'A', 'B', 0, 4, 2)
+    inbound = Trip('o-2', 'LOT-2', 'Sintering', 'B', 'A', 8, 12, 2)
+    result = plan_capacity([outbound, inbound], capacity, grid)
+    assert result['status'] == 'feasible'
+    first, second = result['trips']
+    assert first['unload_end_hour'] == 1
+    assert first['fleet'] == {'name': 'Depot', 'home_plant': 'A', 'start_hour': 0, 'return_hour': 1.5}
+    assert second['load_start_hour'] == 2
+    assert second['fleet'] == {'name': 'Depot', 'home_plant': 'A', 'start_hour': 1.5, 'return_hour': 3}
+    earlier_trip = replace(inbound, available=7, due=11)
+    assert plan_capacity([outbound, earlier_trip], capacity, grid)['status'] == 'infeasible'
+    assert plan_capacity([replace(inbound, available=0, due=5)], capacity, grid)['status'] == 'infeasible'
+    depot_config['fleets'][0]['vehicles'] = 2
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    assert plan_capacity([outbound, earlier_trip], configured_transport_capacity(), grid)['status'] == 'feasible'
+
+
+@pytest.mark.parametrize(('change', 'message'), [
+    ({'fleet': 'Missing'}, 'unknown fleet'),
+    ({'vehicles': 1}, 'requires valid docks, lanes, and fleets'),
+    ({'positioning_minutes': 5}, 'zero at the depot'),
+    ({'return_minutes': 0}, 'positive away from the depot'),
+])
+def test_rejects_invalid_shared_fleet_inputs(monkeypatch, depot_config, change, message):
+    depot_config['lanes'][0].update(change)
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(depot_config))
+    with pytest.raises(ValueError, match=message):
+        configured_transport_capacity()
