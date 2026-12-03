@@ -166,12 +166,28 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
     return times, order_nodes
 
 
-def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=()):
+def _dispatch_orders(
+    ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=(), hold_ticks: int = 0,
+):
+    """Dispatch lots in ranked order.
+
+    With ``hold_ticks`` > 0 a sintering lot that would open a new furnace run may
+    start later, by at most ``hold_ticks``, so that not-yet-dispatched lots of
+    the same recipe that can reach the furnace inside that window join the run.
+    The delay is added on top of a start that already satisfies readiness, the
+    WIP lock, furnace availability and the calendar, and it is applied only if
+    the later start is itself calendar-feasible inside the window; otherwise the
+    original start stands. Joiners are admitted by the same rule as before (ready
+    before the run starts, capacity remains, cycle fits), so a held run is just a
+    new run with a later start. Lots with work in progress at sintering and
+    retained (pinned) operations are never held.
+    """
     free_at = {resource.id: 0 for resource in available}
     lanes = {
         resource.id: ContinuousFurnaceLane(resource, grid)
         for resource in available if continuous_feed(resource) is not None
     }
+    resource_by_id = {resource.id: resource for resource in available}
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
     # Batch-furnace runs created in this pass: a later lot with the same recipe
@@ -201,8 +217,25 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
 
     operations: list[OperationResult] = []
     completion_ticks: dict[str, int] = {}
+    # Lots of each recipe still to be dispatched, with the earliest tick each
+    # could reach sintering (no queueing upstream). A run is held only to meet
+    # lots that could plausibly be ready inside the hold window.
+    unplaced_lots: dict[str, dict[str, tuple[int, int]]] = {}
+    if hold_ticks > 0:
+        for order in ordered_orders:
+            upstream = 0
+            for stage, duration, _ in durations[order.id]:
+                upstream += transfer_ticks(order, stage, grid)
+                if stage == "Sintering":
+                    if (order.id, stage) not in retained_by_operation and stage != order.current_stage:
+                        recipe = parts_by_id[order.part_id].sintering_recipe_id
+                        unplaced_lots.setdefault(recipe, {})[order.id] = (upstream, order.quantity)
+                    break
+                upstream += duration
     for order in ordered_orders:
         part = parts_by_id[order.part_id]
+        if hold_ticks > 0:
+            unplaced_lots.get(part.sintering_recipe_id, {}).pop(order.id, None)
         ready = 0
         for stage, duration, plant in durations[order.id]:
             retained_op = retained_by_operation.get((order.id, stage))
@@ -266,6 +299,18 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                 joined["load"] += order.quantity
                 batch_id = joined["batch_id"]
             else:
+                if hold_ticks > 0 and stage == "Sintering" and not lane and stage != order.current_stage:
+                    capacity = resource_by_id[resource_id].capacity_units
+                    load, target = order.quantity, start
+                    for arrival, quantity in sorted(unplaced_lots.get(part.sintering_recipe_id, {}).values()):
+                        if arrival > start + hold_ticks:
+                            break
+                        if arrival > start and load + quantity <= capacity:
+                            load += quantity
+                            target = arrival
+                    held = grid.next_open_tick(target, duration, resource_by_id[resource_id])
+                    if held <= start + hold_ticks:
+                        start = held
                 end = start + duration
                 batch_id = f"SCALE-{order.id}" if stage == "Sintering" and not lane else None
             if lane:
@@ -385,6 +430,13 @@ def schedule_objective_value(
     return _objective_score(orders, completed, due_ticks, OBJECTIVE_WEIGHTS[objective_profile])
 
 
+# Furnace hold windows tried as extra dispatch candidates (hours). Each adds one
+# dispatch pass per ranking, so they are skipped above FURNACE_HOLD_ORDER_LIMIT
+# orders to keep large solves fast (about 0.8 s at 600 orders, then superlinear).
+FURNACE_HOLD_HOURS = (2, 4, 8)
+FURNACE_HOLD_ORDER_LIMIT = 600
+
+
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
@@ -435,14 +487,26 @@ def _solve_scale_fallback(
             completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), end)
         best = (score_candidate(completed), source, "source_schedule")
 
+    batch_furnaces = any(
+        resource.stage == "Sintering" and continuous_feed(resource) is None for resource in available
+    )
+    variants = [(policy, ranked, 0) for policy, ranked in candidates.items()]
+    if batch_furnaces and len(orders) <= FURNACE_HOLD_ORDER_LIMIT:
+        variants.extend(
+            (f"{policy}+hold{hold_hours}h", ranked, hold_hours * grid.ticks_per_hour)
+            for hold_hours in FURNACE_HOLD_HOURS
+            for policy, ranked in candidates.items()
+        )
     attempted = set()
     evaluated = int(bool(pins))
-    for policy, ranked in candidates.items():
-        fingerprint = tuple(order.id for order in ranked)
+    for policy, ranked, hold_ticks in variants:
+        fingerprint = (tuple(order.id for order in ranked), hold_ticks)
         if fingerprint in attempted:
             continue
         attempted.add(fingerprint)
-        operations, completed = _dispatch_orders(ranked, available, parts_by_id, durations, grid, retained)
+        operations, completed = _dispatch_orders(
+            ranked, available, parts_by_id, durations, grid, retained, hold_ticks=hold_ticks,
+        )
         if (
             pins and calendar_coverage_hours is not None
             and grid.ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours

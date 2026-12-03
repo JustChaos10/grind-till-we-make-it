@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import random
 from dataclasses import replace
 
@@ -288,3 +289,81 @@ def test_reported_cp_sat_objective_describes_the_returned_plan(monkeypatch):
     assert result.metrics["objective_value"] == achieved
     assert result.metrics["objective_lower_bound"] <= achieved
 
+
+
+def _hold_scenario():
+    """One furnace, two same-recipe lots that reach sintering an hour apart."""
+    resources, parts, specs, index = _small_factory()
+    first_part = parts[specs[index].part_id]
+    second_part = copy.copy(first_part)
+    second_part.id = "hold-late-part"
+    second_part.cycle_times_mins = dict(first_part.cycle_times_mins)
+    parts[second_part.id] = second_part
+    first_part.cycle_times_mins.update({"Debinding": 60, "Sintering": 360})
+    second_part.cycle_times_mins.update({"Debinding": 120, "Sintering": 360})
+    for part in (first_part, second_part):
+        part.process_route = ["Debinding", "Sintering"]
+    furnace = eligible_resources(resources, first_part, "Sintering", plant=specs[index].plant)[0]
+    furnace.blackout_windows = []
+    vessels = [
+        resource for resource in resources
+        if resource.stage == "Debinding" and resource.plant == furnace.plant and resource.capacity_units >= 20
+    ]
+    for resource in [*vessels, furnace]:
+        resource.blackout_windows = []
+    template = replace(
+        specs[index], current_stage="Debinding", quantity=20, due_date_hours=40, priority=3,
+        plant=furnace.plant, stage_transfers={},
+    )
+    orders = [
+        # Every ranking dispatches the earlier lot first, so only a held run can
+        # also take the lot that reaches the furnace an hour later.
+        replace(template, id="hold-a", wo_number="HOLD-A", part_id=first_part.id, due_date_hours=30),
+        replace(template, id="hold-b", wo_number="HOLD-B", part_id=second_part.id, due_date_hours=40),
+    ]
+    return [*vessels, furnace], parts, orders
+
+
+def test_dispatch_holds_a_furnace_to_fill_a_batch_with_a_lot_that_arrives_soon(monkeypatch):
+    resources, parts, orders = _hold_scenario()
+
+    def run(**patches):
+        for name, value in patches.items():
+            monkeypatch.setattr(f"solver.{name}", value)
+        return _solve_scale_fallback(orders, resources, parts, time_limit_seconds=1, objective_profile="balanced")
+
+    without = run(FURNACE_HOLD_HOURS=())
+    held = run(FURNACE_HOLD_HOURS=(2,))
+
+    def runs(result):
+        grouped = {}
+        for op in result.operations:
+            if op.stage == "Sintering":
+                grouped.setdefault(op.batch_id, []).append(op)
+        return grouped
+
+    assert len(runs(without)) == 2
+    assert len(runs(held)) == 1 and len(next(iter(runs(held).values()))) == 2
+    assert held.metrics["dispatch_policy"].endswith("+hold2h")
+    assert held.metrics["objective_value"] < without.metrics["objective_value"]
+    assert held.metrics["furnace_batch_efficiency_pct"] > without.metrics["furnace_batch_efficiency_pct"]
+    assert held.metrics["dispatch_candidates"] > without.metrics["dispatch_candidates"]
+    # The held run starts when the later lot is ready, never before either lot.
+    sintering = [op for op in held.operations if op.stage == "Sintering"]
+    debinding_end = {op.work_order_id: op.end_hour for op in held.operations if op.stage == "Debinding"}
+    assert {op.start_hour for op in sintering} == {max(debinding_end.values())}
+
+
+@pytest.mark.parametrize("blackouts", [[], [[3.0, 4.0]], [[1.5, 2.5]]])
+def test_held_furnace_plan_passes_the_independent_validator(blackouts):
+    resources, parts, orders = _hold_scenario()
+    resources[-1].blackout_windows = blackouts
+    result = _solve_scale_fallback(orders, resources, parts, time_limit_seconds=1, objective_profile="balanced")
+    validate_schedule_rows(result.operations, orders, list(parts.values()), resources)
+    if not blackouts:
+        assert "+hold" in result.metrics["dispatch_policy"]
+    for start, end in blackouts:
+        assert all(
+            op.end_hour <= start or op.start_hour >= end
+            for op in result.operations if op.stage == "Sintering"
+        )
