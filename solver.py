@@ -171,6 +171,10 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
     }
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
+    # Batch-furnace runs created in this pass: a later lot with the same recipe
+    # can join one when it is ready before the run starts, capacity remains and
+    # its own cycle fits inside the run. Retained (pinned) runs stay as saved.
+    furnace_runs: dict[str, list[dict]] = {}
     for order in ordered_orders:
         if order.locked_resource_id:
             free_at[order.locked_resource_id] = max(
@@ -238,14 +242,38 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                     lane.next_start(start, duration, order.quantity, continuous_recipe(part, stage))
                     if lane else grid.next_open_tick(start, duration, resource)
                 )
-                choices.append((start, resource.id))
-            start, resource_id = min(choices)
-            end = start + duration
+                # Rank by finish time; a new run is never preferred over an equal join.
+                choices.append((start + duration, 1, start, resource.id, None))
+                if stage == "Sintering" and not lane:
+                    earliest = ready
+                    if stage == order.current_stage:
+                        earliest = max(earliest, grid.hours_to_ticks(order.locked_until_hour))
+                    for run in furnace_runs.get(resource.id, []):
+                        if (
+                            run["recipe"] == part.sintering_recipe_id
+                            and run["start"] >= earliest
+                            and run["load"] + order.quantity <= resource.capacity_units
+                            and duration <= run["end"] - run["start"]
+                        ):
+                            choices.append((run["end"], 0, run["start"], resource.id, run))
+            _, _, start, resource_id, joined = min(choices, key=lambda choice: choice[:4])
             lane = lanes.get(resource_id)
+            if joined is not None:
+                end = joined["end"]
+                joined["load"] += order.quantity
+                batch_id = joined["batch_id"]
+            else:
+                end = start + duration
+                batch_id = f"SCALE-{order.id}" if stage == "Sintering" and not lane else None
             if lane:
                 lane.reserve(start, end, order.quantity, continuous_recipe(part, stage))
-            else:
+            elif joined is None:
                 free_at[resource_id] = end
+                if batch_id is not None:
+                    furnace_runs.setdefault(resource_id, []).append({
+                        "start": start, "end": end, "load": order.quantity,
+                        "recipe": part.sintering_recipe_id, "batch_id": batch_id,
+                    })
             if is_discrete_stage(stage):
                 last_part[resource_id] = part.id
             if stage == "Molding" and part.tool_id:
@@ -256,7 +284,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                 stage=stage,
                 start_hour=grid.ticks_to_hours(start),
                 end_hour=grid.ticks_to_hours(end),
-                batch_id=f"SCALE-{order.id}" if stage == "Sintering" and not lane else None,
+                batch_id=batch_id,
             ))
             ready = end
         if durations[order.id]:
@@ -352,6 +380,8 @@ def _solve_scale_fallback(
         "earliest_due": lambda order: (order.due_date_hours, -order.priority, work[order.id]),
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
         "shortest_work": lambda order: (work[order.id], due_ticks[order.id], -order.priority),
+        # The reference order, so dispatch always evaluates the FIFO sequence too.
+        "fifo_order": lambda order: (order.wo_number,),
     }
     candidates = {
         policy: sorted(orders, key=lambda order: (*key(order), order.wo_number, order.id))

@@ -537,3 +537,25 @@ def test_independent_validator_keeps_other_work_off_a_resource_locked_for_wip():
     other.start_hour, other.end_hour = 0.0, duration
     with pytest.raises(ScheduleValidationError, match="locked for work in progress until 20"):
         validate_schedule_rows(raw_rows, orders, list(parts.values()), resources)
+
+
+def test_dispatch_packs_compatible_lots_into_shared_furnace_runs():
+    parts, resources = _parts_and_resources()
+    for resource in resources:
+        resource.blackout_windows = []
+    recipe_parts = [part for part in parts.values() if part.sintering_recipe_id == RECIPES["MIM-17-4PH"]][:6]
+    # Lots already queued at sintering are ready together, as in a typical WIP queue.
+    orders = [_order(part, 980 + index, stage="Sintering", due=500, plant="Plant-A", quantity=20)
+              for index, part in enumerate(recipe_parts)]
+    result = _solve_scale_fallback(orders, resources, parts, time_limit_seconds=1.0, objective_profile="balanced")
+    _assert_independently_feasible(result, orders, parts, resources)
+    runs: dict[tuple[str, str], list] = {}
+    for operation in result.operations:
+        if operation.stage == "Sintering":
+            runs.setdefault((operation.resource_id, operation.batch_id), []).append(operation)
+    assert max(len(members) for members in runs.values()) > 1
+    assert len(runs) < len(orders)
+    baseline_runs = {(op.resource_id, op.batch_id) for op in run_baseline(orders, resources, parts).operations
+                     if op.stage == "Sintering"}
+    assert result.metrics["furnace_batch_efficiency_pct"] > 0
+    assert len(runs) < len(baseline_runs)

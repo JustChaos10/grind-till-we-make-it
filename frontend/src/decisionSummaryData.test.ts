@@ -177,7 +177,7 @@ describe('methodNote', () => {
     expect(dispatch?.title).toBe(
       'Dispatch heuristic: feasible and checked, not proven near-optimal',
     )
-    expect(dispatch?.detail).toContain('does not pack orders into shared furnace batches')
+    expect(dispatch?.detail).toContain('does not hold a furnace to fill a batch')
     expect(
       methodNote(provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_FALLBACK' }))?.detail,
     ).not.toContain('furnace batches')

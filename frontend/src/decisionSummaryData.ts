@@ -245,7 +245,7 @@ const HEURISTIC_REASONS: Record<string, string> = {
     'The exact model found no plan within its time limit, so its greedy starting plan is shown.',
 }
 
-const HEURISTIC_WITHOUT_BATCHING = new Set([
+const HEURISTIC_GREEDY_BATCHING = new Set([
   'HEURISTIC_SCALE_FALLBACK',
   'HEURISTIC_CONTINUOUS_FURNACE',
 ])
@@ -279,8 +279,8 @@ export function methodNote(provenance: SolverProvenance | undefined): MethodNote
     title: 'Dispatch heuristic: feasible and checked, not proven near-optimal',
     detail:
       (HEURISTIC_REASONS[provenance.solver_status] ?? 'A rule-based method built the plan.') +
-      (HEURISTIC_WITHOUT_BATCHING.has(provenance.solver_status)
-        ? ' This method does not pack orders into shared furnace batches.'
+      (HEURISTIC_GREEDY_BATCHING.has(provenance.solver_status)
+        ? ' It shares a furnace run only among lots ready before the run starts; it does not hold a furnace to fill a batch.'
         : ''),
     caution: true,
   }

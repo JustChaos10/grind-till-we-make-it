@@ -32,7 +32,7 @@
 - **Known limits:**
   - Editing `main.py`, `solver.py` or `validator.py` invalidates verified replay of runs saved before the edit.
   - CP-SAT gives feasible, not optimal, results within its 1.8 s search (gap 80–95% on the compact profile).
-  - The dispatch heuristic does not batch furnace loads.
+  - The dispatch heuristic shares furnace runs only among lots ready before a run starts; it never waits to fill a batch.
   - Transport capacity is checked only at release.
   - The admin page has no section navigation and uses its own font stack.
 - **Outstanding work:**

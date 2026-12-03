@@ -129,7 +129,7 @@ Action classes:
 | Scenario simulation | U | Outages, rush orders, demand, per-order changes (`/api/schedule/simulate`) | Very high | A |
 | Independent plan validation | U | `validator.py` gate; not visible; 2 gaps | Very high | **B → M1 + M3 receipt** |
 | Versioning, replay, provenance | U | Saved runs, fingerprints, replay bundles (`replay_verification.py`) | High | A; replay is brittle across code changes (P1) |
-| Batch furnace modeling | U | CP-SAT only; dispatch does not batch | Core MIM value | B (demo data in M2; dispatch batching is P1) |
+| Batch furnace modeling | U | CP-SAT packs batches; dispatch shares runs among lots ready before a run starts | Core MIM value | B (deliberately holding a furnace to fill a batch remains open) |
 | Continuous furnace lines | U | Debinding and sintering lanes; force dispatch | Core MIM value | A (discuss verbally) |
 | Inspection and quality gates | D | Inspections, release codes, holds (`quality_release.py`) | Very high | A |
 | Cross-plant transport feasibility | U | Checked at release and in admin preview (`transport_capacity.py`) | Medium | A; solve-time check is P1 |
