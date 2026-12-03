@@ -612,7 +612,8 @@ export function Gantt({
                       style={{ height: `${Math.max(25, laneCount * 25)}px` }}
                     >
                       {bars.map(({ item, slot, left, width }, index) => {
-                        const accessibleName = `${item.wo_number}, ${item.sku_code}, ${item.stage}, ${item.resource_name}, ${fmt(item.start_hour)} to ${fmt(item.end_hour)} hours, ${statusLabel(item.is_late).toLowerCase()}${item.batch_id ? `, batch ${item.batch_id}` : ''}${item.delay_reason ? `, ${item.delay_reason}` : ''}`
+                        // Starts with the visible bar text so the spoken name contains the visible label (WCAG 2.5.3).
+                        const accessibleName = `${item.stage} · ${item.wo_number}, ${item.sku_code}, ${item.resource_name}, ${fmt(item.start_hour)} to ${fmt(item.end_hour)} hours, ${statusLabel(item.is_late).toLowerCase()}${item.batch_id ? `, batch ${item.batch_id}` : ''}${item.delay_reason ? `, ${item.delay_reason}` : ''}`
                         return (
                           <button
                             type="button"

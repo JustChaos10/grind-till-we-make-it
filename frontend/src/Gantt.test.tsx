@@ -48,7 +48,7 @@ describe('Gantt controls', () => {
         }}
       />,
     )
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     const detail = screen.getByRole('region', { name: 'Selected operation details' })
     expect(within(detail).getByText('1 Nov 2026, 01:30 GMT-5')).toHaveAttribute(
       'datetime',
@@ -58,14 +58,14 @@ describe('Gantt controls', () => {
       'datetime',
       '2026-11-01T07:30:00.000Z',
     )
-    fireEvent.click(screen.getByRole('button', { name: /^WO-2, B/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-2, B,/ }))
     expect(detail.querySelector('time')).toBeNull()
   })
 
   it('shows the stage on bars and in details for narrow operations', () => {
     const narrow = { ...first, end_hour: 0.1 }
     render(<Gantt operations={[narrow]} maxHour={24} />)
-    const bar = screen.getByRole('button', { name: /^WO-1, A, Sintering,/ })
+    const bar = screen.getByRole('button', { name: /^Sintering · WO-1, A,/ })
     expect(bar).toHaveTextContent('Sintering · WO-1')
     fireEvent.mouseEnter(bar)
     expect(document.querySelector('.gantt-detail')).toHaveTextContent('Sintering')
@@ -77,8 +77,8 @@ describe('Gantt controls', () => {
 
   it('shows dismissible hover details without moving focus or replacing an activated selection', async () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
-    const firstBar = screen.getByRole('button', { name: /^WO-1, A/ })
-    const secondBar = screen.getByRole('button', { name: /^WO-2, B/ })
+    const firstBar = screen.getByRole('button', { name: /· WO-1, A,/ })
+    const secondBar = screen.getByRole('button', { name: /· WO-2, B,/ })
     const status = screen.getByLabelText('Status')
     status.focus()
     fireEvent.mouseEnter(firstBar)
@@ -111,7 +111,7 @@ describe('Gantt controls', () => {
 
   it('describes an operation without a batch and its duration', () => {
     render(<Gantt operations={[{ ...second, batch_id: null }]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-2, B/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-2, B,/ }))
     const detail = screen.getByRole('region', { name: 'Selected operation details' })
     expect(detail).toHaveTextContent('No batch')
     expect(detail).toHaveTextContent('Duration: 6 hours')
@@ -134,7 +134,7 @@ describe('Gantt controls', () => {
 
   it('does not restore a hidden selection or lose focus when filters are cleared', () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     const status = screen.getByLabelText('Status')
     status.focus()
     fireEvent.change(status, { target: { value: 'late' } })
@@ -202,7 +202,7 @@ describe('Gantt controls', () => {
 
   it('retains selected details and focus when refreshed with equivalent operation objects', async () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveFocus()
 
     rerender(<Gantt operations={[{ ...first }]} maxHour={24} />)
@@ -221,7 +221,7 @@ describe('Gantt controls', () => {
 
   it('returns focus and announces when a selected operation disappears', async () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveFocus()
 
     rerender(<Gantt operations={[]} maxHour={24} />)
@@ -236,7 +236,7 @@ describe('Gantt controls', () => {
 
   it('updates a rescheduled operation without moving focus from the status filter', () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     const status = screen.getByLabelText('Status')
     status.focus()
     rerender(<Gantt operations={[{ ...first, end_hour: 12 }]} maxHour={24} />)
@@ -249,7 +249,7 @@ describe('Gantt controls', () => {
 
   it('returns focus to the selected operation on its new machine when the details close', async () => {
     const { rerender } = render(<Gantt operations={[first, second]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     const moved = {
       ...first,
       resource_id: 'r2',
@@ -265,13 +265,13 @@ describe('Gantt controls', () => {
     expect(details).toHaveTextContent('Duration: 11 hours')
     fireEvent.keyDown(details, { key: 'Escape' })
     await waitFor(() =>
-      expect(screen.getByRole('button', { name: /^WO-1, A.*Backup furnace/ })).toHaveFocus(),
+      expect(screen.getByRole('button', { name: /· WO-1, A,.*Backup furnace/ })).toHaveFocus(),
     )
   })
 
   it('does not switch the selection to an ambiguous work order stage', () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
     rerender(
       <Gantt
         operations={[
@@ -351,7 +351,7 @@ describe('Gantt controls', () => {
     expect(screen.getByRole('button', { name: 'Previous timeline operations' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Skip timeline operations' }))
     expect(screen.getByText('End of timeline')).toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: /^WO-1199,/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1199,/ }))
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
       'WO-1199',
     )
@@ -374,10 +374,10 @@ describe('Gantt controls', () => {
     }))
     const { container, rerender } = render(<Gantt operations={operations} maxHour={500} />)
     expect(screen.getByText(/Other pages may contain operations/)).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: /^WO-0, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-0, A,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
     expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
-    fireEvent.mouseEnter(screen.getByRole('button', { name: /^WO-100, A/ }))
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /· WO-100, A,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
     expect(screen.queryByText('Batch B1')).toBeNull()
     expect(screen.getByRole('button', { name: 'Previous timeline operations' })).toHaveFocus()
@@ -400,7 +400,7 @@ describe('Gantt controls', () => {
     const { container, rerender } = render(<Gantt operations={operations} maxHour={500} />)
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
-    fireEvent.click(screen.getByRole('button', { name: /^WO-200, A/ }))
+    fireEvent.click(screen.getByRole('button', { name: /· WO-200, A,/ }))
     rerender(<Gantt operations={operations.slice(0, 150)} maxHour={500} />)
     expect(screen.getByText(/Timeline showing 101 to 150 of 150 operations/)).toBeInTheDocument()
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(50)
