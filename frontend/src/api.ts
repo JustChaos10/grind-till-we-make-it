@@ -119,12 +119,13 @@ export type BrowserRole = 'planner' | 'reviewer' | 'admin'
 
 export async function readCatalog(
   options?: RequestInit,
-): Promise<{ catalog: CatalogResponse; access: BrowserRole | null }> {
+): Promise<{ catalog: CatalogResponse; access: BrowserRole | null; hasWorkspaceLinks: boolean }> {
   const { data, headers } = await apiResponse<CatalogResponse>('/api/catalog', options)
   const role = headers?.get('X-IndoFlow-Access')
   return {
     catalog: data,
     access: role === 'planner' || role === 'reviewer' || role === 'admin' ? role : null,
+    hasWorkspaceLinks: headers?.get('X-IndoFlow-Workspace-Links') === 'yes',
   }
 }
 

@@ -93,6 +93,8 @@ class PlannerWeb:
         self.users = users
         self.token = token
         self.admin_tokens = admin_tokens
+        self.workspace_links: dict[str, tuple[str, ...]] = {}
+        self.workspace_destination = False
         self.backend = backend
         self.static = StaticFiles(directory=static_dir or Path(__file__).parent / "frontend" / "dist",
                                   html=True, check_dir=False)
@@ -194,7 +196,14 @@ class PlannerWeb:
             return await reject(400, "HTTPS required")
         if headers.get("host") != urlsplit(self.origin).netloc:
             return await reject(400, "Unrecognized planner host")
-        if headers.get("sec-fetch-site") == "cross-site":
+        root_navigation = (
+            self.workspace_destination
+            and (scope["method"], scope["path"]) == ("GET", "/")
+            and headers.get("sec-fetch-mode") == "navigate"
+            and headers.get("sec-fetch-dest") == "document"
+            and headers.get("sec-fetch-user") == "?1"
+        )
+        if headers.get("sec-fetch-site") == "cross-site" and not root_navigation:
             return await reject(403, "Cross-site requests are not allowed")
         try:
             scheme, encoded = headers.get("authorization", "").split(" ", 1)
@@ -235,6 +244,9 @@ class PlannerWeb:
     async def serve_authenticated(self, scope, receive, secure_send, headers, reject, username):
         method, path = scope["method"], scope["path"]
         role = self.roles[username]
+        if (method, path) == ("GET", "/api/workspaces"):
+            response = JSONResponse({"destinations": self.workspace_links.get(username, ())})
+            return await response(scope, receive, secure_send)
         if path.startswith("/api/"):
             detail_pattern = ADMIN_DETAIL_ROUTES.get(method)
             admin_route = (method, path) in ADMIN_ROUTES or bool(detail_pattern and detail_pattern.fullmatch(path))
@@ -263,7 +275,10 @@ class PlannerWeb:
 
             async def send_catalog(message):
                 if message["type"] == "http.response.start":
-                    MutableHeaders(scope=message)["X-IndoFlow-Access"] = role
+                    response_headers = MutableHeaders(scope=message)
+                    response_headers["X-IndoFlow-Access"] = role
+                    if path == "/api/catalog":
+                        response_headers["X-IndoFlow-Workspace-Links"] = "yes" if self.workspace_links.get(username) else "no"
                 await secure_send(message)
 
             return await self.backend(forwarded, receive, send_catalog if path == "/api/catalog" else secure_send)
@@ -301,11 +316,12 @@ class TenantPlannerWeb:
             transport=self.transport,
         ) as client:
             sites = {}
+            links_by_origin = {}
             ports = set()
             tokens = set()
             for record in records:
                 required = {"origin", "api_port", "api_token", "users"}
-                if not isinstance(record, dict) or record.keys() - {"admin_tokens"} != required:
+                if not isinstance(record, dict) or record.keys() - {"admin_tokens", "workspace_links"} != required:
                     raise RuntimeError("Each planner tenant needs an origin, API port, API token and users")
                 origin, port, token = record["origin"], record["api_port"], record["api_token"]
                 if (not isinstance(origin, str) or type(port) is not int or not 1024 <= port <= 65535
@@ -323,8 +339,24 @@ class TenantPlannerWeb:
                 if tokens & site_tokens:
                     raise RuntimeError("Planner and administrator tokens must be distinct across workspaces")
                 sites[host] = site
+                links_by_origin[origin] = record.get("workspace_links", {})
                 ports.add(port)
                 tokens.update(site_tokens)
+            for site in sites.values():
+                links = links_by_origin[site.origin]
+                if not isinstance(links, dict) or links.keys() - site.users.keys():
+                    raise RuntimeError("Workspace links must be keyed by local account name")
+                for account, destinations in links.items():
+                    if (not isinstance(destinations, list) or len(destinations) >= len(sites)
+                            or any(not isinstance(origin, str) or origin == site.origin
+                                   or origin not in links_by_origin
+                                   or not re.fullmatch(r"https://[a-z0-9.-]+(?::[1-9][0-9]{0,4})?", origin)
+                                   or urlsplit(origin).port == 443 for origin in destinations)
+                            or len(set(destinations)) != len(destinations)):
+                        raise RuntimeError("Workspace links must be distinct registered destination origins")
+                    site.workspace_links[account] = tuple(destinations)
+                    for origin in destinations:
+                        sites[urlsplit(origin).netloc].workspace_destination = True
             self.sites = sites
             try:
                 yield

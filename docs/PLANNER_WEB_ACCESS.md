@@ -29,7 +29,7 @@ Each worker limits failed password checks to five per minute for each configured
 
 Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. Each workspace checks its own credentials and request origin. A workspace with browser administrators must also supply `admin_tokens` in its tenant record. Register those named tokens with its own backend. Each token must be unique across the gateway.
 
-Verify all workspace hostnames, approved accounts and database assignments through the intended ingress before granting users access.
+To show **Switch workspace** on the planner dashboard, add `workspace_links` to the source workspace record. Map each approved local username to a list of distinct destination origins from this file. For example, `"workspace_links": {"alex": ["https://south.factory.example"]}` makes the South workspace available from Alex's current dashboard. Each destination applies its own sign-in and account role. Verify all workspace hostnames, approved accounts and database assignments through the intended ingress before granting users access.
 
 ## Verification
 

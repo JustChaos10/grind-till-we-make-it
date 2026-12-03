@@ -125,6 +125,8 @@ describe('frontend data states', () => {
     window.history.replaceState(null, '', '#board')
     render(<App />)
     expect(await screen.findByText(/Read-only reviewer access/)).toBeVisible()
+    expect(screen.queryByText('Switch workspace')).not.toBeInTheDocument()
+    expect(fetchMock.mock.calls.some(([input]) => String(input) === '/api/workspaces')).toBe(false)
     expect(screen.getByRole('button', { name: 'Run comparison' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
 
@@ -137,6 +139,37 @@ describe('frontend data states', () => {
     expect(screen.getByText(/open a saved scenario in data details/i)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Run scenario' })).toBeNull()
     expect(fetchMock.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
+  })
+
+  it('links to the workspaces approved by the gateway for the current account', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        switch (String(input)) {
+          case '/api/catalog':
+            return Response.json(makeCatalog(), {
+              headers: { 'X-IndoFlow-Access': 'planner', 'X-IndoFlow-Workspace-Links': 'yes' },
+            })
+          case '/api/workspaces':
+            return Response.json({
+              destinations: ['https://south.test', 'http://old.test', 'https://user@south.test'],
+            })
+          case '/api/factory/metadata':
+            return Response.json({ dataset_type: 'synthetic', seed_safe: true })
+          default:
+            return Response.json(emptyBoard)
+        }
+      }),
+    )
+    window.history.replaceState(null, '', '#board')
+    render(<App />)
+    const summary = await screen.findByText('Switch workspace')
+    fireEvent.click(summary)
+    const navigation = screen.getByRole('navigation', { name: 'Factory workspaces' })
+    const links = within(navigation).getAllByRole('link')
+    expect(links).toHaveLength(1)
+    expect(links[0]).toHaveAttribute('href', 'https://south.test/')
+    expect(links[0]).toHaveAttribute('referrerpolicy', 'no-referrer')
   })
 
   it('identifies and focuses the selected screen when the API is unavailable', async () => {

@@ -16,6 +16,7 @@ def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_
         {
             "origin": "https://north.test", "api_port": 8101, "api_token": "n" * 32,
             "users": {"sam": password_hash("north-secret")},
+            "workspace_links": {"sam": ["https://south.test"]},
         },
         {
             "origin": "https://south.test", "api_port": 8102, "api_token": "s" * 32,
@@ -48,14 +49,28 @@ def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_
         north = ("sam", "north-secret")
         south = ("sam", "south-secret")
         assert web.get("/", auth=north).status_code == 200
+        links = web.get("/api/workspaces", auth=north)
+        assert links.json() == {"destinations": ["https://south.test"]}
+        assert links.headers["cache-control"] == "no-store"
+        assert web.get("/api/workspaces").status_code == 401
+        nav = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Mode": "navigate",
+               "Sec-Fetch-Dest": "document", "Sec-Fetch-User": "?1"}
+        assert web.get("https://south.test/", headers=nav, auth=north).status_code == 401
+        assert web.get("https://south.test/", headers=nav, auth=south).status_code == 200
+        assert web.get("https://south.test/", headers={**nav, "Sec-Fetch-User": "?0"}, auth=south).status_code == 403
+        assert web.get("https://south.test/api/workspaces", headers=nav, auth=south).status_code == 403
+        assert web.get("https://south.test/api/workspaces", auth=south).json() == {"destinations": []}
+        assert not calls
         first = web.get("/api/catalog", auth=north, headers={"X-Forwarded-Host": "south.test", "Cookie": "x=1"})
         assert first.json() == {"factory_port": 8101}
         assert first.headers["x-indoflow-access"] == "planner"
+        assert first.headers["x-indoflow-workspace-links"] == "yes"
         assert "set-cookie" not in first.headers
         assert web.get("https://south.test/api/catalog", auth=north).status_code == 401
         second = web.get("https://south.test/api/catalog", auth=south)
         assert second.json() == {"factory_port": 8102}
         assert second.headers["x-indoflow-access"] == "reviewer"
+        assert second.headers["x-indoflow-workspace-links"] == "no"
         assert web.get("/api/catalog", auth=south).status_code == 401
         assert web.get("https://unknown.test/api/catalog", auth=north).status_code == 400
         assert web.get("/api/catalog", auth=north, headers=[("host", "north.test"), ("host", "south.test")]).status_code == 400
@@ -73,6 +88,24 @@ def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_
         assert csv.text == "work_order\nN-1"
         assert csv.headers["content-disposition"] == "attachment; filename=schedule.csv"
         assert calls == [8101, 8102, 8101, 8101]
+
+
+@pytest.mark.parametrize("links", [
+    [], {"unknown": ["https://south.test"]}, {"sam": ["https://unknown.test"]},
+    {"sam": ["https://north.test"]}, {"sam": ["https://south.test", "https://south.test"]},
+    {"sam": "https://south.test"},
+])
+def test_factory_hosts_reject_invalid_workspace_links(tmp_path, links):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    config = tmp_path / "tenants.json"
+    north = {"origin": "https://north.test", "api_port": 8101, "api_token": "n" * 32,
+             "users": {"sam": password_hash("north-secret")}}
+    south = {**north, "origin": "https://south.test", "api_port": 8102, "api_token": "s" * 32}
+    east = {**north, "origin": "https://east.test", "api_port": 8103, "api_token": "e" * 32}
+    config.write_text(json.dumps([{**north, "workspace_links": links}, south, east]))
+    app = TenantPlannerWeb(config_path=config, static_dir=tmp_path)
+    with pytest.raises(RuntimeError, match="Workspace links"), TestClient(app):
+        pass
 
 
 @pytest.mark.parametrize("repeated", ["origin", "api_port", "api_token"])

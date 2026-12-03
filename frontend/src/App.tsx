@@ -34,6 +34,7 @@ import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { PlanningClock } from './PlanningClock'
+import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { OrderRow, OutageRow } from './ScenarioChanges'
 import {
   firstOrder,
@@ -145,6 +146,7 @@ function throughputCaption(
 function App() {
   const [factoryMetadata, setFactoryMetadata] = useState<FactoryMetadata | null>(null)
   const [access, setAccess] = useState<BrowserRole | null>(null)
+  const [hasWorkspaceLinks, setHasWorkspaceLinks] = useState(false)
   const readOnly = access === 'reviewer' || access === 'admin'
   const demoSeedEnabled =
     access === null &&
@@ -304,7 +306,11 @@ function App() {
     )
     try {
       const request: RequestInit = { signal: controller.signal, cache: 'no-store' }
-      const [b, { catalog, access: catalogAccess }, metadata] = await Promise.all([
+      const [
+        b,
+        { catalog, access: catalogAccess, hasWorkspaceLinks: canSwitchWorkspace },
+        metadata,
+      ] = await Promise.all([
         api<Board>('/api/flow-board', request),
         readCatalog(request),
         api<FactoryMetadata>('/api/factory/metadata', {
@@ -318,6 +324,7 @@ function App() {
       setScenarioSnapshotStale(true)
       setBoard(b)
       setAccess(catalogAccess)
+      setHasWorkspaceLinks(canSwitchWorkspace)
       setFactoryMetadata(metadata)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
@@ -684,6 +691,7 @@ function App() {
           </div>
         </header>
         <div className="page-content">
+          {hasWorkspaceLinks && <WorkspaceSwitcher />}
           {readOnly && (
             <div className="trust-note">
               <ShieldCheck size={16} aria-hidden="true" />

@@ -312,6 +312,20 @@ a {
   align-items: center;
   gap: 17px;
 }
+.workspace-switcher {
+  margin-bottom: var(--space-3);
+  font-size: var(--font-size-compact);
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+.workspace-switcher summary {
+  width: fit-content;
+  cursor: pointer;
+}
+.workspace-switcher a {
+  color: inherit;
+  text-decoration: underline;
+}
 .live-indicator {
   display: flex;
   align-items: center;
