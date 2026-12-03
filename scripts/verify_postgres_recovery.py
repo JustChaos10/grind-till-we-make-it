@@ -25,6 +25,8 @@ LEGACY_TABLES = (*TABLES, "import_batches", "solve_requests")
 ALL_TABLES = (
     *LEGACY_TABLES, "published_schedules", "stage_queue_visits", "resource_utilization_windows",
     "schedule_lifecycle_events", "factory_snapshots", "quality_releases",
+    "quality_inspections", "schedule_dispatches", "schedule_execution_events",
+    "work_order_lot_splits", "work_order_transfer_changes",
 )
 TABLE_ORDER = {"solve_requests": "key_hash", "quality_releases": "order_id, import_batch_id"}
 
@@ -105,6 +107,24 @@ async def populate_current(port):
           0,1,0,0,'[]','admin-fixture');
         INSERT INTO quality_releases (order_id,import_batch_id,code,released_at,resulting_status)
           VALUES ('w1','i2','APPROVED','2026-11-08 10:00:00+00','QUEUED');
+        INSERT INTO quality_inspections (id,order_id,hold_started_at,inspected_at,actor_id,passed,reference,release_batch_id)
+          VALUES ('qi1','w1','2026-11-08 08:00:00+00','2026-11-08 09:00:00+00',
+          'admin-fixture',true,'fixture inspection','i2');
+        WITH dispatched AS (
+          INSERT INTO schedule_dispatches (schedule_version_id,source,actor_id,released_at,planning_origin,manifest)
+          VALUES ('s1','fixture MES','admin-fixture','2026-11-08 15:00:00+00','2026-11-01 00:00:00+00',
+          '{"version":1,"operations":["o1"]}') RETURNING id
+        )
+        INSERT INTO schedule_execution_events (dispatch_id,event_id,operation_id,status,occurred_at)
+          SELECT id,'mes-event-1','o1','COMPLETED','2026-11-08 16:00:00+00' FROM dispatched;
+        INSERT INTO work_order_lot_splits (id,source_order_number,actor_id,applied_at,plan)
+          VALUES ('lot-audit','WO-1','admin-fixture','2026-11-08 11:15:00+00','{"lots":["WO-1-L1"]}');
+        INSERT INTO work_order_transfer_changes (id,order_id,actor_id,applied_at,plan)
+          VALUES ('transfer-audit','w1','admin-fixture','2026-11-08 11:30:00+00','{"plant":"plant-b"}');
+        INSERT INTO schedule_lifecycle_events (schedule_version_id,occurred_at,action,source,retention_cutoff,actor_id)
+          VALUES ('expired-schedule','2026-11-09 00:00:00+00','expire','expiration',
+          '2026-11-01 00:00:00+00','admin-fixture');
+        UPDATE parts SET debinding_recipe_id='debinding-recipe' WHERE id='p1';
         """)
         payload = {
             "resources": [json.loads(await conn.fetchval("SELECT row_to_json(r) FROM resources r WHERE id='r2'"))],
@@ -192,10 +212,11 @@ def main():
             assert upgraded["resources"][0]["calendar_coverage"] is None
             assert upgraded["resources"][0]["continuous_feed_mins"] is None
             assert upgraded["parts"][0]["process_route"] is None
+            assert upgraded["parts"][0]["debinding_recipe_id"] is None
             assert upgraded["work_orders"][0]["locked_until_hour"] == 0
             assert all(row["plant"] is None for row in upgraded["work_orders"])
             assert all(row["queue_entered_at"] is None for row in upgraded["work_orders"])
-            for column in ("source_order_number", "stage_transfers", "quality_hold_since"):
+            for column in ("source_order_number", "stage_transfers", "quality_hold_since", "lot_split_superseded_at"):
                 assert all(row[column] is None for row in upgraded["work_orders"]), column
             assert upgraded["schedule_versions"][0]["provenance"] is None
             assert upgraded["schedule_versions"][0]["archived_at"] is None
@@ -228,6 +249,16 @@ def main():
             assert json.loads(saved_snapshot["payload"])["resources"][0]["continuous_feed_mins"] == 20
             release, = upgraded["quality_releases"]
             assert (release["order_id"], release["import_batch_id"], release["code"]) == ("w1", "i2", "APPROVED")
+            inspection, = upgraded["quality_inspections"]
+            assert inspection["release_batch_id"] == release["import_batch_id"]
+            dispatch, = upgraded["schedule_dispatches"]
+            receipt, = upgraded["schedule_execution_events"]
+            assert (receipt["dispatch_id"], receipt["status"]) == (dispatch["id"], "COMPLETED")
+            split, = upgraded["work_order_lot_splits"]
+            assert split["source_order_number"] == upgraded["work_orders"][0]["source_order_number"]
+            transfer, = upgraded["work_order_transfer_changes"]
+            assert transfer["order_id"] == upgraded["work_orders"][0]["id"]
+            assert json.loads(saved_snapshot["payload"])["parts"][0]["debinding_recipe_id"] == "debinding-recipe"
             assert upgraded["schedule_lifecycle_events"][0] == legacy_event
             event = upgraded["schedule_lifecycle_events"][1]
             assert event["schedule_version_id"] == "s2"
@@ -235,6 +266,8 @@ def main():
             assert event["action"] == "archive" and event["source"] == "retention"
             assert event["retention_cutoff"] is not None
             assert event["actor_id"] == "admin-fixture"
+            expiration = upgraded["schedule_lifecycle_events"][2]
+            assert expiration["action"] == "expire" and expiration["schedule_version_id"] == "expired-schedule"
             backup = tmp / "legacy.dump"
             run([exe("pg_dump"), *common, "-Fc", "-f", backup, "legacy"])
             run([exe("createdb"), *common, "restored"])
@@ -245,7 +278,7 @@ def main():
                 INSERT INTO schedule_lifecycle_events (schedule_version_id,occurred_at,action,source)
                   VALUES ('s2','2026-11-09 12:00:00+00','restore','manual') RETURNING id
             """, database="restored"))
-            assert next_id == event["id"] + 1, "Restored lifecycle sequence did not continue after the last event"
+            assert next_id == expiration["id"] + 1, "Restored lifecycle sequence did not continue after the last event"
             print(f"PASS: populated 0001 -> {head}; {len(ALL_TABLES)} app tables, revision and lifecycle sequence matched")
         finally:
             if started:

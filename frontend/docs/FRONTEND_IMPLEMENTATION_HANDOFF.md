@@ -2,6 +2,8 @@
 
 ## Current state
 
+On 2026-12-03, PostgreSQL 16.16 upgraded from a populated legacy revision through `0027_debinding_recipe`. The dump and restore preserved all 18 application tables, the migration revision, and the lifecycle event sequence. The same milestone passed 167 backend tests, 93 frontend tests, Ruff, frontend lint, and the frontend production build. The recovery fixture uses synthetic records. [PostgreSQL recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)
+
 Continuous Debinding uses a separate approved recipe. Register the qualified Debinding line first, then supply `debinding_recipe_id` when importing the new SKU. The scheduler applies feed cadence, residence time, load limits, calendars, and recipe changes. Saved scenarios retain the recipe and lane configuration for replay. SKUs without a registered Debinding recipe use batch resources. Existing SKU recipe changes need an approved master-data path. [Configuration](../../README.md#factory-imports-and-freshness)
 
 Named administrators can download a portable scenario replay from Factory administration. The offline verifier checks the captured input snapshot, original runtime, and both saved result fingerprints. Retain the matching source and solver environment for runs that require later verification. [Replay export](API_CONTRACT_AND_METRICS.md)
