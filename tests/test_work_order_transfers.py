@@ -96,6 +96,14 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     assert applied.json()['proposed_transfers']['Sintering']['hours'] == 2
     assert apply(recommended, plan).json() == applied.json()
 
+    transfer = {'plant': 'Route B', 'hours': 2, 'loading_minutes': 15, 'unloading_minutes': 15}
+    for invalid_minutes in (0, 721, True, 1.5):
+        invalid = {**params, 'transfers': {'Sintering': {**transfer, 'loading_minutes': invalid_minutes}}}
+        assert client.post(path, json=invalid, headers=admin).status_code == 422
+    handling = {**params, 'transfers': {'Sintering': transfer}}
+    assert apply(handling, preview(handling)).status_code == 200
+    assert client.get(path, params=params, headers=admin).json()['current_transfers'] == handling['transfers']
+
     capacity_path = '/api/admin/transport-preview'
     monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner-token')
     solve = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1},
@@ -114,7 +122,10 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     assert transport.status_code == 200, transport.text
     assert transport.headers['Cache-Control'] == 'no-store'
     assert transport.json()['transfer_count'] == 1
-    assert transport.json()['status'] in {'feasible', 'infeasible'}
+    assert transport.json()['status'] == 'feasible', transport.text
+    trip = transport.json()['trips'][0]
+    assert trip['depart_hour'] - trip['load_start_hour'] == 0.25
+    assert trip['unload_end_hour'] - trip['arrive_hour'] == 0.25
     assert transport.json()['model_hour_zero'] is None
     capacity['docks'][0]['closures'] = [{'start': '2026-03-03T00:00:00Z', 'end': '2026-03-03T08:00:00Z'}]
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))

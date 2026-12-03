@@ -135,11 +135,15 @@ def test_order_plant_prevents_cross_plant_stage_assignments():
     _assert_independently_feasible(result, [order], parts, resources)
 
 
-def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit():
+@pytest.mark.parametrize(('handling', 'minimum_hours'), [
+    ({}, 1.25),
+    ({'loading_minutes': 16, 'unloading_minutes': 5}, 2),
+])
+def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit(handling, minimum_hours):
     parts, resources = _parts_and_resources()
     part = next(part for part in parts.values() if part.alloy_family == "MIM-4605")
     order = replace(_order(part, 703, due=500, plant="Hoskote"), stage_transfers={
-        "Sintering": {"plant": "Doddaballapura", "hours": 1.1},
+        "Sintering": {"plant": "Doddaballapura", "hours": 1.1, **handling},
         "Finishing": {"plant": "Hoskote", "hours": 0.5},
     })
     result_set = (
@@ -153,7 +157,7 @@ def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit():
         operations = {op.stage: op for op in result.operations}
         assert plant_by_resource[operations["Debinding"].resource_id] == "Hoskote"
         assert plant_by_resource[operations["Sintering"].resource_id] == "Doddaballapura"
-        assert operations["Sintering"].start_hour - operations["Debinding"].end_hour >= 1.25
+        assert operations["Sintering"].start_hour - operations["Debinding"].end_hour >= minimum_hours
         assert plant_by_resource[operations["Finishing"].resource_id] == "Hoskote"
         preceding = operations.get("CNC Machining", operations["Sintering"])
         assert plant_by_resource[preceding.resource_id] == "Doddaballapura"

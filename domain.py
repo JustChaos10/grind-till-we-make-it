@@ -234,7 +234,11 @@ def stage_plants(plant, route, transfers):
 
 def transfer_ticks(order, stage: str, grid: PlanningGrid = DEFAULT_PLANNING_GRID) -> int:
     transfer = (getattr(order, "stage_transfers", None) or {}).get(stage)
-    return grid.hours_to_ticks(transfer["hours"]) if transfer else 0
+    if not transfer:
+        return 0
+    return (grid.hours_to_ticks(transfer["hours"])
+            + grid.minutes_to_ticks(transfer.get("loading_minutes", 0))
+            + grid.minutes_to_ticks(transfer.get("unloading_minutes", 0)))
 
 
 def duration_ticks(order: OrderSpec, part, stage: str, grid: PlanningGrid = DEFAULT_PLANNING_GRID) -> int:

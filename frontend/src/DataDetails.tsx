@@ -19,7 +19,15 @@ type Order = {
   status: string
   current_stage: string
   route_stages: string[]
-  stage_transfers?: Record<string, { plant: string; hours: number }> | null
+  stage_transfers?: Record<
+    string,
+    {
+      plant: string
+      hours: number
+      loading_minutes?: number
+      unloading_minutes?: number
+    }
+  > | null
   quantity: number
   due_date_hours: number
   wip_age_hours: number
@@ -342,6 +350,8 @@ export function DataDetails({
               {Object.entries(o.stage_transfers ?? {}).map(([stage, transfer]) => (
                 <p key={stage}>
                   Transfer before {stage} to {transfer.plant} · {fmt(transfer.hours)} h
+                  {transfer.loading_minutes && ` · ${transfer.loading_minutes} min loading`}
+                  {transfer.unloading_minutes && ` · ${transfer.unloading_minutes} min unloading`}
                 </p>
               ))}
               {o.source_order_number && <p>ERP source order: {o.source_order_number}</p>}

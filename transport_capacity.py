@@ -10,11 +10,12 @@ from ortools.sat.python import cp_model
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 
 from domain import PlanningGrid
+from plant_transfers import MAX_HANDLING_MINUTES
 
 MAX_TRIPS = 500
 PlantName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
 Capacity = Annotated[int, Field(ge=1, le=100)]
-HandlingMinutes = Annotated[int, Field(ge=1, le=720)]
+HandlingMinutes = Annotated[int, Field(ge=1, le=MAX_HANDLING_MINUTES)]
 PositioningMinutes = Annotated[int, Field(ge=0, le=1440)]
 
 
@@ -124,6 +125,8 @@ class Trip:
     available: int
     due: int
     transit: int
+    loading_minutes: int = 0
+    unloading_minutes: int = 0
 
 
 def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[Trip]:
@@ -151,6 +154,7 @@ def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[T
                 order_id, order.wo_number, following.stage, origin, destination,
                 grid.hours_to_ticks(previous.end_hour), grid.blackout_start_tick(following.start_hour),
                 grid.hours_to_ticks(transfer["hours"]),
+                transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
             ))
             if len(trips) > MAX_TRIPS:
                 raise ValueError(f"Transport preview supports up to {MAX_TRIPS} transfers per schedule")
@@ -208,8 +212,8 @@ def plan_capacity(
             raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
         positioning = grid.minutes_to_ticks(lane.positioning_minutes or 0)
         returning = grid.minutes_to_ticks(lane.return_minutes or 0)
-        loading = grid.minutes_to_ticks(lane.loading_minutes)
-        unloading = grid.minutes_to_ticks(lane.unloading_minutes)
+        loading = grid.minutes_to_ticks(max(lane.loading_minutes, trip.loading_minutes))
+        unloading = grid.minutes_to_ticks(max(lane.unloading_minutes, trip.unloading_minutes))
         duration = loading + trip.transit + unloading
         earliest_load = max(trip.available, positioning)
         if trip.due - duration < earliest_load:

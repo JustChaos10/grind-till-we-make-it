@@ -5,6 +5,7 @@ import math
 import os
 
 MAX_TRANSFER_HOURS = 168
+MAX_HANDLING_MINUTES = 720
 
 
 def configured_transfer_lanes():
@@ -43,8 +44,10 @@ def normalize_transfers(transfers, remaining_route, plant, known_plants):
         stage = stages.get(name.casefold()) if isinstance(name, str) else None
         if not stage or stage in normalized:
             raise ValueError("stage_transfers must name distinct future stages on the route")
-        if not isinstance(transfer, dict) or set(transfer) != {"plant", "hours"}:
-            raise ValueError("Each stage transfer must contain plant and hours")
+        required = {"plant", "hours"}
+        handling_fields = ("loading_minutes", "unloading_minutes")
+        if not isinstance(transfer, dict) or not required <= transfer.keys() <= required.union(handling_fields):
+            raise ValueError("Each stage transfer requires plant and hours, with optional loading and unloading minutes")
         destination = transfer["plant"]
         destination = plants.get(destination.strip().casefold()) if isinstance(destination, str) else None
         if not destination:
@@ -53,6 +56,12 @@ def normalize_transfers(transfers, remaining_route, plant, known_plants):
         if type(hours) not in {int, float} or not 0 < hours <= MAX_TRANSFER_HOURS or not math.isfinite(hours):
             raise ValueError(f"Stage transfer hours must be greater than zero and at most {MAX_TRANSFER_HOURS}")
         normalized[stage] = {"plant": destination, "hours": float(hours)}
+        for field in handling_fields:
+            if field in transfer:
+                value = transfer[field]
+                if type(value) is not int or not 1 <= value <= MAX_HANDLING_MINUTES:
+                    raise ValueError(f"Stage transfer {field} must be a whole number from 1 to {MAX_HANDLING_MINUTES}")
+                normalized[stage][field] = value
     for stage in remaining_route[1:]:
         if stage in normalized:
             destination = normalized[stage]["plant"]

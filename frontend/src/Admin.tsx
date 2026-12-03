@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from 'react'
+import { Fragment, useRef, useState, type ReactNode } from 'react'
 import { api } from './api'
 import './Admin.css'
 
@@ -911,7 +911,13 @@ function WorkOrderLotSplit() {
   )
 }
 
-type Transfer = { plant: string; hours: number }
+const handlingFields = [
+  ['loading_minutes', 'Loading'],
+  ['unloading_minutes', 'Unloading'],
+] as const
+type HandlingField = (typeof handlingFields)[number][0]
+type Transfer = { plant: string; hours: number } & Partial<Record<HandlingField, number>>
+type TransferDraft = { plant: string; hours: string } & Partial<Record<HandlingField, string>>
 type TransferPlan = {
   wo_number: string
   plant: string
@@ -930,14 +936,19 @@ function WorkOrderTransfers() {
   const action = useAction<TransferPlan>()
   const [number, setNumber] = useState('')
   const [plan, setPlan] = useState<TransferPlan | null>(null)
-  const [transfers, setTransfers] = useState<Record<string, { plant: string; hours: string }>>({})
+  const [transfers, setTransfers] = useState<Record<string, TransferDraft>>({})
 
   function fillTransfers(values: Record<string, Transfer>) {
     setTransfers(
       Object.fromEntries(
         Object.entries(values).map(([stage, transfer]) => [
           stage,
-          { plant: transfer.plant, hours: String(transfer.hours) },
+          {
+            plant: transfer.plant,
+            hours: String(transfer.hours),
+            loading_minutes: String(transfer.loading_minutes ?? ''),
+            unloading_minutes: String(transfer.unloading_minutes ?? ''),
+          },
         ]),
       ),
     )
@@ -953,7 +964,7 @@ function WorkOrderTransfers() {
     fillTransfers(response.current_transfers)
   }
 
-  function edit(stage: string, changes: Partial<{ plant: string; hours: string }>) {
+  function edit(stage: string, changes: Partial<TransferDraft>) {
     setTransfers((previous) => ({
       ...previous,
       [stage]: { ...(previous[stage] ?? { plant: '', hours: '' }), ...changes },
@@ -965,7 +976,13 @@ function WorkOrderTransfers() {
     const proposed = Object.fromEntries(
       Object.entries(transfers)
         .filter(([, value]) => value.plant)
-        .map(([stage, value]) => [stage, { plant: value.plant, hours: Number(value.hours) }]),
+        .map(([stage, value]) => {
+          const transfer: Transfer = { plant: value.plant, hours: Number(value.hours) }
+          for (const [field] of handlingFields) {
+            if (value[field]) transfer[field] = Number(value[field])
+          }
+          return [stage, transfer]
+        }),
     )
     const response = await action.run(() =>
       api<TransferPlan>(
@@ -1050,6 +1067,22 @@ function WorkOrderTransfers() {
                     value={transfers[stage].hours}
                     onChange={(event) => edit(stage, { hours: event.target.value })}
                   />
+                  {handlingFields.map(([field, label]) => (
+                    <Fragment key={field}>
+                      <label htmlFor={`transfer-${field}-${index}`}>
+                        {label} minutes before {stage} (optional)
+                      </label>
+                      <input
+                        id={`transfer-${field}-${index}`}
+                        type="number"
+                        min="1"
+                        max="720"
+                        step="1"
+                        value={transfers[stage][field] ?? ''}
+                        onChange={(event) => edit(stage, { [field]: event.target.value })}
+                      />
+                    </Fragment>
+                  ))}
                 </>
               )}
             </fieldset>
@@ -1078,6 +1111,8 @@ function WorkOrderTransfers() {
               {Object.entries(result.proposed_transfers ?? {}).map(([stage, transfer]) => (
                 <li key={stage}>
                   {stage} at {transfer.plant} after {transfer.hours} transfer hours
+                  {transfer.loading_minutes && ` · ${transfer.loading_minutes} min loading`}
+                  {transfer.unloading_minutes && ` · ${transfer.unloading_minutes} min unloading`}
                 </li>
               ))}
             </ul>

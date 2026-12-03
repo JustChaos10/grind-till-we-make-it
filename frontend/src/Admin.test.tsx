@@ -280,7 +280,9 @@ it('previews and confirms the current queued order transfer', async () => {
   }
   const proposed = {
     ...route,
-    proposed_transfers: { Sintering: { plant: 'Plant B', hours: 1.5 } },
+    proposed_transfers: {
+      Sintering: { plant: 'Plant B', hours: 1.5, loading_minutes: 20, unloading_minutes: 10 },
+    },
     preview_token: 'route-preview',
   }
   request
@@ -301,10 +303,20 @@ it('previews and confirms the current queued order transfer', async () => {
   fireEvent.change(screen.getByLabelText('Transfer hours before Sintering'), {
     target: { value: '1.5' },
   })
+  fireEvent.change(screen.getByLabelText('Loading minutes before Sintering (optional)'), {
+    target: { value: '20' },
+  })
+  fireEvent.change(screen.getByLabelText('Unloading minutes before Sintering (optional)'), {
+    target: { value: '10' },
+  })
   fireEvent.click(screen.getByRole('button', { name: 'Preview route' }))
-  await screen.findByText('Sintering at Plant B after 1.5 transfer hours')
+  await screen.findByText(
+    'Sintering at Plant B after 1.5 transfer hours · 20 min loading · 10 min unloading',
+  )
   fireEvent.click(screen.getByRole('button', { name: 'Apply route' }))
   await screen.findByText('Route applied by named-admin.')
+  expect(screen.getByLabelText('Loading minutes before Sintering (optional)')).toHaveValue(20)
+  expect(screen.getByLabelText('Unloading minutes before Sintering (optional)')).toHaveValue(10)
   expect(request.mock.calls[2]?.[1]?.body).toBe(
     JSON.stringify({
       wo_number: 'WO-ROUTE',
