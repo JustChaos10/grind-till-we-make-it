@@ -122,7 +122,7 @@ Request currently defined by strict Pydantic model:
 {"time_limit_seconds": 3}
 ```
 
-Valid interval: `0.1 <= time_limit_seconds <= 5.0`; default 5. The CP-SAT search itself is capped at 1.8 seconds (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. `solver_config.time_limit_seconds` in provenance reports the effective limit. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
+Valid interval: `0.1 <= time_limit_seconds <= 60`; default 5. The CP-SAT search itself is capped at 1.8 seconds by default (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. Operators can raise the cap with `INDOFLOW_MAX_SOLVER_SECONDS` (0.5 to 60) and the CP-SAT model-size budget with `INDOFLOW_CP_SAT_MODEL_BUDGET` (1,000 to 300,000; default 30,000; larger models use dispatch). Startup fails unless `INDOFLOW_SOLVE_DEADLINE_SECONDS` (default 30) is at least `8 × cap + 5`, because a scenario runs two solves and a deterministic solve may take four times the cap. `solver_config.time_limit_seconds` in provenance reports the effective limit. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
 
 #### Validation receipt
 

@@ -179,6 +179,7 @@ The factory write lock serializes individual batches.
 
 ## Scheduling model notes
 
+- CP-SAT searches for at most 1.8 seconds and handles models up to an estimated 30,000 units by default. Set `INDOFLOW_MAX_SOLVER_SECONDS` (0.5 to 60) and `INDOFLOW_CP_SAT_MODEL_BUDGET` (1,000 to 300,000) to trade response time for plan quality on larger factories, and raise `INDOFLOW_SOLVE_DEADLINE_SECONDS` to at least `8 × seconds + 5`; startup checks this. Steps finer than one minute are not offered: MIM cycle and changeover times are recorded in minutes.
 - The solver uses 15-minute steps by default. Set `INDOFLOW_PLANNING_STEP_MINUTES=1` or `5` for finer steps. Saved runs record their resolution, and replay keeps the original resolution. Pins require a source run at the current resolution. Gantt values are decimal hours from simulation hour zero.
 - Molding, CNC, finishing, quality inspection, and site-defined operation cycle times are per-part. Debinding and sintering times are per-lot.
 - Furnace loads are packed by compatible recipe and capacity. The model enforces part-specific stage precedence, resource non-overlap, and sequence-dependent setup times on discrete machines. Explicit routes can omit unsupported/unneeded stages from the current supported stage set.

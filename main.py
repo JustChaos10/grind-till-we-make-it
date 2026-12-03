@@ -54,7 +54,7 @@ from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, DETERMINISTIC_WALL_FACTOR, OBJECTIVE_WEIGHTS, apply_configured_limits,
     ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, schedule_objective_value,
     solve as run_solver, uses_continuous_furnace,
 )
@@ -99,6 +99,20 @@ def configured_planning_grid() -> PlanningGrid:
 MIN_PRODUCTION_TOKEN_LENGTH = 32
 
 
+def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
+    """A scenario runs two solves; deterministic ones may take DETERMINISTIC_WALL_FACTOR times the limit."""
+    try:
+        deadline = float(os.getenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "30"))
+    except ValueError as exc:
+        raise RuntimeError("INDOFLOW_SOLVE_DEADLINE_SECONDS must be a number of seconds") from exc
+    required = 2 * DETERMINISTIC_WALL_FACTOR * max_solver_seconds + 5
+    if deadline < required:
+        raise RuntimeError(
+            f"INDOFLOW_SOLVE_DEADLINE_SECONDS must be at least {required:g} for a "
+            f"{max_solver_seconds:g}-second solver limit"
+        )
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
@@ -110,6 +124,7 @@ async def lifespan(_app: FastAPI):
     configured_release_codes()
     configured_planning_grid()
     configured_transport_capacity()
+    _check_solve_deadline(*apply_configured_limits())
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
         if not os.getenv("INDOFLOW_API_TOKEN") or not (shared_token or admin_accounts):
@@ -220,7 +235,7 @@ class FreezeWindow(StrictModel):
 
 
 class OptimizeRequest(StrictModel):
-    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
+    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     objective_profile: ObjectiveProfile = "balanced"
     pin_operation_ids: list[Annotated[str, StringConstraints(min_length=1, max_length=80)]] = Field(
         default_factory=list, max_length=MAX_OPERATION_PINS,
@@ -267,14 +282,14 @@ class ScenarioRequest(StrictModel):
     rush_order_ids: list[str] = Field(default_factory=list)
     order_overrides: list[OrderOverride] = Field(default_factory=list, max_length=50)
     demand_spike_pct: float = Field(default=0.0, ge=0.0, le=300.0)
-    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
+    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     objective_profile: ObjectiveProfile = "balanced"
     save_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
 
 
 class ScenarioReplayRequest(StrictModel):
     schedule_id: str = Field(min_length=1, max_length=80)
-    time_limit_seconds: float | None = Field(default=None, ge=0.1, le=5.0)
+    time_limit_seconds: float | None = Field(default=None, ge=0.1, le=60.0)
     source: Literal["saved", "current", "verified"] | None = None
 
     @model_validator(mode="after")

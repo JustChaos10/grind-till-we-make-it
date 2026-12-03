@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import time
 from dataclasses import replace
@@ -23,6 +24,38 @@ CP_SAT_RANDOM_SEED = 29
 # Deterministic search counts solver work, not seconds. Its wall-clock cap is
 # a safety stop; a run that reaches it is recorded as not reproducible.
 DETERMINISTIC_WALL_FACTOR = 4
+# Bounds for the operator settings below. Larger budgets trade response time
+# for plan quality; the request deadline must cover the slowest solve.
+SOLVER_SECONDS_RANGE = (0.5, 60.0)
+CP_SAT_BUDGET_RANGE = (1_000, 300_000)
+
+
+def configured_solver_limits(environ=os.environ) -> tuple[float, int]:
+    """Read INDOFLOW_MAX_SOLVER_SECONDS and INDOFLOW_CP_SAT_MODEL_BUDGET, or the defaults."""
+    limits = []
+    for name, default, (low, high), kind in (
+        ("INDOFLOW_MAX_SOLVER_SECONDS", MAX_SOLVER_SECONDS, SOLVER_SECONDS_RANGE, float),
+        ("INDOFLOW_CP_SAT_MODEL_BUDGET", CP_SAT_MODEL_UNIT_BUDGET, CP_SAT_BUDGET_RANGE, int),
+    ):
+        raw = environ.get(name, "").strip()
+        if not raw:
+            limits.append(default)
+            continue
+        try:
+            value = kind(raw)
+        except ValueError:
+            value = None
+        if value is None or not low <= value <= high:
+            raise RuntimeError(f"{name} must be a number from {low:g} to {high:g}")
+        limits.append(value)
+    return limits[0], limits[1]
+
+
+def apply_configured_limits(environ=os.environ) -> tuple[float, int]:
+    """Apply operator limits at startup. Unset variables keep the module defaults."""
+    global MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
+    MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET = configured_solver_limits(environ)
+    return MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
 ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
 OBJECTIVE_WEIGHTS: dict[ObjectiveProfile, dict[str, int]] = {
     "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80},
