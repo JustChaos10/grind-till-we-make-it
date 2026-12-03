@@ -2,7 +2,7 @@
 
 ## Takeover status (Claude Code, 2026-12-03)
 
-- **Branch:** `feat/frontend-experience`, commits `a77a6c1` through `607ccf1` on top of `ea5d811` (`git log ea5d811..HEAD`). Not pushed. Render auto-deploys on commit, so push only with explicit approval. Three regenerated screenshots in `frontend/docs/screenshots/real-api-*.png` and `frontend/test-output.txt` predate the takeover and are left uncommitted pending a decision.
+- **Branch:** `feat/frontend-experience`, commits on top of `ea5d811` (`git log ea5d811..HEAD`), pushed to `origin/feat/frontend-experience` with the owner's approval. CI runs on the branch. `render.yaml` has no branch field, so Render deploys the branch set in its dashboard; check it before merging to `main`. Three regenerated screenshots in `frontend/docs/screenshots/real-api-*.png` and `frontend/test-output.txt` predate the takeover and are left uncommitted pending a decision.
 - **Objective:** a credible founder demo on clearly labelled synthetic data, positioned as a MIM-aware planning and decision-support layer. See [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md).
 - **Completed:**
   - Correctness and safety:
@@ -16,7 +16,10 @@
     - Capacity-only noise warning, same-objective notice and cross-plant transport caveat.
     - Typed flow-board alerts with honest wording.
     - Pinning from the timeline.
-  - Scheduling: dispatch shares furnace runs and also scores the FIFO order. On the standard seed this takes the proposed plan from 121 to 74 late orders against FIFO's 98.
+  - Scheduling:
+    - Dispatch shares furnace runs and also scores the FIFO order. On the standard seed this takes the proposed plan from 121 to 74 late orders against FIFO's 98.
+    - The reported model score is the score of the plan actually returned. CP-SAT 9.15 could report the objective of an earlier, worse solution.
+    - Optimize scores the FIFO reference on the same objective, and the Decision Summary warns when the proposed plan scores worse.
   - Engineering:
     - CI runs on feature branches and runs frontend tests.
     - Model/migration drift test.
@@ -34,9 +37,9 @@
   - The compact size was chosen by a solver-robustness rule, not by results.
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
-- **Tests (all passing on `607ccf1`):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (207 tests) and `ruff check .`.
-  - Frontend (in `frontend/`): `npx vitest run` (119 tests), `npm run lint`, `npm run build`.
+- **Tests (all passing on the branch head):**
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (214 tests) and `ruff check .`.
+  - Frontend (in `frontend/`): `npx vitest run` (120 tests), `npm run lint`, `npm run build`.
   - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
@@ -48,7 +51,6 @@
   - Transport capacity is checked only at release.
 - **Open decisions:**
   - Replay determinism: either single-worker, deterministic-time solving for verifiable runs (changes plan quality), or a versioned runtime store (gap #7).
-  - Push and CI.
   - The pre-takeover screenshots.
 - **Next action:** run the preflight, then rehearse Script A in [CEO_DEMO.md](../../docs/CEO_DEMO.md) aloud with a timer. Customer-dependent gaps wait for the founder conversation.
 
