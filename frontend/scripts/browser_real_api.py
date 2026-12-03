@@ -249,9 +249,9 @@ def check_planning_clock(container):
 def check_observed_queue_entry(page, api_url, allowed):
     csv = (
         'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,queue_entered_at\n'
-        '000-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,2026-01-01T06:00:45+05:30\n'
-        '001-QUEUE-ENTRY,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,\n'
-        'PRIVATE-INVALID-ORDER,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding,invalid\n'
+        '000-QUEUE-ENTRY,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding,2026-01-01T06:00:45+05:30\n'
+        '001-QUEUE-ENTRY,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding,\n'
+        'PRIVATE-INVALID-ORDER,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding,invalid\n'
     )
     request = urllib.request.Request(
         f'{api_url}/api/import/erp-csv', data=csv.encode(),
@@ -324,7 +324,7 @@ def check_observed_queue_entry(page, api_url, allowed):
 def check_quality_release(page, api_url, allowed):
     columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
                'status,quality_release_code,quality_released_at')
-    order = '000-QUALITY-ERP,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding'
+    order = '000-QUALITY-ERP,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding'
     for day, status_values, expected in (
         ('03', 'QUALITY_HOLD,,', 'created'),
         ('05', 'QUEUED,,', 'rejected'),
@@ -352,7 +352,7 @@ def check_quality_release(page, api_url, allowed):
 
 def check_site_stage(page, api_url):
     station = {
-        'resource_id': 'site-laser-1', 'name': 'Laser marking station', 'plant': 'Hoskote',
+        'resource_id': 'site-laser-1', 'name': 'Laser marking station', 'plant': 'Plant-A',
         'stage': 'Site: LASER-MARK', 'capacity_units': 100, 'setup_changeover_mins': 0,
         'alloy_compatibility': ['MIM-17-4PH'], 'recipe_compatibility': [],
     }
@@ -364,7 +364,7 @@ def check_site_stage(page, api_url):
         assert json.load(response)['created'] == 1
     columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
                'process_route,site_cycle_times_mins')
-    row = ('000-SITE-STEP,SITE-DEMO-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Site: LASER-MARK,'
+    row = ('000-SITE-STEP,SITE-DEMO-SKU,Plant-A,Aerospace,MIM-17-4PH,10,80,Site: LASER-MARK,'
            'Site: LASER-MARK,"{""Site: LASER-MARK"":2}"')
     request = urllib.request.Request(
         f'{api_url}/api/import/erp-csv', data=f'{columns}\n{row}\n'.encode(),
@@ -452,7 +452,8 @@ def check_published_comparison(page, api_url, allowed, comparison):
     })
     page.get_by_role('button', name='Load saved schedules').click()
     page.get_by_role('button', name=schedule_id, exact=False).click()
-    check_planning_clock(page)
+    # Scope to the saved run: the optimizer and scenario panels can also hold a planning clock.
+    check_planning_clock(page.get_by_role('region', name='Data details'))
     operations = page.get_by_role('region', name='Saved schedule operations')
     expect(operations.get_by_role('columnheader', name='Resource local time')).to_be_visible()
     check_resource_local_time(operations)
@@ -1313,7 +1314,7 @@ def main():
                            ('GET', '/api/factory/metadata'),
                            ('POST', '/api/schedule/optimize'), ('POST', '/api/schedule/simulate')}
                 if args.synthetic:
-                    allowed.add(('POST', '/api/seed?only_safe=true'))
+                    allowed.add(('POST', '/api/seed?only_safe=true&profile=compact'))
 
                 def route_api(route):
                     req = route.request
@@ -1349,7 +1350,7 @@ def main():
                     expect(page.get_by_role('button', name='Refresh data')).to_be_focused()
                     page.once('dialog', lambda dialog: dialog.accept())
                     with page.expect_response(
-                        lambda response: response.url.endswith('/api/seed?only_safe=true')
+                        lambda response: response.url.endswith('/api/seed?only_safe=true&profile=compact')
                         and response.request.method == 'POST',
                     ) as seed:
                         page.get_by_role('button', name='Load synthetic example').click()
@@ -1382,7 +1383,7 @@ def main():
                     check_public_work_order_lookup(page, public_orders, allowed)
                 assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
-                    assert sum(path == '/api/seed?only_safe=true' for _, path, _ in seen) == 1
+                    assert sum(path == '/api/seed?only_safe=true&profile=compact' for _, path, _ in seen) == 1
                 browser.close()
             if args.public_textile_archive:
                 mode_name = 'public textile benchmark'

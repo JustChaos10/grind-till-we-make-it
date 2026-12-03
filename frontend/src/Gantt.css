@@ -34,7 +34,18 @@
   color: var(--ink);
 }
 .gantt-controls button {
+  font: inherit;
+  font-size: var(--font-size-secondary);
+  font-weight: 600;
   cursor: pointer;
+}
+.gantt-chart-pages {
+  align-items: center;
+  color: var(--text-secondary);
+  font-size: var(--font-size-secondary);
+}
+.gantt-chart-pages > span {
+  flex: 1 1 240px;
 }
 .gantt-controls button:disabled {
   opacity: 1;
@@ -44,6 +55,9 @@
   cursor: not-allowed;
 }
 .gantt-skip {
+  font: inherit;
+  font-size: var(--font-size-secondary);
+  font-weight: 600;
   margin: 8px 0;
   padding: var(--space-2) var(--space-3);
   min-height: 44px;

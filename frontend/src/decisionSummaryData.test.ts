@@ -1,0 +1,276 @@
+import { describe, expect, it } from 'vitest'
+import {
+  capacityOnlyImprovement,
+  checkedFamilies,
+  compareSchedules,
+  isMixedLateness,
+  lateVerdict,
+  methodNote,
+  scenarioChanges,
+  scheduleFingerprint,
+  tradeoffRows,
+} from './decisionSummaryData'
+import type { DueDateImpact, Metrics, ScheduledOperation, SolverProvenance } from './types'
+
+const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
+  late_orders: 12,
+  avg_wip_age_hours: 40,
+  throughput: 30,
+  throughput_horizon_hours: 168,
+  furnace_batch_efficiency_pct: 14,
+  makespan_hours: 124,
+  bottleneck_resource_id: null,
+  resource_busy_hours: {},
+  weighted_tardiness_hours: 1400,
+  ...overrides,
+})
+
+const op = (overrides: Partial<ScheduledOperation>): ScheduledOperation => ({
+  work_order_id: 'wo-1',
+  wo_number: 'WO-1',
+  sku_code: 'SKU',
+  resource_id: 'M-1',
+  resource_name: 'M-1',
+  plant: 'Plant-A',
+  stage: 'Molding',
+  start_hour: 0,
+  end_hour: 2,
+  batch_id: null,
+  is_late: false,
+  delay_reason: null,
+  ...overrides,
+})
+
+const provenance = (overrides: Partial<SolverProvenance> = {}): SolverProvenance => ({
+  method: 'CP_SAT',
+  solver_status: 'FEASIBLE',
+  cp_sat_status: 'FEASIBLE',
+  feasible: true,
+  solve_elapsed_ms: 1800,
+  objective_profile: 'balanced',
+  objective_value: 1000,
+  optimality_gap_pct: 92.6,
+  solver_config: null,
+  ...overrides,
+})
+
+describe('lateVerdict', () => {
+  it('states both lateness measures when they move in opposite directions', () => {
+    expect(
+      lateVerdict(metrics(), metrics({ late_orders: 15, weighted_tardiness_hours: 1204 })),
+    ).toBe('Mixed: 3 more late orders, 14% fewer priority-weighted late hours.')
+  })
+
+  it('reports better, worse and unchanged lateness', () => {
+    expect(
+      lateVerdict(metrics(), metrics({ late_orders: 11, weighted_tardiness_hours: 700 })),
+    ).toBe('Better on lateness: 1 fewer late order, 50% fewer priority-weighted late hours.')
+    expect(
+      lateVerdict(metrics(), metrics({ late_orders: 16, weighted_tardiness_hours: 1400 })),
+    ).toBe('Worse on lateness: 4 more late orders, the same priority-weighted late hours.')
+    expect(lateVerdict(metrics(), metrics())).toBe(
+      'No change in lateness: the same number of late orders, the same priority-weighted late hours.',
+    )
+  })
+
+  it('uses hours instead of a percentage when the reference had no lateness', () => {
+    expect(
+      lateVerdict(
+        metrics({ late_orders: 0, weighted_tardiness_hours: 0 }),
+        metrics({ late_orders: 1, weighted_tardiness_hours: 6 }),
+      ),
+    ).toBe('Worse on lateness: 1 more late order, 6 more priority-weighted late hours.')
+  })
+})
+
+describe('tradeoffRows', () => {
+  it('treats batch fill and throughput as higher-is-better and lateness as lower-is-better', () => {
+    const rows = tradeoffRows(
+      metrics(),
+      metrics({ furnace_batch_efficiency_pct: 67, throughput: 28, weighted_tardiness_hours: 1200 }),
+    )
+    const byId = Object.fromEntries(rows.map((row) => [row.id, row.direction]))
+    expect(byId).toMatchObject({
+      furnace_batch_efficiency_pct: 'better',
+      throughput: 'worse',
+      weighted_tardiness_hours: 'better',
+      late_orders: 'same',
+    })
+  })
+
+  it('omits throughput when the horizons differ', () => {
+    const rows = tradeoffRows(metrics(), metrics({ throughput_horizon_hours: 72 }))
+    expect(rows.map((row) => row.id)).not.toContain('throughput')
+  })
+})
+
+describe('compareSchedules', () => {
+  it('counts earlier, later and reassigned orders and ranks the largest moves', () => {
+    const before = [
+      op({ work_order_id: 'a', wo_number: 'A', end_hour: 10 }),
+      op({ work_order_id: 'b', wo_number: 'B', end_hour: 10 }),
+      op({ work_order_id: 'c', wo_number: 'C', end_hour: 10 }),
+    ]
+    const after = [
+      op({ work_order_id: 'a', wo_number: 'A', end_hour: 4 }),
+      op({
+        work_order_id: 'b',
+        wo_number: 'B',
+        end_hour: 12,
+        resource_id: 'M-2',
+        resource_name: 'M-2',
+      }),
+      op({ work_order_id: 'c', wo_number: 'C', end_hour: 10 }),
+    ]
+    const summary = compareSchedules(before, after, [
+      {
+        work_order_id: 'b',
+        wo_number: 'B',
+        due_date_hours: 11,
+        completion_hours: 12,
+        delay_hours: 1,
+        priority: 3,
+        explanation: 'Queue on Molding resource M-2',
+      },
+    ])
+    expect(summary).toMatchObject({
+      orders_compared: 3,
+      earlier: 1,
+      later: 1,
+      unchanged: 1,
+      reassigned_orders: 1,
+      identical: false,
+    })
+    expect(summary.top_moves.map((move) => move.wo_number)).toEqual(['A', 'B'])
+    expect(summary.top_moves[1]).toMatchObject({
+      reassigned: [{ stage: 'Molding', from: 'M-1', to: 'M-2' }],
+      late_explanation: 'Queue on Molding resource M-2',
+    })
+  })
+
+  it('recognizes identical plans and produces matching fingerprints', () => {
+    const plan = [
+      op({}),
+      op({ stage: 'Debinding', resource_id: 'D-1', start_hour: 2, end_hour: 8 }),
+    ]
+    const copy = plan.map((item) => ({ ...item }))
+    expect(compareSchedules(plan, copy).identical).toBe(true)
+    expect(scheduleFingerprint(plan)).toBe(scheduleFingerprint([...copy].reverse()))
+    expect(scheduleFingerprint(plan)).not.toBe(
+      scheduleFingerprint([op({ start_hour: 1, end_hour: 3 }), copy[1]]),
+    )
+  })
+})
+
+describe('methodNote', () => {
+  it('distinguishes proven optimal, feasible and heuristic results', () => {
+    expect(
+      methodNote(provenance({ cp_sat_status: 'OPTIMAL', solver_status: 'OPTIMAL' })),
+    ).toMatchObject({
+      title: 'Exact solver (CP-SAT): proven optimal for this model',
+      caution: false,
+    })
+    expect(methodNote(provenance())?.detail).toContain('up to 93% better')
+    const dispatch = methodNote(
+      provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_SCALE_FALLBACK' }),
+    )
+    expect(dispatch?.title).toBe(
+      'Dispatch heuristic: feasible and checked, not proven near-optimal',
+    )
+    expect(dispatch?.detail).toContain('does not pack orders into shared furnace batches')
+    expect(
+      methodNote(provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_FALLBACK' }))?.detail,
+    ).not.toContain('furnace batches')
+  })
+})
+
+describe('capacityOnlyImprovement', () => {
+  const outage = {
+    down_resource_ids: ['CNC-1'],
+    rush_order_ids: [],
+    demand_spike_pct: 0,
+  }
+
+  it('flags a better model score after only removing capacity', () => {
+    expect(
+      capacityOnlyImprovement(outage, provenance(), provenance({ objective_value: 900 })),
+    ).toBe(true)
+  })
+
+  it('does not flag worse scores, other changes or different objectives', () => {
+    expect(
+      capacityOnlyImprovement(outage, provenance(), provenance({ objective_value: 1100 })),
+    ).toBe(false)
+    expect(
+      capacityOnlyImprovement(
+        { ...outage, rush_order_ids: ['wo-1'] },
+        provenance(),
+        provenance({ objective_value: 900 }),
+      ),
+    ).toBe(false)
+    expect(
+      capacityOnlyImprovement(
+        outage,
+        provenance(),
+        provenance({ objective_value: 900, objective_profile: 'due_dates' }),
+      ),
+    ).toBe(false)
+  })
+})
+
+describe('checkedFamilies and scenarioChanges', () => {
+  it('splits applied and not-applicable rule families', () => {
+    const families = checkedFamilies({
+      passed: true,
+      validator_version: 2,
+      operations_checked: 4,
+      orders_checked: 1,
+      rule_families: [
+        { id: 'routes_precedence', label: 'Routes', description: '', checked: 1 },
+        { id: 'continuous_lanes', label: 'Continuous lanes', description: '', checked: 0 },
+      ],
+    })
+    expect(families?.applied.map((family) => family.id)).toEqual(['routes_precedence'])
+    expect(families?.notApplicable.map((family) => family.id)).toEqual(['continuous_lanes'])
+    expect(checkedFamilies(undefined)).toBeNull()
+  })
+
+  it('summarizes scenario due-date impact', () => {
+    const impact = (id: string, delta: number, before: boolean, after: boolean): DueDateImpact => ({
+      work_order_id: id,
+      wo_number: id.toUpperCase(),
+      due_date_before_hours: 50,
+      due_date_scenario_hours: 50,
+      completion_before_hours: 40,
+      completion_scenario_hours: 40 + delta,
+      completion_delta_hours: delta,
+      late_before: before,
+      late_scenario: after,
+      delay_delta_hours: delta,
+    })
+    const result = scenarioChanges([impact('a', 20, false, true), impact('b', -12, true, false)])
+    expect(result).toMatchObject({ changed: 2, newlyLate: 1, recovered: 1 })
+    expect(result.top.map((item) => item.wo_number)).toEqual(['A', 'B'])
+  })
+})
+
+describe('review follow-ups', () => {
+  it('explains each heuristic by its actual reason', () => {
+    const detail = (solver_status: string) =>
+      methodNote(provenance({ method: 'HEURISTIC', solver_status }))?.detail ?? ''
+    expect(detail('HEURISTIC_SCALE_FALLBACK')).toContain('exceeded the exact model budget')
+    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).toContain('Continuous furnace lanes')
+    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).not.toContain('model budget')
+    expect(detail('HEURISTIC_FALLBACK')).toContain('no plan within its time limit')
+  })
+
+  it('ignores float noise when deciding whether lateness is mixed', () => {
+    const before = metrics()
+    expect(
+      isMixedLateness(before, metrics({ late_orders: 11, weighted_tardiness_hours: 1400 + 1e-9 })),
+    ).toBe(false)
+    expect(
+      isMixedLateness(before, metrics({ late_orders: 13, weighted_tardiness_hours: 1300 })),
+    ).toBe(true)
+  })
+})

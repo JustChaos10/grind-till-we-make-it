@@ -68,6 +68,8 @@
   --text-positive: #22804d;
   --text-purple: #7658a7;
   --text-warning: #86501f;
+  --surface-caution: #fdf7ec;
+  --border-caution: #ecd9bd;
   --text-amber: #6a5a37;
   --accent-green: #3bab68;
   --font-size-compact: 0.75rem;
@@ -957,7 +959,7 @@ a {
 }
 .comparison-grid {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
   gap: var(--space-3);
   margin: 13px 0;
 }

@@ -73,11 +73,28 @@ export type InputProvenance = {
 
 export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion'
 
+export type ValidationRuleFamily = {
+  id: string
+  label: string
+  description: string
+  checked: number
+}
+
+/** Present on runs saved with validator version 2 or later. */
+export type ValidationReceipt = {
+  passed: true
+  validator_version: number
+  operations_checked: number
+  orders_checked: number
+  rule_families: ValidationRuleFamily[]
+}
+
 export type SolverProvenance = {
   method: string
   solver_status: string
   cp_sat_status: string | null
   feasible: boolean
+  validation?: ValidationReceipt
   solve_elapsed_ms: number
   objective_profile?: ObjectiveProfile | null
   objective_value?: number | null

@@ -35,6 +35,13 @@ import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { PlanningClock } from './PlanningClock'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
+import { DecisionSummary } from './DecisionSummary'
+import {
+  capacityOnlyImprovement,
+  compareSchedules,
+  scenarioChanges,
+  scheduleFingerprint,
+} from './decisionSummaryData'
 import { OrderRow, OutageRow } from './ScenarioChanges'
 import {
   firstOrder,
@@ -72,6 +79,7 @@ type Simulation = ScenarioResponse
 type ScenarioRun = { inputs?: ScenarioRequest; result: Simulation }
 type FactoryMetadata = {
   dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
+  dataset_profile?: 'standard' | 'compact' | null
   seed_safe: boolean
 }
 const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = {
@@ -80,6 +88,8 @@ const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = 
   import_activity: 'API data with recorded imports',
 }
 type Page = 'board' | 'optimizer' | 'scenario'
+// The founder demo uses the compact synthetic profile, sized for the exact CP-SAT model.
+const DEMO_SEED_PATH = '/api/seed?only_safe=true&profile=compact'
 const FACTORY_READ_TIMEOUT_MS = 20_000
 
 function ObjectiveSelect({
@@ -153,7 +163,9 @@ function App() {
     import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' &&
     factoryMetadata?.seed_safe === true
   const datasetLabel =
-    (factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data'
+    factoryMetadata?.dataset_type === 'synthetic' && factoryMetadata.dataset_profile === 'compact'
+      ? 'Synthetic demo data · compact profile'
+      : ((factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data')
   const [page, setPage] = useState<Page>(pageFromHash)
   const destinationHeading = useRef<HTMLHeadingElement>(null)
   const refreshButton = useRef<HTMLButtonElement>(null)
@@ -182,6 +194,10 @@ function App() {
   const addOrderButton = useRef<HTMLButtonElement>(null)
   const [demand, setDemand] = useState(0)
   const [optimizationProfile, setOptimizationProfile] = useState<ObjectiveProfile>('balanced')
+  // Latest proposed plan per objective, to tell planners when objectives agree.
+  const [profilePlans, setProfilePlans] = useState<
+    Partial<Record<ObjectiveProfile, { snapshot: string; fingerprint: string }>>
+  >({})
   const [operationPins, setOperationPins] = useState<OperationPin[]>([])
   const [freezeWindow, setFreezeWindow] = useState<FreezeWindow | null>(null)
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
@@ -379,6 +395,32 @@ function App() {
     [optimization, scheduleTab],
   )
   const maxHour = scheduleEndHour(shownOperations)
+  const optimizationChanges = useMemo(
+    () =>
+      optimization
+        ? compareSchedules(
+            optimization.gantt.baseline,
+            optimization.gantt.optimized,
+            optimization.why_late.optimized,
+          )
+        : null,
+    [optimization],
+  )
+  const optimizedProvenance = optimization?.comparison.optimized.provenance
+  const currentProfile = optimizedProvenance?.objective_profile ?? null
+  const currentPlan = currentProfile ? profilePlans[currentProfile] : undefined
+  // Only compare runs on a known, identical input snapshot with the same pins and freeze.
+  const sameObjectivePlans =
+    currentProfile && optimizedProvenance?.input_snapshot_id && currentPlan
+      ? Object.entries(profilePlans)
+          .filter(
+            ([profile, plan]) =>
+              profile !== currentProfile &&
+              plan.snapshot === currentPlan.snapshot &&
+              plan.fingerprint === currentPlan.fingerprint,
+          )
+          .map(([profile]) => objectiveLabels[profile as ObjectiveProfile])
+      : []
 
   async function seedDemo() {
     if (!demoSeedEnabled || loading || busy) return
@@ -391,7 +433,7 @@ function App() {
     setBusy('seed')
     setError('')
     try {
-      await api('/api/seed?only_safe=true', { method: 'POST' })
+      await api(DEMO_SEED_PATH, { method: 'POST' })
       setOptimization(null)
       setScenarioRun(null)
       await refresh()
@@ -414,25 +456,37 @@ function App() {
     setOptimizationAnnouncement('The model is running. Results will appear when the API responds.')
     setError('')
     try {
-      setOptimization(
-        await api<Optimization>('/api/schedule/optimize', {
-          method: 'POST',
-          headers: { 'Idempotency-Key': key },
-          body: JSON.stringify({
-            time_limit_seconds: 3,
-            ...(optimizationProfile !== 'balanced' && { objective_profile: optimizationProfile }),
-            ...(operationPins.length > 0 && {
-              pin_operation_ids: operationPins.map((pin) => pin.id),
-            }),
-            ...(freezeWindow && {
-              freeze_window: {
-                source_schedule_id: freezeWindow.scheduleId,
-                before_hour: freezeWindow.beforeHour,
-              },
-            }),
+      const result = await api<Optimization>('/api/schedule/optimize', {
+        method: 'POST',
+        headers: { 'Idempotency-Key': key },
+        body: JSON.stringify({
+          time_limit_seconds: 3,
+          ...(optimizationProfile !== 'balanced' && { objective_profile: optimizationProfile }),
+          ...(operationPins.length > 0 && {
+            pin_operation_ids: operationPins.map((pin) => pin.id),
+          }),
+          ...(freezeWindow && {
+            freeze_window: {
+              source_schedule_id: freezeWindow.scheduleId,
+              before_hour: freezeWindow.beforeHour,
+            },
           }),
         }),
-      )
+      })
+      setOptimization(result)
+      const resultProfile =
+        result.comparison.optimized.provenance?.objective_profile ?? optimizationProfile
+      setProfilePlans((plans) => ({
+        ...plans,
+        [resultProfile]: {
+          // Pins and freezes change the constraints, so they are part of the comparison key.
+          snapshot: [
+            result.comparison.optimized.provenance?.input_snapshot_id ?? '',
+            JSON.stringify(result.comparison.optimized.provenance?.operation_pins ?? null),
+          ].join('|'),
+          fingerprint: scheduleFingerprint(result.gantt.optimized),
+        },
+      }))
       pendingOptimizationKey.current = null
       pendingOptimizationRevision.current = null
       setOptimizationSnapshotStale(snapshotRevision.current !== submittedSnapshot)
@@ -946,9 +1000,10 @@ function App() {
                 <div className="trust-note">
                   <ShieldCheck size={16} />
                   <span>
-                    <b>Read-only by design</b>
+                    <b>Planners decide</b>
                     <br />
-                    Scheduling does not change source work orders.
+                    Scheduling never changes source work orders. Only a named administrator can
+                    release a plan.
                   </span>
                 </div>
               </div>
@@ -1143,6 +1198,16 @@ function App() {
                     </div>
                     <span className="result-time">API RESULT</span>
                   </div>
+                  <DecisionSummary
+                    kind="optimization"
+                    before={optimization.comparison.baseline}
+                    after={optimization.comparison.optimized}
+                    beforeLabel="FIFO reference"
+                    afterLabel="Proposed"
+                    provenance={optimizedProvenance}
+                    changes={optimizationChanges}
+                    sameAsProfiles={sameObjectivePlans}
+                  />
                   <details className="optimizer-metadata">
                     <summary>Saved model versions</summary>
                     <p>
@@ -1187,6 +1252,17 @@ function App() {
                       goodDown
                     />
                     <CompareCard
+                      title="Priority-weighted late hours"
+                      before={optimization.comparison.baseline.weighted_tardiness_hours}
+                      after={optimization.comparison.optimized.weighted_tardiness_hours}
+                      delta={
+                        optimization.comparison.optimized.weighted_tardiness_hours -
+                        optimization.comparison.baseline.weighted_tardiness_hours
+                      }
+                      unit="h"
+                      goodDown
+                    />
+                    <CompareCard
                       title="Average WIP age"
                       before={optimization.comparison.baseline.avg_wip_age_hours}
                       after={optimization.comparison.optimized.avg_wip_age_hours}
@@ -1224,9 +1300,10 @@ function App() {
                     />
                   </div>
                   <p className="metric-caption">
-                    Late orders are projected, not confirmed customer misses. Average WIP age
-                    includes modeled time through completion, unlike current WIP age on the flow
-                    board.{' '}
+                    Late orders are projected, not confirmed customer misses. Priority-weighted late
+                    hours multiply each order's hours late by its priority; the solver minimizes
+                    this lateness term. Average WIP age includes modeled time through completion,
+                    unlike current WIP age on the flow board.{' '}
                     {throughputCaption(
                       optimization.comparison.baseline.throughput_horizon_hours,
                       optimization.comparison.optimized.throughput_horizon_hours,
@@ -1742,6 +1819,21 @@ function App() {
                           ))}
                         </div>
                       </div>
+                      <DecisionSummary
+                        kind="scenario"
+                        stacked
+                        before={simulation.reference_metrics}
+                        after={simulation.scenario_metrics}
+                        beforeLabel="Reference"
+                        afterLabel="Scenario"
+                        provenance={simulation.provenance?.scenario}
+                        scenario={scenarioChanges(simulation.due_date_impact)}
+                        capacityNoise={capacityOnlyImprovement(
+                          simulation.scenario_inputs,
+                          simulation.provenance?.reference,
+                          simulation.provenance?.scenario,
+                        )}
+                      />
                       {simulation.provenance && (
                         <details className="optimizer-metadata">
                           <summary>Scenario solver details</summary>
@@ -1975,7 +2067,7 @@ function App() {
             <span>
               INDOFLOW <i>·</i> FACTORY FLOW INTELLIGENCE
             </span>
-            <span>READ-ONLY SCHEDULING</span>
+            <span>DECISION SUPPORT · PLANNER-APPROVED RELEASE</span>
           </footer>
         </div>
       </main>

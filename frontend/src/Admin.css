@@ -1,5 +1,5 @@
 .admin-page {
-  color: var(--text-primary, #172333);
+  color: var(--ink);
   max-width: 78rem;
   margin: 0 auto;
   padding: clamp(1rem, 4vw, 3rem);
@@ -19,7 +19,7 @@
 .admin-grid section {
   background: var(--surface, #fff);
   min-width: 0;
-  border: 1px solid var(--border, #cbd5e1);
+  border: 1px solid var(--line);
   border-radius: 0.75rem;
   padding: 1.25rem;
 }
@@ -57,8 +57,8 @@
   color: inherit;
   box-sizing: border-box;
   max-width: 100%;
-  min-height: 2.5rem;
-  border: 1px solid var(--border, #cbd5e1);
+  min-height: 2.75rem;
+  border: 1px solid var(--control-border);
   border-radius: 0.4rem;
   padding: 0.4rem 0.6rem;
   background: var(--surface, #fff);
@@ -92,5 +92,5 @@
 }
 
 .admin-grid [role='alert'] {
-  color: var(--danger, #a41e22);
+  color: var(--status-negative);
 }

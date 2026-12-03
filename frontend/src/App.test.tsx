@@ -348,7 +348,7 @@ describe('frontend data states', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Load synthetic example' }))
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
-        '/api/seed?only_safe=true',
+        '/api/seed?only_safe=true&profile=compact',
         expect.objectContaining({ method: 'POST' }),
       ),
     )
@@ -1191,10 +1191,16 @@ describe('frontend data states', () => {
     )
     expect(deltaLabels).toEqual([
       'Improved · -1 orders',
+      'Unchanged · 0 h',
       'Worsened · +1 hours',
       'Unchanged · 0 orders',
       'Unavailable',
     ])
+    const summary = screen.getByRole('region', { name: 'Decision summary' })
+    expect(summary).toHaveTextContent(
+      'Better on lateness: 1 fewer late order, the same priority-weighted late hours.',
+    )
+    expect(summary).toHaveTextContent('Validation receipt not recorded for this run')
     const lateOrders = screen.getByRole('region', { name: 'Late order explanations' })
     expect(lateOrders).toHaveAttribute('tabindex', '0')
     expect(within(lateOrders).getByRole('table')).toBeTruthy()
