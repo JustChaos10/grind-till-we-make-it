@@ -8,7 +8,7 @@ import pytest
 from baseline import schedule as schedule_fifo
 from domain import OrderSpec, PlanningGrid, eligible_resources
 from seed import make_parts, make_resources, make_work_orders
-from solver import OBJECTIVE_WEIGHTS, SchedulingError, solve
+from solver import OBJECTIVE_WEIGHTS, SchedulingError, _solve_scale_fallback, solve
 from validator import ScheduleValidationError, validate_schedule_rows
 
 
@@ -170,6 +170,40 @@ def test_continuous_recipe_change_drains_lane_and_fits_the_calendar(scheduler):
     validate(operations)
     with pytest.raises(ScheduleValidationError, match="drain and change recipes outside blackouts"):
         validate([first, second, replace(third, start_hour=2.25, end_hour=3.25)])
+
+
+def test_continuous_dispatch_scores_a_recipe_grouped_candidate():
+    resources, parts, specs, index = _small_factory()
+    template = replace(specs[index], current_stage="Sintering", quantity=4, due_date_hours=20, priority=1)
+    first_part = parts[template.part_id]
+    second_part = next(part for part in parts.values() if part.id != first_part.id)
+    second_part.alloy_family = first_part.alloy_family
+    second_part.sintering_recipe_id = "ALTERNATE-RECIPE"
+    for part in (first_part, second_part):
+        part.process_route = ["Sintering"]
+        part.cycle_times_mins["Sintering"] = 60
+    lane = eligible_resources(resources, first_part, "Sintering", plant=template.plant)[0]
+    lane.capacity_units = 10
+    lane.continuous_feed_mins = 15
+    lane.recipe_compatibility = [first_part.sintering_recipe_id, second_part.sintering_recipe_id]
+    lane.setup_changeover_mins = 120
+    lane.blackout_windows = []
+    orders = [
+        replace(template, id=str(index), wo_number=str(index), part_id=part.id, due_date_hours=20 + index)
+        for index, part in enumerate((first_part, second_part, first_part, second_part))
+    ]
+
+    existing = _solve_scale_fallback(orders, [lane], parts, time_limit_seconds=1, objective_profile="balanced")
+    result = solve(orders, [lane], parts, time_limit_seconds=1)
+    repeated = solve(list(reversed(orders)), [lane], parts, time_limit_seconds=1)
+    operations = sorted(result.operations, key=lambda operation: operation.start_hour)
+    validate_schedule_rows(operations, orders, list(parts.values()), [lane])
+
+    assert result.metrics["dispatch_policy"] == "continuous_recipe_groups"
+    assert result.metrics["dispatch_candidates"] == existing.metrics["dispatch_candidates"] + 1
+    assert result.metrics["objective_value"] < existing.metrics["objective_value"]
+    assert [operation.work_order_id for operation in operations] == ["0", "2", "1", "3"]
+    assert repeated.metrics["objective_value"] == result.metrics["objective_value"]
 
 
 @pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])

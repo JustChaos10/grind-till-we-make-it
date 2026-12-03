@@ -303,6 +303,34 @@ def _pin_dependencies(durations, pins, source):
     return tuple(retain.values())
 
 
+def _group_continuous_recipes(ranked, available, parts_by_id, durations):
+    lanes = sorted(
+        (resource for resource in available if continuous_feed(resource) is not None),
+        key=lambda resource: resource.id,
+    )
+    positions = {}
+    groups = {}
+    for position, order in enumerate(ranked):
+        part = parts_by_id[order.part_id]
+        for stage, duration, plant in durations[order.id]:
+            if stage != "Sintering":
+                continue
+            eligible = eligible_resources(lanes, part, stage, plant=plant, quantity=order.quantity)
+            if eligible:
+                lane = eligible[0].id
+                positions.setdefault(lane, []).append(position)
+                recipe = (part.sintering_recipe_id, duration)
+                groups.setdefault(lane, {}).setdefault(recipe, []).append(order)
+            break
+
+    grouped = list(ranked)
+    for lane, slots in positions.items():
+        grouped_orders = (order for recipe_orders in groups[lane].values() for order in recipe_orders)
+        for position, order in zip(slots, grouped_orders, strict=True):
+            grouped[position] = order
+    return grouped
+
+
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
@@ -327,6 +355,15 @@ def _solve_scale_fallback(
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
         "shortest_work": lambda order: (work[order.id], due_ticks[order.id], -order.priority),
     }
+    candidates = {
+        policy: sorted(orders, key=lambda order: (*key(order), order.wo_number, order.id))
+        for policy, key in rankings.items()
+    }
+    if continuous:
+        candidates["continuous_recipe_groups"] = _group_continuous_recipes(
+            candidates["earliest_due"], available, parts_by_id, durations,
+        )
+
     def score_candidate(completed):
         weighted_tardiness = sum(
             max(0, completed[order.id] - due_ticks[order.id]) * order.priority
@@ -352,8 +389,7 @@ def _solve_scale_fallback(
 
     attempted = set()
     evaluated = int(bool(pins))
-    for policy, key in rankings.items():
-        ranked = sorted(orders, key=lambda order: (*key(order), order.wo_number, order.id))
+    for policy, ranked in candidates.items():
         fingerprint = tuple(order.id for order in ranked)
         if fingerprint in attempted:
             continue
