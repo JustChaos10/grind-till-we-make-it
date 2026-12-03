@@ -12,6 +12,12 @@ For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEG
 
 ## Before the meeting
 
+0. Run the preflight check. It plays Script A against an isolated workspace, checks every screen, saves screenshots and prints the numbers to read aloud:
+
+   ```powershell
+   python frontend/scripts/founder_demo_check.py --screenshots "$env:TEMP\indoflow-demo-check"
+   ```
+
 1. Start an isolated API and frontend. Use a new database file, and never a shared or real one.
 
    ```powershell
