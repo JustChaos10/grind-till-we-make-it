@@ -20,7 +20,7 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator
 from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -38,8 +38,8 @@ from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
 from models import (
-    Part, QualityInspection, QualityRelease, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation,
-    WorkOrder,
+    Part, QualityInspection, QualityRelease, Resource, ScheduleDispatch, ScheduleExecutionEvent,
+    ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
@@ -306,11 +306,12 @@ def authenticate_admin(
 
 
 OBSERVATION_FEEDS = ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS")
+DISPATCH_FEED = "INDOFLOW_DISPATCH"
 
 
 def validate_observation_credentials(admin_accounts: tuple[tuple[str, str], ...]) -> None:
     seen_tokens = {os.getenv(name, "") for name in ("INDOFLOW_API_TOKEN", "INDOFLOW_ADMIN_TOKEN")}
-    for prefix in OBSERVATION_FEEDS:
+    for prefix in (*OBSERVATION_FEEDS, DISPATCH_FEED):
         token = os.getenv(f"{prefix}_TOKEN", "")
         source = os.getenv(f"{prefix}_SOURCE", "")
         if not (token or source):
@@ -340,6 +341,221 @@ from provenance import (  # noqa: E402
     REPLAY_SNAPSHOT_VERSION, factory_fingerprint, factory_snapshot_payload, load_replay_snapshot,
     router as provenance_router, save_replay_snapshot, snapshot_fingerprint, utc_timestamp,
 )
+
+
+class DispatchApproval(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    schedule_version_id: str = Field(min_length=1, max_length=80)
+    planning_origin: AwareDatetime
+
+
+class DispatchExecution(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    dispatch_id: int = Field(ge=1, le=2_147_483_647)
+    event_id: str = Field(min_length=1, max_length=120)
+    operation_id: str = Field(min_length=1, max_length=80)
+    status: Literal["IN_PROGRESS", "COMPLETED", "CANCELED"]
+    occurred_at: AwareDatetime
+
+
+async def require_dispatch_feed(
+    credentials: HTTPAuthorizationCredentials | None = Depends(bearer_scheme),
+) -> str:
+    source = os.getenv(f"{DISPATCH_FEED}_SOURCE", "")
+    if not source or not os.getenv(f"{DISPATCH_FEED}_TOKEN"):
+        raise HTTPException(503, "Schedule dispatch feed is not configured")
+    token = credentials.credentials if credentials and credentials.scheme.lower() == "bearer" else ""
+    if not token or not _matches_configured_token(token, f"{DISPATCH_FEED}_TOKEN"):
+        raise HTTPException(403, "Schedule dispatch feed bearer token required")
+    return source
+
+
+def dispatch_summary(row: ScheduleDispatch) -> dict:
+    return {
+        "id": row.id,
+        "schedule_version_id": row.schedule_version_id,
+        "source": row.source,
+        "released_by": row.actor_id,
+        "released_at": utc_timestamp(row.released_at),
+        "planning_origin": utc_timestamp(row.planning_origin),
+        "operation_count": len(row.manifest["operations"]),
+    }
+
+
+def dispatch_event(row: ScheduleExecutionEvent) -> dict:
+    return {
+        "id": row.id,
+        "dispatch_id": row.dispatch_id,
+        "event_id": row.event_id,
+        "operation_id": row.operation_id,
+        "status": row.status,
+        "occurred_at": utc_timestamp(row.occurred_at),
+    }
+
+
+@app.post("/api/admin/schedule-dispatch")
+async def approve_schedule_dispatch(
+    request: DispatchApproval,
+    session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "Named administrator required")
+    source = os.getenv(f"{DISPATCH_FEED}_SOURCE", "")
+    if not source or not os.getenv(f"{DISPATCH_FEED}_TOKEN"):
+        raise HTTPException(503, "Schedule dispatch feed is not configured")
+    origin = utc_timestamp(request.planning_origin)
+    await factory_import.lock_factory(session, write=True)
+    version = await session.scalar(select(ScheduleVersion).where(
+        ScheduleVersion.id == request.schedule_version_id,
+    ).with_for_update())
+    if version is None:
+        raise HTTPException(404, "Saved schedule not found")
+    existing = await session.scalar(select(ScheduleDispatch).where(ScheduleDispatch.schedule_version_id == version.id))
+    if existing:
+        if existing.source != source or utc_timestamp(existing.planning_origin) != origin:
+            raise HTTPException(409, "Schedule was released with a different destination or planning origin")
+        return dispatch_summary(existing)
+    provenance = version.provenance or {}
+    if version.archived_at or version.mode != "INDOFLOW_OPTIMIZED" or not provenance.get("feasible"):
+        raise HTTPException(409, "Only active, feasible optimizer schedules can be released")
+    calendar_origin = provenance.get("model_hour_zero")
+    if calendar_origin and utc_timestamp(factory_import.parse_timestamp(calendar_origin, "model_hour_zero")) != origin:
+        raise HTTPException(409, "Planning origin must match the saved factory calendar")
+    if provenance.get("input_snapshot_id") != factory_fingerprint(*await _load_factory(session)):
+        raise HTTPException(409, "Factory inputs changed. Optimize again before releasing a schedule.")
+    latest = await session.scalar(select(ScheduleDispatch).order_by(ScheduleDispatch.id.desc()).limit(1))
+    if latest is not None:
+        terminal_operations = await session.scalar(select(func.count()).select_from(ScheduleExecutionEvent).where(
+            ScheduleExecutionEvent.dispatch_id == latest.id,
+            ScheduleExecutionEvent.status.in_(("COMPLETED", "CANCELED")),
+        ))
+        if terminal_operations != len(latest.manifest["operations"]):
+            raise HTTPException(409, "Finish or cancel all operations in the current release first")
+    rows = (await session.execute(
+        select(ScheduledOperation, WorkOrder.wo_number, WorkOrder.source_order_number)
+        .join(WorkOrder, WorkOrder.id == ScheduledOperation.work_order_id)
+        .where(ScheduledOperation.schedule_version_id == version.id)
+        .order_by(ScheduledOperation.start_hour, ScheduledOperation.id)
+    )).all()
+    if not rows:
+        raise HTTPException(409, "Schedule has no operations to release")
+    operations = [{
+        "id": operation.id,
+        "work_order_id": operation.work_order_id,
+        "work_order_number": wo_number,
+        "source_order_number": source_order_number,
+        "resource_id": operation.resource_id,
+        "stage": operation.stage,
+        "batch_id": operation.batch_id,
+        "start_hour": operation.start_hour,
+        "end_hour": operation.end_hour,
+    } for operation, wo_number, source_order_number in rows]
+    release = ScheduleDispatch(
+        schedule_version_id=version.id, source=source, actor_id=actor_id,
+        released_at=datetime.now(timezone.utc), planning_origin=request.planning_origin.astimezone(timezone.utc),
+        manifest={"schema_version": 1, "input_snapshot_id": provenance["input_snapshot_id"], "operations": operations},
+    )
+    session.add(release)
+    await session.commit()
+    return dispatch_summary(release)
+
+
+@app.get("/api/admin/schedule-dispatch")
+async def schedule_dispatch_status(
+    schedule_version_id: Annotated[str, Query(min_length=1, max_length=80)],
+    after_id: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+    session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "Named administrator required")
+    release = await session.scalar(select(ScheduleDispatch).where(
+        ScheduleDispatch.schedule_version_id == schedule_version_id,
+    ))
+    if release is None:
+        raise HTTPException(404, "Released schedule not found")
+    events = (await session.scalars(select(ScheduleExecutionEvent).where(
+        ScheduleExecutionEvent.dispatch_id == release.id, ScheduleExecutionEvent.id > after_id,
+    ).order_by(ScheduleExecutionEvent.id).limit(101))).all()
+    page = events[:100]
+    return {
+        **dispatch_summary(release),
+        "events": [dispatch_event(event) for event in page],
+        "next_after_id": page[-1].id if page else after_id,
+        "has_more": len(events) > len(page),
+    }
+
+
+@app.get("/api/integration/schedule-dispatch")
+async def dispatch_feed(
+    dispatch_id: Annotated[int | None, Query(ge=1, le=2_147_483_647)] = None,
+    after_id: Annotated[int, Query(ge=0, le=2_147_483_647)] = 0,
+    source: str = Depends(require_dispatch_feed),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    statement = select(ScheduleDispatch).where(ScheduleDispatch.source == source)
+    if dispatch_id is not None:
+        release = await session.scalar(statement.where(ScheduleDispatch.id == dispatch_id))
+        if release is None:
+            raise HTTPException(404, "Released schedule not found")
+        return {**dispatch_summary(release), **release.manifest}
+    releases = (await session.scalars(
+        statement.where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
+    )).all()
+    page = releases[:50]
+    return {
+        "items": [dispatch_summary(release) for release in page],
+        "next_after_id": page[-1].id if page else after_id,
+        "has_more": len(releases) > len(page),
+    }
+
+
+@app.post("/api/integration/schedule-execution")
+async def record_schedule_execution(
+    request: DispatchExecution,
+    source: str = Depends(require_dispatch_feed),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    await factory_import.lock_factory(session, write=True)
+    release = await session.scalar(select(ScheduleDispatch).where(
+        ScheduleDispatch.id == request.dispatch_id, ScheduleDispatch.source == source,
+    ))
+    if release is None:
+        raise HTTPException(404, "Released schedule not found")
+    occurred_at = utc_timestamp(request.occurred_at)
+    previous_receipt = await session.scalar(select(ScheduleExecutionEvent).where(
+        ScheduleExecutionEvent.dispatch_id == release.id, ScheduleExecutionEvent.event_id == request.event_id,
+    ))
+    if previous_receipt:
+        if (previous_receipt.operation_id, previous_receipt.status, utc_timestamp(previous_receipt.occurred_at)) != (
+            request.operation_id, request.status, occurred_at,
+        ):
+            raise HTTPException(409, "Event ID already identifies a different receipt")
+        return dispatch_event(previous_receipt)
+    if not any(operation["id"] == request.operation_id for operation in release.manifest["operations"]):
+        raise HTTPException(404, "Operation is not in this release")
+    if request.occurred_at < datetime.fromisoformat(utc_timestamp(release.released_at)):
+        raise HTTPException(409, "Execution occurred before the schedule was released")
+    latest = await session.scalar(select(ScheduleExecutionEvent).where(
+        ScheduleExecutionEvent.dispatch_id == release.id, ScheduleExecutionEvent.operation_id == request.operation_id,
+    ).order_by(ScheduleExecutionEvent.id.desc()).limit(1))
+    if latest and (
+        latest.status != "IN_PROGRESS" or request.status == "IN_PROGRESS"
+        or request.occurred_at < datetime.fromisoformat(utc_timestamp(latest.occurred_at))
+    ):
+        raise HTTPException(409, "Execution event does not advance the operation")
+    event = ScheduleExecutionEvent(
+        dispatch_id=release.id, event_id=request.event_id, operation_id=request.operation_id,
+        status=request.status, occurred_at=request.occurred_at.astimezone(timezone.utc),
+    )
+    session.add(event)
+    await session.commit()
+    return dispatch_event(event)
+
+
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
 app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)])

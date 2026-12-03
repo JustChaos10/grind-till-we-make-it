@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Named administrators can release a current optimizer schedule to a configured ERP or MES adapter and review execution receipts. The feed serves an immutable operation manifest, and source-bound adapters can submit idempotent updates. Migration `0023_schedule_dispatch` keeps release history when a plan is archived. Verified with 147 backend tests, 88 frontend tests, Ruff, frontend lint, and the production build. The live adapter and end-to-end dispatch still need factory acceptance. [Dispatch setup](../../README.md#schedule-dispatch-and-execution-updates)
+
 - Saved scenarios can now verify that rerunning the original snapshot and solve budget reproduces both saved plans. The app checks the solver runtime and result fingerprints, and surfaces a conflict if a run differs. Older runtimes still need a separate versioned runtime store to support verified reruns after an upgrade. Verified with 146 backend tests, 87 frontend tests, Ruff, frontend lint, and the production build. [Replay contract](API_CONTRACT_AND_METRICS.md#e-post-apischedule-simulate)
 
 - Factories can opt into one-minute planning. The scenario editor and saved-schedule freeze control follow the configured or saved grid. FIFO, CP-SAT, dispatch, pins, and replay passed focused checks on the new resolution. The representative plant workload still needs timing on its approved grid. [Planning settings](../../README.md#scheduling-model-notes)

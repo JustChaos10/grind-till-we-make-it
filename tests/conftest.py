@@ -25,7 +25,7 @@ os.environ.pop("INDOFLOW_RETENTION_INTERVAL_HOURS", None)
 os.environ.pop("INDOFLOW_ERP_FEED_URL", None)
 os.environ.pop("INDOFLOW_ERP_FEED_TOKEN", None)
 os.environ.pop("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", None)
-for prefix in ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS"):
+for prefix in ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS", "INDOFLOW_DISPATCH"):
     os.environ.pop(f"{prefix}_TOKEN", None)
     os.environ.pop(f"{prefix}_SOURCE", None)
 

@@ -14,7 +14,7 @@ from database import SessionLocal, init_db
 from domain import ALLOYS, DEFAULT_STAGES, SEGMENTS
 from models import (
     FactorySnapshot, Part, QualityInspection, QualityRelease, Resource, ResourceUtilizationWindow,
-    ScheduleLifecycleEvent, ScheduleVersion,
+    ScheduleDispatch, ScheduleExecutionEvent, ScheduleLifecycleEvent, ScheduleVersion,
     ScheduledOperation, SolveRequest,
     StageQueueVisit, WorkOrder,
 )
@@ -157,7 +157,8 @@ async def seed_database(*, only_safe: bool = False) -> dict[str, int] | None:
         if only_safe and not (await dataset_metadata(session))["seed_safe"]:
             return None
         for model in (
-            SolveRequest, ScheduledOperation, ScheduleLifecycleEvent, ScheduleVersion, FactorySnapshot,
+            SolveRequest, ScheduleExecutionEvent, ScheduleDispatch, ScheduledOperation, ScheduleLifecycleEvent,
+            ScheduleVersion, FactorySnapshot,
             StageQueueVisit, ResourceUtilizationWindow, QualityInspection, QualityRelease, WorkOrder, Part, Resource,
             ImportBatch,
         ):

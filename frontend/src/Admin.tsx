@@ -488,6 +488,134 @@ type InspectionHistory = {
   }[]
 }
 
+type DispatchSummary = {
+  id: number
+  source: string
+  released_by: string
+  operation_count: number
+}
+
+type DispatchStatus = DispatchSummary & {
+  events: { id: number; operation_id: string; status: string; occurred_at: string }[]
+  next_after_id: number
+  has_more: boolean
+}
+
+function ScheduleDispatch() {
+  const action = useAction<DispatchSummary | DispatchStatus>()
+  const [schedule, setSchedule] = useState('')
+  const [origin, setOrigin] = useState('')
+  const [confirmed, setConfirmed] = useState(false)
+  const path = '/api/admin/schedule-dispatch'
+
+  function loadStatus(after = 0) {
+    const params = new URLSearchParams({
+      schedule_version_id: schedule.trim(),
+      after_id: String(after),
+    })
+    void action.run(() => api<DispatchStatus>(`${path}?${params}`))
+  }
+
+  function clearConfirmation() {
+    setConfirmed(false)
+    action.clear()
+  }
+
+  const status = action.result && 'events' in action.result ? action.result : null
+  return (
+    <section aria-labelledby="dispatch-heading">
+      <h2 id="dispatch-heading">Release schedule to ERP or MES</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!confirmed) return
+          setConfirmed(false)
+          void action.run(() =>
+            api<DispatchSummary>(
+              path,
+              jsonRequest('POST', {
+                schedule_version_id: schedule.trim(),
+                planning_origin: origin.trim(),
+              }),
+            ),
+          )
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Optimized schedule ID
+            <input
+              value={schedule}
+              maxLength={80}
+              required
+              onChange={(event) => {
+                setSchedule(event.target.value)
+                clearConfirmation()
+              }}
+            />
+          </label>
+          <button type="button" disabled={!schedule.trim()} onClick={() => loadStatus()}>
+            Load execution updates
+          </button>
+          <label>
+            Planning start with time zone
+            <input
+              value={origin}
+              required
+              placeholder="2026-12-03T08:00:00-06:00"
+              onChange={(event) => {
+                setOrigin(event.target.value)
+                clearConfirmation()
+              }}
+            />
+          </label>
+          <label className="admin-confirm">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={!schedule.trim() || !origin.trim()}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            Confirm release to the configured dispatch feed
+          </label>
+          <button type="submit" disabled={!confirmed}>
+            Release schedule
+          </button>
+        </fieldset>
+      </form>
+      <Feedback {...action}>
+        {action.result && (
+          <p>
+            Release {action.result.id} contains {action.result.operation_count} operations for{' '}
+            {action.result.source}.
+          </p>
+        )}
+      </Feedback>
+      {status && (
+        <div>
+          {status.events.length === 0 ? (
+            <p>No execution updates on this page.</p>
+          ) : (
+            <ul aria-label="Execution updates">
+              {status.events.map((event) => (
+                <li key={event.id}>
+                  {event.operation_id} · {event.status} ·{' '}
+                  <time dateTime={event.occurred_at}>{event.occurred_at}</time>
+                </li>
+              ))}
+            </ul>
+          )}
+          {status.has_more && (
+            <button type="button" onClick={() => loadStatus(status.next_after_id)}>
+              Next execution updates
+            </button>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function QualityInspections() {
   const action = useAction<InspectionHistory>()
   const [order, setOrder] = useState('')
@@ -646,6 +774,7 @@ export default function Admin() {
         <ImportRejections batchId={batchId} setBatchId={setBatchId} />
         <ScheduleRetention />
         <ScheduleArchive />
+        <ScheduleDispatch />
         <QualityInspections />
       </div>
     </main>

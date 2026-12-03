@@ -1,0 +1,91 @@
+from datetime import datetime, timedelta, timezone
+from hashlib import sha256
+import json
+import sqlite3
+
+
+def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path):
+    assert client.post('/api/seed').status_code == 200
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner-token')
+
+    def optimize():
+        response = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1},
+                               headers={'Authorization': 'Bearer planner-token'})
+        assert response.status_code == 200, response.text
+        return response.json()['comparison']
+
+    comparison = optimize()
+    administrator = 'a' * 64
+    path = tmp_path / 'admins.json'
+    path.write_text(json.dumps({'alice': sha256(administrator.encode()).hexdigest()}), encoding='utf-8')
+    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(path))
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
+    admin = {'Authorization': f'Bearer {administrator}'}
+    legacy = {'Authorization': 'Bearer legacy-token'}
+    integration = {'Authorization': 'Bearer ' + 'b' * 64}
+    approvals = '/api/admin/schedule-dispatch'
+    feed = '/api/integration/schedule-dispatch'
+    receipts = '/api/integration/schedule-execution'
+    schedule_id = comparison['optimized']['schedule_version_id']
+    approval = {'schedule_version_id': schedule_id, 'planning_origin': '2026-12-03T08:00:00-06:00'}
+
+    assert client.post(approvals, json=approval, headers=admin).status_code == 503
+    monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'test-mes')
+    monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'b' * 64)
+    assert client.post(approvals, json=approval, headers=legacy).status_code == 403
+    assert client.get(feed, headers=admin).status_code == 403
+    assert client.get(approvals, params={'schedule_version_id': schedule_id}, headers=integration).status_code == 403
+    assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T08:00:00'}, headers=admin).status_code == 422
+    baseline = {**approval, 'schedule_version_id': comparison['baseline']['schedule_version_id']}
+    assert client.post(approvals, json=baseline, headers=admin).status_code == 409
+
+    with sqlite3.connect(client.app.state.database_path) as database:
+        database.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1')
+    stale = client.post(approvals, json=approval, headers=admin)
+    assert stale.status_code == 409
+    schedule_id = optimize()['optimized']['schedule_version_id']
+    approval['schedule_version_id'] = schedule_id
+    released = client.post(approvals, json=approval, headers=admin)
+    assert released.status_code == 200, released.text
+    release = released.json()
+    assert release['released_by'] == 'alice'
+    assert release['planning_origin'].startswith('2026-12-03T14:00:00')
+    assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T14:00:00Z'}, headers=admin).json() == release
+    assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T15:00:00Z'}, headers=admin).status_code == 409
+
+    releases = client.get(feed, headers=integration).json()
+    assert releases['items'] == [release]
+    assert client.get(feed, params={'after_id': releases['next_after_id']}, headers=integration).json()['items'] == []
+    manifest_params = {'dispatch_id': release['id']}
+    manifest = client.get(feed, params=manifest_params, headers=integration).json()
+    assert manifest['schema_version'] == 1
+    assert len(manifest['operations']) == release['operation_count'] > 0
+    operation = manifest['operations'][0]
+    assert operation['work_order_number'] and operation['resource_id']
+    assert operation['start_hour'] < operation['end_hour']
+
+    happened = datetime.now(timezone.utc)
+    event = {
+        **manifest_params, 'event_id': 'started', 'operation_id': operation['id'],
+        'status': 'IN_PROGRESS', 'occurred_at': happened.isoformat(),
+    }
+    assert client.post(receipts, json=event, headers=admin).status_code == 403
+    monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'different-mes')
+    assert client.get(feed, params=manifest_params, headers=integration).status_code == 404
+    assert client.post(receipts, json=event, headers=integration).status_code == 404
+    monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'test-mes')
+    assert client.post(receipts, json={**event, 'operation_id': 'missing'}, headers=integration).status_code == 404
+    premature = {**event, 'occurred_at': (happened - timedelta(hours=1)).isoformat()}
+    assert client.post(receipts, json=premature, headers=integration).status_code == 409
+    started = client.post(receipts, json=event, headers=integration)
+    assert started.status_code == 200, started.text
+    assert client.post(receipts, json=event, headers=integration).json() == started.json()
+    assert client.post(receipts, json={**event, 'status': 'COMPLETED'}, headers=integration).status_code == 409
+    completed = {**event, 'event_id': 'completed', 'status': 'COMPLETED'}
+    assert client.post(receipts, json=completed, headers=integration).status_code == 200
+    assert client.post(receipts, json={**completed, 'event_id': 'cancel', 'status': 'CANCELED'}, headers=integration).status_code == 409
+
+    status = client.get(approvals, params={'schedule_version_id': schedule_id}, headers=admin).json()
+    assert [receipt['status'] for receipt in status['events']] == ['IN_PROGRESS', 'COMPLETED']
+    assert client.put(f'/api/schedules/{schedule_id}/archive', json={'archived': True}, headers=admin).status_code == 200
+    assert client.get(feed, params=manifest_params, headers=integration).json() == manifest

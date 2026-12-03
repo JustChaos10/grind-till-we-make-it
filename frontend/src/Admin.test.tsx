@@ -124,3 +124,42 @@ it('records an inspection and approves the passing result for the current hold',
     JSON.stringify({ inspection_id: 'inspection-01', code: 'ACCEPTED' }),
   )
 })
+
+it('requires confirmation for the current release and pages through its execution receipts', async () => {
+  const request = vi.mocked(api)
+  const release = { id: 7, source: 'factory-mes', operation_count: 2 }
+  const occurredAt = '2026-12-03T14:00:00Z'
+  request
+    .mockResolvedValueOnce(release)
+    .mockResolvedValueOnce({
+      ...release,
+      events: [{ id: 12, operation_id: 'op-2', status: 'IN_PROGRESS', occurred_at: occurredAt }],
+      next_after_id: 12,
+      has_more: true,
+    })
+    .mockResolvedValueOnce({ ...release, events: [], next_after_id: 12, has_more: false })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Optimized schedule ID'), { target: { value: 'plan-1' } })
+  const origin = screen.getByLabelText('Planning start with time zone')
+  const confirm = screen.getByRole('checkbox', { name: /Confirm release/ })
+  const submit = screen.getByRole('button', { name: 'Release schedule' })
+  fireEvent.change(origin, { target: { value: '2026-12-03T08:00:00-06:00' } })
+  fireEvent.click(confirm)
+  expect(submit).toBeEnabled()
+  fireEvent.change(origin, { target: { value: '2026-12-03T14:00:00Z' } })
+  expect(submit).toBeDisabled()
+  fireEvent.click(confirm)
+  fireEvent.click(submit)
+  await screen.findByText(/Release 7 contains 2 operations/)
+  expect(request.mock.calls[0]?.[0]).toBe('/api/admin/schedule-dispatch')
+  expect(request.mock.calls[0]?.[1]?.body).toBe(
+    JSON.stringify({ schedule_version_id: 'plan-1', planning_origin: '2026-12-03T14:00:00Z' }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Load execution updates' }))
+  await screen.findByRole('list', { name: 'Execution updates' })
+  fireEvent.click(screen.getByRole('button', { name: 'Next execution updates' }))
+  await screen.findByText('No execution updates on this page.')
+  expect(request.mock.calls[2]?.[0]).toBe(
+    '/api/admin/schedule-dispatch?schedule_version_id=plan-1&after_id=12',
+  )
+})

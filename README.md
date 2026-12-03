@@ -212,6 +212,16 @@ Use the administrator API to call `POST /api/import/erp-feed/preview` and `POST 
 
 `GET /api/import/freshness` shows batch IDs, source and receipt times, and counts. It returns the latest 100 batches by default. Use `source=erp`, `source=calendar`, or `source=resources` to filter, and `limit` and `offset` to page through results. Administrators can use `GET /api/import/batches/{batch_id}/rejections` with `limit` and `offset` to retrieve up to 100 row errors per page. Import timestamps are source watermarks. Check them against the expected delivery time for each source.
 
+### Schedule dispatch and execution updates
+
+Set `INDOFLOW_DISPATCH_SOURCE` to the destination identifier and `INDOFLOW_DISPATCH_TOKEN` to a unique lowercase 64-character hexadecimal bearer credential. The factory ERP or MES adapter uses this credential on the integration endpoints. Keep it separate from the planner, administrator, telemetry, and ERP import credentials.
+
+A named administrator can release a saved optimizer schedule from `/admin`. IndoFlow checks that the plan is active and feasible and that its factory inputs still match. Enter the UTC offset with the planning start. If the saved plan has a calendar origin, enter that same instant. IndoFlow permits one release with unfinished operations at a time. Repeating an approval for the same schedule, destination, and planning start returns its existing release.
+
+The adapter polls `GET /api/integration/schedule-dispatch?after_id=0`, then fetches each manifest with `GET /api/integration/schedule-dispatch?dispatch_id=<id>`. Use `next_after_id` as a cursor after saving each page to the receiving system. The manifest contains ordered operations and the planning origin. Add each operation's `start_hour` and `end_hour` to that origin to obtain its planned times.
+
+Send execution receipts to `POST /api/integration/schedule-execution` with `dispatch_id`, `event_id`, `operation_id`, `status`, and `occurred_at` with a UTC offset. An operation can start with `IN_PROGRESS` and finish with `COMPLETED` or `CANCELED`. It can also report a terminal status directly. Retry a receipt with the same ID and payload. Receipt history remains available after schedule archive. Receipts report execution against the release, while ERP imports continue to update work order state. Verify the receiving adapter and its timestamps with the factory before dispatching live work.
+
 ### Shift calendar preview
 
 Send `POST /api/import/calendar/preview` with the admin token. The request describes weekly shifts in the resource's local time and dated closures with their UTC offsets. Weekdays run from `0` for Monday to `6` for Sunday. An end time earlier than the start crosses midnight. A full-day shift uses `00:00` to `24:00`.

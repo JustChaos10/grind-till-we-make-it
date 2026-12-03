@@ -198,6 +198,38 @@ class ScheduledOperation(Base):
     delay_reason: Mapped[str | None] = mapped_column(Text, nullable=True)
 
 
+class ScheduleDispatch(Base):
+    __tablename__ = "schedule_dispatches"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    schedule_version_id: Mapped[str] = mapped_column(
+        ForeignKey("schedule_versions.id", ondelete="RESTRICT"), unique=True,
+    )
+    source: Mapped[str] = mapped_column(String(80))
+    actor_id: Mapped[str] = mapped_column(String(64))
+    released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    planning_origin: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    manifest: Mapped[dict] = mapped_column(JSON)
+
+
+class ScheduleExecutionEvent(Base):
+    __tablename__ = "schedule_execution_events"
+    __table_args__ = (
+        UniqueConstraint("dispatch_id", "event_id", name="uq_schedule_execution_dispatch_event"),
+        Index("ix_schedule_execution_operation", "dispatch_id", "operation_id", "id"),
+        CheckConstraint(
+            "status IN ('IN_PROGRESS', 'COMPLETED', 'CANCELED')", name="ck_schedule_execution_status",
+        ),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    dispatch_id: Mapped[int] = mapped_column(ForeignKey("schedule_dispatches.id", ondelete="RESTRICT"))
+    event_id: Mapped[str] = mapped_column(String(120))
+    operation_id: Mapped[str] = mapped_column(String(80))
+    status: Mapped[str] = mapped_column(String(16))
+    occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class PublishedSchedule(Base):
     __tablename__ = "published_schedules"
     __table_args__ = (
