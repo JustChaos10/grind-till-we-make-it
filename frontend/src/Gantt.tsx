@@ -294,6 +294,12 @@ export function Gantt({
   }, [currentChartPage])
   const selectedOperation = useMemo(() => {
     if (!selected) return null
+    if (selected.item.operation_key) {
+      const matching = operations.filter(
+        (item) => item.operation_key === selected.item.operation_key,
+      )
+      return matching.length === 1 && filtered.includes(matching[0]) ? matching[0] : null
+    }
     if (filtered.includes(selected.item)) return selected.item
     const sameStage = operations.filter((item) => sameOrderStage(item, selected.item))
     const identical = sameStage.filter((item) => sameOperation(item, selected.item))
@@ -467,7 +473,12 @@ export function Gantt({
               </p>
               <ul>
                 {filtered.slice(pageStart, pageStart + pageSize).map((item, index) => (
-                  <li key={`${item.work_order_id}-${item.stage}-${pageStart + index}`}>
+                  <li
+                    key={
+                      item.operation_key ??
+                      `${item.work_order_id}-${item.stage}-${pageStart + index}`
+                    }
+                  >
                     <button
                       type="button"
                       className="operation-list-item"
@@ -598,7 +609,9 @@ export function Gantt({
                           <button
                             type="button"
                             className={`gantt-bar ${stageStyle(item.stage)}${item.is_late ? ' is-late' : ''}`}
-                            key={`${item.work_order_id}-${item.stage}-${index}`}
+                            key={
+                              item.operation_key ?? `${item.work_order_id}-${item.stage}-${index}`
+                            }
                             style={{
                               left: `${left}%`,
                               width: `${width}%`,

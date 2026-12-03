@@ -31,6 +31,7 @@ export type WorkOrder = {
 }
 
 export type ScheduledOperation = {
+  operation_key?: string | null
   work_order_id: string
   wo_number: string
   sku_code: string

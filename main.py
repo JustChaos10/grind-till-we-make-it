@@ -6,12 +6,14 @@ import asyncio
 from contextlib import asynccontextmanager, suppress
 from dataclasses import replace
 import csv
+from hashlib import sha256
 import hmac
 import io
 import json
 import math
 import os
 import logging
+from collections import Counter
 from itertools import islice
 from time import perf_counter
 import uuid
@@ -1787,7 +1789,18 @@ def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: lis
     order_map = {order.id: order for order in orders}
     part_map = {part.id: part for part in parts}
     resource_map = {resource.id: resource for resource in resources}
+    stage_counts = Counter((op.work_order_id, op.stage) for op in result.operations)
+    identities = Counter((op.work_order_id, op.stage, op.operation_key) for op in result.operations)
+
+    def operation_key(operation: OperationResult) -> str | None:
+        order_stage = (operation.work_order_id, operation.stage)
+        identity = (*order_stage, operation.operation_key)
+        if identities[identity] != 1 or (operation.operation_key is None and stage_counts[order_stage] != 1):
+            return None
+        return sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()
+
     return [{
+        "operation_key": operation_key(operation),
         "work_order_id": operation.work_order_id,
         "wo_number": order_map[operation.work_order_id].wo_number,
         "sku_code": part_map[order_map[operation.work_order_id].part_id].sku_code,

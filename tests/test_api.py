@@ -305,6 +305,13 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     data = response.json()
     assert len(data["gantt"]["baseline"]) > 0
     assert len(data["gantt"]["optimized"]) > 0
+    operation_keys = [
+        {(op["work_order_id"], op["stage"]): op["operation_key"] for op in operations}
+        for operations in data["gantt"].values()
+    ]
+    assert operation_keys[0] == operation_keys[1]
+    assert all(operation_keys[0].values())
+    assert len(set(operation_keys[0].values())) == len(operation_keys[0])
     assert data["comparison"]["baseline"]["schedule_version_id"]
     assert data["comparison"]["optimized"]["schedule_version_id"]
     optimized = data["comparison"]["optimized"]

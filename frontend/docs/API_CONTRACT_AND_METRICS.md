@@ -131,6 +131,7 @@ type Metrics = {
 }
 
 type ScheduledOperation = {
+  operation_key?: string | null
   work_order_id: string
   wo_number: string
   sku_code: string
@@ -144,6 +145,8 @@ type ScheduledOperation = {
   is_late: boolean
   delay_reason: string | null
 }
+
+`operation_key` identifies the same logical operation across timeline refreshes and is independent of its assigned resource and times. Repeated stages require distinct operation keys from their producer. Older saved scenarios may omit this field. Use saved operation IDs for pinning and dispatch.
 
 type LateOrder = {
   work_order_id: string

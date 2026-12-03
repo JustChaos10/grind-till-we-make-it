@@ -83,6 +83,8 @@ class OperationResult:
     batch_id: str | None = None
     is_late: bool = False
     delay_reason: str | None = None
+    # Producers can identify distinct route operations that share a stage.
+    operation_key: str | None = None
 
 
 def stage_index(stage: str) -> int:

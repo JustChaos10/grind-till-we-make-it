@@ -288,6 +288,34 @@ describe('Gantt controls', () => {
     )
   })
 
+  it('keeps a repeated operation selected when its resource and times change', () => {
+    const original = { ...first, operation_key: 'first-pass' }
+    const rework = { ...first, operation_key: 'rework', start_hour: 10, end_hour: 12 }
+    const { rerender } = render(<Gantt operations={[original, rework]} maxHour={24} />)
+    fireEvent.click(screen.getByRole('button', { name: /10 to 12 hours/ }))
+    rerender(
+      <Gantt
+        operations={[
+          {
+            ...rework,
+            resource_id: 'r2',
+            resource_name: 'Second furnace',
+            start_hour: 14,
+            end_hour: 16,
+          },
+          { ...original, start_hour: 10, end_hour: 12 },
+        ]}
+        maxHour={24}
+      />,
+    )
+
+    const detail = screen.getByRole('region', { name: 'Selected operation details' })
+    expect(detail).toHaveTextContent('Second furnace')
+    expect(detail).toHaveFocus()
+    rerender(<Gantt operations={[original]} maxHour={24} />)
+    expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
+  })
+
   it('keeps overlapping operations discoverable and supports zoom and table selection', () => {
     const { container, rerender } = render(<Gantt operations={[first, second]} maxHour={24} />)
     const bars = container.querySelectorAll<HTMLButtonElement>('.gantt-bar')
