@@ -39,6 +39,7 @@ import { DecisionSummary } from './DecisionSummary'
 import {
   capacityOnlyImprovement,
   compareSchedules,
+  crossPlantOrders,
   scenarioChanges,
   scheduleFingerprint,
 } from './decisionSummaryData'
@@ -1282,6 +1283,7 @@ function App() {
                     provenance={optimizedProvenance}
                     changes={optimizationChanges}
                     sameAsProfiles={sameObjectivePlans}
+                    crossPlant={crossPlantOrders(optimization.gantt.optimized)}
                   />
                   <details className="optimizer-metadata">
                     <summary>Saved model versions</summary>
@@ -1918,6 +1920,7 @@ function App() {
                         afterLabel="Scenario"
                         provenance={simulation.provenance?.scenario}
                         scenario={scenarioChanges(simulation.due_date_impact)}
+                        crossPlant={crossPlantOrders(simulation.gantt)}
                         capacityNoise={capacityOnlyImprovement(
                           simulation.scenario_inputs,
                           simulation.provenance?.reference,

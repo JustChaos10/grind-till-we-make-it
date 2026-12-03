@@ -143,6 +143,7 @@ describe('DecisionSummary', () => {
         }}
         scenario={{ changed: 2, newlyLate: 0, recovered: 1, top: [] }}
         capacityNoise
+        crossPlant={1}
       />,
     )
     const summary = screen.getByRole('region', { name: 'Decision summary' })
@@ -156,5 +157,6 @@ describe('DecisionSummary', () => {
       '2 orders change completion or due date. 0 become late and 1 are no longer late.',
     )
     expect(summary).not.toHaveTextContent('requires a named administrator')
+    expect(summary).toHaveTextContent('1 order moves between plants in this plan')
   })
 })

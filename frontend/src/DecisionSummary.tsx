@@ -62,6 +62,7 @@ export function DecisionSummary({
   sameAsProfiles = [],
   capacityNoise = false,
   stacked = false,
+  crossPlant = 0,
 }: {
   kind: 'optimization' | 'scenario'
   before: Metrics
@@ -74,6 +75,8 @@ export function DecisionSummary({
   sameAsProfiles?: string[]
   capacityNoise?: boolean
   stacked?: boolean
+  /** Orders moved between plants in the shown plan. */
+  crossPlant?: number
 }) {
   const rows = tradeoffRows(before, after)
   const method = methodNote(provenance)
@@ -127,6 +130,20 @@ export function DecisionSummary({
               Taking a resource away cannot improve the best possible plan. The difference comes
               from solver search between two runs that were not proven optimal. Treat changes of
               this size as noise, not as a finding.
+            </span>
+          </div>
+        </div>
+      )}
+      {crossPlant > 0 && (
+        <div className="decision-note caution" role="note">
+          <TriangleAlert size={16} aria-hidden="true" />
+          <div>
+            <b>
+              {crossPlant} order{crossPlant === 1 ? ' moves' : 's move'} between plants in this plan
+            </b>
+            <span>
+              Transfer and handling times are modeled here. Fleet and dock capacity are checked when
+              an administrator releases the plan, not in this comparison.
             </span>
           </div>
         </div>

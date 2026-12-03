@@ -3,6 +3,7 @@ import {
   capacityOnlyImprovement,
   checkedFamilies,
   compareSchedules,
+  crossPlantOrders,
   isMixedLateness,
   lateVerdict,
   methodNote,
@@ -272,5 +273,17 @@ describe('review follow-ups', () => {
     expect(
       isMixedLateness(before, metrics({ late_orders: 13, weighted_tardiness_hours: 1300 })),
     ).toBe(true)
+  })
+})
+
+describe('crossPlantOrders', () => {
+  it('counts orders that run at more than one plant', () => {
+    expect(
+      crossPlantOrders([
+        op({ work_order_id: 'a', plant: 'Plant-A' }),
+        op({ work_order_id: 'a', plant: 'Plant-B', stage: 'CNC Machining' }),
+        op({ work_order_id: 'b', plant: 'Plant-A' }),
+      ]),
+    ).toBe(1)
   })
 })

@@ -336,3 +336,14 @@ export function scenarioChanges(impact: DueDateImpact[], limit = 3): ScenarioCha
       .slice(0, limit),
   }
 }
+
+/** Orders whose operations run at more than one plant in this plan. */
+export function crossPlantOrders(operations: ScheduledOperation[]): number {
+  const plants = new Map<string, Set<string>>()
+  for (const op of operations) {
+    const set = plants.get(op.work_order_id) ?? new Set<string>()
+    set.add(op.plant)
+    plants.set(op.work_order_id, set)
+  }
+  return [...plants.values()].filter((set) => set.size > 1).length
+}
