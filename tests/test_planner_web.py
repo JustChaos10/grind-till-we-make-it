@@ -1,12 +1,87 @@
 """Boundary checks use fake identities and never touch plant data."""
 import json
+import time
 
 import httpx
+import jwt
 import pytest
+from cryptography.hazmat.primitives.asymmetric import ec
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
+from managed_identity import IAP_HEADER, IAP_ISSUER, IAP_JWKS, IAPKeys
 from planner_web import PlannerWeb, TenantPlannerWeb, password_hash
+
+
+def test_managed_sign_in_requires_a_valid_workspace_assertion_and_enforces_local_roles(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    private_key = ec.generate_private_key(ec.SECP256R1())
+    jwk = jwt.algorithms.ECAlgorithm.to_jwk(private_key.public_key(), as_dict=True)
+    key_reads = []
+
+    def key_endpoint(request):
+        assert str(request.url) == IAP_JWKS
+        key_reads.append(request.url)
+        return httpx.Response(200, json={"keys": [{**jwk, "kid": "provider-key", "alg": "ES256"}]})
+
+    async def backend(scope, receive, send):
+        if scope["type"] == "lifespan":
+            await receive()
+            await send({"type": "lifespan.startup.complete"})
+            await receive()
+            await send({"type": "lifespan.shutdown.complete"})
+            return
+        headers = dict(scope["headers"])
+        assert IAP_HEADER.encode() not in headers
+        assert b"x-goog-authenticated-user-email" not in headers
+        await JSONResponse({"authorization": headers[b"authorization"].decode()})(scope, receive, send)
+
+    audience = "/projects/123/global/backendServices/456"
+    origin = "https://managed.test"
+    admin_token = "a" * 64
+    app = PlannerWeb(
+        origin=origin, iap_audience=audience, iap_keys=IAPKeys(httpx.MockTransport(key_endpoint)),
+        users={"lee": {"subject": "accounts.google.com:123", "role": "reviewer"},
+               "operator": {"subject": "accounts.google.com:456", "role": "admin"}},
+        token="planner-token", admin_tokens={"operator": admin_token}, static_dir=tmp_path, backend=backend,
+    )
+    app.workspace_links["lee"] = ("https://second.test",)
+    now = int(time.time())
+
+    def assertion(claims=None, key=private_key, kid="provider-key"):
+        return jwt.encode(
+            {"iss": IAP_ISSUER, "aud": audience, "sub": "accounts.google.com:123",
+             "iat": now, "exp": now + 300, "email": "local-admin@example.invalid", **(claims or {})},
+            key, algorithm="ES256", headers={"kid": kid},
+        )
+
+    with TestClient(app, base_url=origin) as web:
+        assert web.get("/", auth=("lee", "password")).status_code == 401
+        assert web.get("/", headers={"x-goog-authenticated-user-email": "local-admin@example.invalid"}).status_code == 401
+        assert web.get("/", headers=[(IAP_HEADER, assertion()), (IAP_HEADER, assertion())]).status_code == 401
+        for claims in (
+            {"aud": "/other/workspace"}, {"aud": [audience]}, {"sub": "unknown"}, {"iss": "https://wrong.test"},
+            {"iat": now - 600, "exp": now - 60}, {"iat": now + 90}, {"exp": now + 661},
+        ):
+            assert web.get("/", headers={IAP_HEADER: assertion(claims)}).status_code == 401
+        forged = assertion(key=ec.generate_private_key(ec.SECP256R1()))
+        assert web.get("/", headers={IAP_HEADER: forged}).status_code == 401
+        assert web.get("/", headers={IAP_HEADER: assertion(kid="different-key")}).status_code == 401
+        reviewer = {IAP_HEADER: assertion(), "x-goog-authenticated-user-email": "spoofed@example.invalid"}
+        navigation = {"Sec-Fetch-Site": "cross-site", "Sec-Fetch-Dest": "document", "Sec-Fetch-Mode": "navigate"}
+        assert web.get("/", headers={**reviewer, **navigation}).status_code == 200
+        assert web.get("/api/catalog", headers={**reviewer, **navigation}).status_code == 403
+        assert web.get("/api/workspaces", headers=reviewer).json() == {"destinations": ["https://second.test"]}
+        catalog = web.get("/api/catalog", headers=reviewer)
+        assert catalog.headers["x-indoflow-access"] == "reviewer"
+        assert catalog.json() == {"authorization": "Bearer planner-token"}
+        assert web.get("/admin", headers=reviewer).status_code == 404
+        assert web.post("/api/schedule/optimize", headers={**reviewer, "Origin": origin}, json={}).status_code == 403
+        administrator = {IAP_HEADER: assertion({"sub": "accounts.google.com:456"})}
+        assert web.get("/admin", headers={**administrator, **navigation}).status_code == 200
+        saved = web.post("/api/admin/schedule-expiration", headers={**administrator, "Origin": origin}, json={})
+        assert saved.json() == {"authorization": f"Bearer {admin_token}"}
+        assert len(key_reads) == 1
 
 
 def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_path):

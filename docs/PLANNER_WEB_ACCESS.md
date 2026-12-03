@@ -4,7 +4,7 @@
 
 ## Access model
 
-Only named users present in an operator-owned JSON file can sign in. Each user has a unique long password, stored as a salted scrypt hash. The browser uses its native HTTP Basic sign-in dialog. Missing or wrong credentials receive 401. Authentication protects both the UI assets and APIs. This small access model has no MFA or self-service account recovery. Choose a managed identity gateway if those are required.
+Only named users present in an operator-owned JSON file can sign in. Choose HTTP Basic or Google Identity-Aware Proxy (IAP) for each workspace. With Basic, each user has a unique long password, stored as a salted scrypt hash. The browser uses its native sign-in dialog. Authentication protects both the UI assets and APIs.
 
 Basic authentication is cached by the browser and has no reliable application logout. Use a dedicated browser profile, close the full browser session after use, and do not use shared profiles. Remove a user from the file and restart all workers to revoke access. Never put passwords, the users file, or tokens in Git, frontend environment variables, URLs, or build assets.
 
@@ -30,6 +30,16 @@ Each worker limits failed password checks to five per minute for each configured
 Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. Each workspace checks its own credentials and request origin. A workspace with browser administrators must also supply `admin_tokens` in its tenant record. Register those named tokens with its own backend. Each token must be unique across the gateway.
 
 To show **Switch workspace** on the planner dashboard, add `workspace_links` to the source workspace record. Map each approved local username to a list of distinct destination origins from this file. For example, `"workspace_links": {"alex": ["https://south.factory.example"]}` makes the South workspace available from Alex's current dashboard. Each destination applies its own sign-in and account role. Verify all workspace hostnames, approved accounts and database assignments through the intended ingress before granting users access.
+
+## Managed sign-in
+
+In IAP mode, the gateway accepts a signed Google assertion for the exact workspace audience. It matches the signed subject to the local account file, then uses the local role and named API credential. Google manages sign-in, MFA and account recovery under the factory's Google identity policies. [Google IAP signed headers](https://docs.cloud.google.com/iap/docs/signed-headers-howto)
+
+For a single workspace, set `INDOFLOW_IAP_AUDIENCE` to the IAP resource's signed-header audience and `INDOFLOW_IAP_ACCOUNTS_FILE` to a restricted JSON file. Remove `INDOFLOW_PLANNER_USERS_FILE` from that service's settings. In the accounts file, use entries such as `"alex": {"subject": "accounts.google.com:123456789", "role": "reviewer"}`. Use the verified subject assigned to the approved identity. Keep the normal origin, API token and named admin token settings.
+
+For multiple workspaces, set `iap_audience` on each managed workspace record and use the same subject-and-role records in its `users` field. Use a distinct audience for each managed workspace. Grant approved users access to the corresponding IAP resource. Confirm that the gateway can reach Google's signing-key endpoint and keep the private API behind the existing gateway boundary.
+
+Factory acceptance must verify a fresh sign-in, MFA, account recovery, revocation, a linked workspace transition, and the expected permissions for each role through the factory HTTPS entry point.
 
 ## Verification
 

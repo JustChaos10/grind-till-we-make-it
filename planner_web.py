@@ -25,6 +25,7 @@ from starlette.staticfiles import StaticFiles
 from admin_accounts import HEX_TOKEN, configured_accounts, named_actor
 from erp_feed import MAX_ERP_CSV_BYTES
 from main import app as api_app
+from managed_identity import IAP_HEADER, IAPKeys, iap_subject
 
 PLANNER_ROUTES = {
     ("GET", "/api/factory/metadata"),
@@ -90,11 +91,15 @@ def verify_password(password: str, encoded: str) -> bool:
 
 
 class PlannerWeb:
-    def __init__(self, *, origin=None, users=None, token=None, admin_tokens=None, static_dir=None, backend=api_app):
+    def __init__(self, *, origin=None, users=None, token=None, admin_tokens=None, static_dir=None,
+                 backend=api_app, iap_audience=None, iap_keys=None, load_iap_env=False):
         self.origin = origin
         self.users = users
         self.token = token
         self.admin_tokens = admin_tokens
+        self.iap_audience = iap_audience
+        self.iap_keys = iap_keys
+        self.load_iap_env = load_iap_env
         self.workspace_links: dict[str, tuple[str, ...]] = {}
         self.workspace_destination = False
         self.backend = backend
@@ -119,18 +124,43 @@ class PlannerWeb:
         if (parsed.scheme != "https" or not parsed.netloc or parsed.path or parsed.query or parsed.fragment
                 or parsed.username or parsed.password):
             raise RuntimeError("INDOFLOW_PLANNER_ORIGIN must be an HTTPS origin without a trailing slash")
-        if self.users is None:
+        if self.load_iap_env:
+            self.iap_audience = os.getenv("INDOFLOW_IAP_AUDIENCE") or None
+            accounts_path = os.getenv("INDOFLOW_IAP_ACCOUNTS_FILE") or None
+            if bool(self.iap_audience) != bool(accounts_path) or (
+                accounts_path and os.getenv("INDOFLOW_PLANNER_USERS_FILE")
+            ):
+                raise RuntimeError("Set both IAP options and remove the Basic users file setting for managed sign-in")
+            if accounts_path:
+                self.users = json.loads(Path(accounts_path).read_text(encoding="utf-8"))
+        if self.iap_audience is not None and (
+            not isinstance(self.iap_audience, str) or not re.fullmatch(r"/[!-~]{1,511}", self.iap_audience)
+        ):
+            raise RuntimeError("Invalid IAP audience")
+        if self.users is None and self.iap_audience is None:
             self.users = json.loads(Path(os.environ["INDOFLOW_PLANNER_USERS_FILE"]).read_text(encoding="utf-8"))
         if not isinstance(self.users, dict) or not self.users:
-            raise RuntimeError("Configure an explicit nonempty planner username/hash map")
+            raise RuntimeError("Configure an explicit nonempty planner account map")
         password_hashes = {}
         roles = {}
+        subjects = {}
         for name, account in self.users.items():
+            if not isinstance(name, str) or not name or ":" in name:
+                raise RuntimeError("Invalid planner account name")
+            if self.iap_audience is not None:
+                if (not isinstance(account, dict) or account.keys() != {"subject", "role"}
+                        or account["role"] not in ("planner", "reviewer", "admin")):
+                    raise RuntimeError("Invalid managed planner account")
+                subject = account["subject"]
+                if not isinstance(subject, str) or not re.fullmatch(r"[!-~]{1,255}", subject) or subject in subjects:
+                    raise RuntimeError("Managed planner subjects must be distinct and nonempty")
+                subjects[subject] = name
+                roles[name] = account["role"]
+                continue
             role, encoded = "planner", account
             if isinstance(account, dict) and account.keys() == {"password_hash", "role"}:
                 encoded, role = account["password_hash"], account["role"]
-            if (not isinstance(name, str) or not name or ":" in name or not isinstance(encoded, str)
-                    or role not in ("planner", "reviewer", "admin")):
+            if not isinstance(encoded, str) or role not in ("planner", "reviewer", "admin"):
                 raise RuntimeError("Invalid planner credential record")
             try:
                 kind, salt, digest = encoded.split("$")
@@ -162,6 +192,9 @@ class PlannerWeb:
             raise RuntimeError("Build frontend/dist before starting the planner web application")
         self.users = password_hashes
         self.roles = roles
+        self.subjects = subjects
+        if self.iap_audience is not None and self.iap_keys is None:
+            self.iap_keys = IAPKeys()
         self.ready = True
 
     async def __call__(self, scope, receive, send):
@@ -196,17 +229,24 @@ class PlannerWeb:
 
         if scope.get("scheme") != "https":
             return await reject(400, "HTTPS required")
-        if headers.get("host") != urlsplit(self.origin).netloc:
+        if headers.getlist("host") != [urlsplit(self.origin).netloc]:
             return await reject(400, "Unrecognized planner host")
-        root_navigation = (
-            self.workspace_destination
-            and (scope["method"], scope["path"]) == ("GET", "/")
-            and headers.get("sec-fetch-mode") == "navigate"
-            and headers.get("sec-fetch-dest") == "document"
-            and headers.get("sec-fetch-user") == "?1"
+        page_navigation = (
+            scope["method"] == "GET" and headers.get("sec-fetch-mode") == "navigate"
+            and headers.get("sec-fetch-dest") == "document" and (
+                (self.workspace_destination and scope["path"] == "/" and headers.get("sec-fetch-user") == "?1")
+                or (self.iap_audience is not None and scope["path"] in {"/", "/admin", "/admin/"})
+            )
         )
-        if headers.get("sec-fetch-site") == "cross-site" and not root_navigation:
+        if headers.get("sec-fetch-site") == "cross-site" and not page_navigation:
             return await reject(403, "Cross-site requests are not allowed")
+        if self.iap_audience is not None:
+            assertions = headers.getlist(IAP_HEADER)
+            subject = await iap_subject(assertions[0], self.iap_audience, self.iap_keys) if len(assertions) == 1 else None
+            username = self.subjects.get(subject)
+            if username is None:
+                return await reject(401, "Approved managed sign-in required")
+            return await self.serve_authenticated(scope, receive, secure_send, headers, reject, username)
         try:
             scheme, encoded = headers.get("authorization", "").split(" ", 1)
             if scheme.lower() != "basic" or len(encoded) > 4096:
@@ -270,8 +310,11 @@ class PlannerWeb:
                                              or headers["content-type"].split(";")[0].strip() != expected_type):
                 return await reject(403, f"Same-origin {expected_type} request required")
             forwarded = dict(scope)
-            forwarded["headers"] = [(key, value) for key, value in scope["headers"]
-                                    if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access"}]
+            forwarded["headers"] = [
+                (key, value) for key, value in scope["headers"]
+                if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access", IAP_HEADER.encode()}
+                and not key.lower().startswith(b"x-goog-authenticated-user-")
+            ]
             token = self.admin_tokens[username] if admin_route else self.token
             forwarded["headers"].append((b"authorization", f"Bearer {token}".encode()))
 
@@ -293,7 +336,7 @@ class PlannerWeb:
         return await self.static_app(scope, receive, secure_send)
 
 
-app = PlannerWeb()
+app = PlannerWeb(load_iap_env=True)
 
 
 class TenantPlannerWeb:
@@ -321,9 +364,11 @@ class TenantPlannerWeb:
             links_by_origin = {}
             ports = set()
             tokens = set()
+            audiences = set()
+            iap_keys = IAPKeys()
             for record in records:
                 required = {"origin", "api_port", "api_token", "users"}
-                if not isinstance(record, dict) or record.keys() - {"admin_tokens", "workspace_links"} != required:
+                if not isinstance(record, dict) or record.keys() - {"admin_tokens", "workspace_links", "iap_audience"} != required:
                     raise RuntimeError("Each planner tenant needs an origin, API port, API token and users")
                 origin, port, token = record["origin"], record["api_port"], record["api_token"]
                 if (not isinstance(origin, str) or type(port) is not int or not 1024 <= port <= 65535
@@ -335,8 +380,13 @@ class TenantPlannerWeb:
                 site = PlannerWeb(
                     origin=origin, users=record["users"], token=token, static_dir=self.static_dir,
                     admin_tokens=record.get("admin_tokens", {}), backend=TenantAPI(client, port),
+                    iap_audience=record.get("iap_audience"), iap_keys=iap_keys,
                 )
                 site.configure()
+                if site.iap_audience is not None:
+                    if site.iap_audience in audiences:
+                        raise RuntimeError("Managed sign-in audiences must be distinct across workspaces")
+                    audiences.add(site.iap_audience)
                 site_tokens = {token, *site.admin_tokens.values()}
                 if tokens & site_tokens:
                     raise RuntimeError("Planner and administrator tokens must be distinct across workspaces")
@@ -346,7 +396,7 @@ class TenantPlannerWeb:
                 tokens.update(site_tokens)
             for site in sites.values():
                 links = links_by_origin[site.origin]
-                if not isinstance(links, dict) or links.keys() - site.users.keys():
+                if not isinstance(links, dict) or links.keys() - site.roles.keys():
                     raise RuntimeError("Workspace links must be keyed by local account name")
                 for account, destinations in links.items():
                     if (not isinstance(destinations, list) or len(destinations) >= len(sites)
