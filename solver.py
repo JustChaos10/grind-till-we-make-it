@@ -357,6 +357,31 @@ def _group_continuous_recipes(ranked, available, parts_by_id, durations):
     return grouped
 
 
+def _objective_score(orders, completed: dict[str, int], due_ticks: dict[str, int], weights) -> int:
+    """The objective CP-SAT and the dispatch heuristic both minimize, in grid ticks."""
+    weighted_tardiness = sum(
+        max(0, completed[order.id] - due_ticks[order.id]) * order.priority
+        for order in orders if order.id in completed
+    )
+    return (
+        weighted_tardiness * weights["weighted_tardiness"]
+        + sum(completed.values()) * weights["total_completion"]
+        + max(completed.values(), default=0) * weights["makespan"]
+    )
+
+
+def schedule_objective_value(
+    orders, operations, *, objective_profile: ObjectiveProfile,
+    grid: PlanningGrid = DEFAULT_PLANNING_GRID,
+) -> int:
+    """Score any generated plan, including the FIFO reference, on a solver objective."""
+    completed: dict[str, int] = {}
+    for op in operations:
+        completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), grid.hours_to_ticks(op.end_hour))
+    due_ticks = {order.id: grid.hours_to_ticks(order.due_date_hours) for order in orders}
+    return _objective_score(orders, completed, due_ticks, OBJECTIVE_WEIGHTS[objective_profile])
+
+
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
@@ -393,15 +418,7 @@ def _solve_scale_fallback(
         )
 
     def score_candidate(completed):
-        weighted_tardiness = sum(
-            max(0, completed[order.id] - due_ticks[order.id]) * order.priority
-            for order in orders if order.id in completed
-        )
-        return (
-            weighted_tardiness * weights["weighted_tardiness"]
-            + sum(completed.values()) * weights["total_completion"]
-            + max(completed.values(), default=0) * weights["makespan"]
-        )
+        return _objective_score(orders, completed, due_ticks, weights)
 
     best = None
     retained = ()
@@ -1057,7 +1074,11 @@ def solve(
     metrics["solver_time_limit_seconds"] = effective_time_limit
     metrics["solver_wall_time_seconds"] = round(cp_solver.WallTime(), 3)
     metrics["objective_profile"] = objective_profile
-    metrics["objective_value"] = None if use_greedy else cp_solver.ObjectiveValue()
+    # Score the plan actually returned. CP-SAT 9.15 can report an objective
+    # from an earlier solution than the one its variable values describe.
+    metrics["objective_value"] = None if use_greedy else schedule_objective_value(
+        orders, all_ops, objective_profile=objective_profile, grid=grid,
+    )
     if not use_greedy:
         lower_bound = cp_solver.BestObjectiveBound()
         achieved = metrics["objective_value"]

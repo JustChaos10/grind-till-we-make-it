@@ -8,7 +8,7 @@ import pytest
 from baseline import schedule as schedule_fifo
 from domain import OrderSpec, PlanningGrid, eligible_resources
 from seed import make_parts, make_resources, make_work_orders
-from solver import OBJECTIVE_WEIGHTS, SchedulingError, _solve_scale_fallback, solve
+from solver import OBJECTIVE_WEIGHTS, SchedulingError, _solve_scale_fallback, schedule_objective_value, solve
 from validator import ScheduleValidationError, validate_schedule_rows
 
 
@@ -240,3 +240,51 @@ def test_cnc_downtime_is_reported_when_no_compatible_machine_remains():
             down_resource_ids={"CNC-1", "CNC-2", "CNC-3", "CNC-4"},
             time_limit_seconds=0.5,
         )
+
+
+@pytest.mark.parametrize("profile", OBJECTIVE_WEIGHTS)
+@pytest.mark.parametrize("method", ["cp_sat", "dispatch"])
+def test_objective_score_matches_the_solver_objective(profile, method, monkeypatch):
+    resources, parts, specs, _ = _small_factory()
+    orders = specs[:8] if method == "cp_sat" else specs
+    if method == "dispatch":
+        monkeypatch.setattr("solver.CP_SAT_MODEL_UNIT_BUDGET", 0)
+    result = solve(orders, resources, parts, time_limit_seconds=1, objective_profile=profile)
+    assert (result.metrics["cp_sat_status"] == "NOT_RUN_SCALE_FALLBACK") == (method == "dispatch")
+
+    # The reference comparison scores plans with this function, so it must
+    # agree with the value the solver itself minimized.
+    assert schedule_objective_value(orders, result.operations, objective_profile=profile) == pytest.approx(
+        result.metrics["objective_value"]
+    )
+    reference = schedule_fifo(orders, resources, parts)
+    assert schedule_objective_value(orders, reference.operations, objective_profile=profile) > 0
+
+
+def test_reported_cp_sat_objective_describes_the_returned_plan(monkeypatch):
+    from ortools.sat.python import cp_model
+
+    from tests.test_seed_profiles import _compact_specs
+
+    captured = {}
+    solve_model = cp_model.CpSolver.Solve
+
+    def spy(cp_solver, model, *args, **kwargs):
+        captured["solver"], captured["model"] = cp_solver, model
+        return solve_model(cp_solver, model, *args, **kwargs)
+
+    monkeypatch.setattr(cp_model.CpSolver, "Solve", spy)
+    specs, resources, parts = _compact_specs()
+    result = solve(specs, resources, parts, time_limit_seconds=1)
+    assert result.metrics["cp_sat_status"] in ("OPTIMAL", "FEASIBLE")
+
+    # Evaluate the model's own objective on the solution it returned.
+    cp_solver, model = captured["solver"], captured["model"]
+    objective = model.Proto().objective
+    achieved = objective.offset + sum(
+        coefficient * cp_solver.Value(model.GetIntVarFromProtoIndex(index))
+        for index, coefficient in zip(objective.vars, objective.coeffs, strict=True)
+    )
+    assert result.metrics["objective_value"] == achieved
+    assert result.metrics["objective_lower_bound"] <= achieved
+
