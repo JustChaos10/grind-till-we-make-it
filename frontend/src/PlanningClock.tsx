@@ -82,7 +82,9 @@ export function PlanningClock({ provenance }: { provenance?: InputProvenance | n
       {step && (
         <>
           <dt>Planning resolution</dt>
-          <dd>{step} minutes</dd>
+          <dd>
+            {step} {step === 1 ? 'minute' : 'minutes'}
+          </dd>
         </>
       )}
       {origin && (

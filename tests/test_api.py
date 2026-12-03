@@ -316,7 +316,8 @@ def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkey
     assert all(op['batch_id'] is None for op in replay.json()['gantt'])
 
 
-def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch):
+@pytest.mark.parametrize('step', [1, 5])
+def test_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch, step):
     assert client.post('/api/seed').status_code == 200
     with sqlite3.connect(client.app.state.database_path) as connection:
         order_id, part_id = connection.execute(
@@ -328,12 +329,12 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
         connection.execute("UPDATE parts SET cycle_times_mins = json_set(cycle_times_mins, '$.Finishing', 10) "
                            "WHERE id = ?", (part_id,))
 
-    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '5')
+    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', str(step))
     optimize = '/api/schedule/optimize'
     response = client.post(optimize, json={'time_limit_seconds': 1})
     assert response.status_code == 200, response.text
     selected = response.json()['comparison']['optimized']
-    assert selected['provenance']['planning_step_minutes'] == 5
+    assert selected['provenance']['planning_step_minutes'] == step
     schedule = client.get(f"/api/schedules/{selected['schedule_version_id']}").json()
     operation, = schedule['operations']
     assert operation['end_hour'] - operation['start_hour'] == pytest.approx(1 / 6)
@@ -344,17 +345,19 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
     pinned, = client.get(f'/api/schedules/{pin_id}').json()['operations']
     assert (pinned['start_hour'], pinned['end_hour']) == (operation['start_hour'], operation['end_hour'])
 
-    freeze = {'source_schedule_id': selected['schedule_version_id'], 'before_hour': 1 / 60}
+    tick_hours = step / 60
+    freeze = {'source_schedule_id': selected['schedule_version_id'], 'before_hour': 0.5 / 60}
     rejected = client.post(optimize, json={'freeze_window': freeze})
-    assert rejected.status_code == 422 and '5-minute' in rejected.json()['detail']
+    assert rejected.status_code == 422 and f'{step}-minute' in rejected.json()['detail']
     with sqlite3.connect(client.app.state.database_path) as connection:
-        connection.execute('UPDATE scheduled_operations SET start_hour = ? WHERE id = ?', (0.083333333, operation['id']))
-    freeze['before_hour'] = 1 / 12
+        connection.execute('UPDATE scheduled_operations SET start_hour = ? WHERE id = ?',
+                           (round(tick_hours, 9), operation['id']))
+    freeze['before_hour'] = tick_hours
     boundary = client.post(optimize, json={'freeze_window': freeze})
     assert boundary.status_code == 422 and 'No operations start before' in boundary.json()['detail']
     with sqlite3.connect(client.app.state.database_path) as connection:
         connection.execute('UPDATE scheduled_operations SET start_hour = ? WHERE id = ?', (operation['start_hour'], operation['id']))
-    freeze['before_hour'] = (round(operation['start_hour'] * 12) + 1) / 12
+    freeze['before_hour'] = (round(operation['start_hour'] / tick_hours) + 1) * tick_hours
     response = client.post(optimize, json={'freeze_window': freeze, 'time_limit_seconds': 1})
     assert response.status_code == 200, response.text
     assert response.json()['comparison']['optimized']['provenance']['operation_pins'] == {
@@ -363,30 +366,30 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
     }
 
     simulate = '/api/schedule/simulate'
-    assert client.get('/api/catalog').json()['planning_step_minutes'] == 5
-    outage = {'resource_id': operation['resource_id'], 'start_hour': 1 / 12, 'end_hour': 2 / 12}
-    override = {'work_order_id': order_id, 'due_date_hours': -1 / 12}
+    assert client.get('/api/catalog').json()['planning_step_minutes'] == step
+    outage = {'resource_id': operation['resource_id'], 'start_hour': tick_hours, 'end_hour': 2 * tick_hours}
+    override = {'work_order_id': order_id, 'due_date_hours': -tick_hours}
     for collection, values, field in (
         ('resource_outages', outage, 'start_hour'), ('order_overrides', override, 'due_date_hours'),
     ):
-        rejected = client.post(simulate, json={collection: [{**values, field: 1 / 60}]})
+        rejected = client.post(simulate, json={collection: [{**values, field: 0.5 / 60}]})
         assert rejected.status_code == 422, rejected.text
         assert rejected.json()['detail'] == [{
-            'loc': ['body', collection, 0, field], 'msg': 'Use 5-minute steps',
+            'loc': ['body', collection, 0, field], 'msg': f'Use {step}-minute steps',
         }]
     scenario = {'resource_outages': [outage], 'order_overrides': [override], 'time_limit_seconds': 1}
     response = client.post(simulate, json={**scenario, 'save_name': 'Fine-grid replay'},
                            headers={'Idempotency-Key': 'fine-grid-replay'})
     assert response.status_code == 200, response.text
     result = response.json()
-    assert result['provenance']['planning_step_minutes'] == 5
+    assert result['provenance']['planning_step_minutes'] == step
     assert result['scenario_inputs']['resource_outages'] == [{
-        **outage, 'start_hour': 0.083333333, 'end_hour': 0.166666667,
+        **outage, 'start_hour': round(tick_hours, 9), 'end_hour': round(2 * tick_hours, 9),
     }]
-    assert result['scenario_inputs']['order_overrides'] == [{**override, 'due_date_hours': -0.083333333}]
+    assert result['scenario_inputs']['order_overrides'] == [{**override, 'due_date_hours': round(-tick_hours, 9)}]
     scenario_operation, = result['gantt']
     if scenario_operation['resource_id'] == outage['resource_id']:
-        assert scenario_operation['start_hour'] >= 0.166666667
+        assert scenario_operation['start_hour'] >= round(2 * tick_hours, 9)
     saved_id = result['saved_scenario']['id']
     monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '15')
     assert client.get('/api/catalog').json()['planning_step_minutes'] == 15
@@ -402,9 +405,9 @@ def test_five_minute_schedule_pin_and_replay_keep_their_grid(client, monkeypatch
     replay = client.post('/api/schedule/replay', json={'schedule_id': saved_id})
     assert replay.status_code == 200, replay.text
     assert replay.json()['scenario_inputs'] == result['scenario_inputs']
-    assert replay.json()['provenance']['planning_step_minutes'] == 5
-    assert replay.json()['provenance']['reference']['planning_step_minutes'] == 5
-    assert replay.json()['provenance']['scenario']['planning_step_minutes'] == 5
+    assert replay.json()['provenance']['planning_step_minutes'] == step
+    assert replay.json()['provenance']['reference']['planning_step_minutes'] == step
+    assert replay.json()['provenance']['scenario']['planning_step_minutes'] == step
 
 
 def test_optimize_preserves_a_pinned_operation_and_rejects_a_changed_snapshot(client):

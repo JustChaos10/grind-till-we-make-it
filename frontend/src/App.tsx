@@ -321,7 +321,7 @@ function App() {
       setFactoryMetadata(metadata)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
-      const nextPlanningStep = catalog.planning_step_minutes === 5 ? 5 : 15
+      const nextPlanningStep = catalog.planning_step_minutes ?? 15
       if (lastPlanningStep.current !== nextPlanningStep) {
         lastPlanningStep.current = nextPlanningStep
         setPlanningStep(nextPlanningStep)

@@ -36,7 +36,7 @@ def _small_factory():
 
 
 @pytest.mark.parametrize("method", ["fifo", "cp_sat", "dispatch"])
-@pytest.mark.parametrize("step, expected", [(5, (5 / 12, 7 / 12)), (15, (0.5, 0.75))])
+@pytest.mark.parametrize("step, expected", [(1, (21 / 60, 31 / 60)), (5, (5 / 12, 7 / 12)), (15, (0.5, 0.75))])
 def test_planning_grid_covers_non_aligned_blackouts(method, step, expected, monkeypatch):
     resources, parts, specs, index = _small_factory()
     order = replace(specs[index], current_stage="Finishing", quantity=1)

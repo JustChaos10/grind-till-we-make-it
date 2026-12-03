@@ -18,14 +18,14 @@ export const firstOrder: OrderDraft = { key: 0, order: '', override: null }
 export const scenarioChangeLimit = 50
 
 export const scenarioTimeField = (planningStep: PlanningStep) =>
-  planningStep === 5 ? { max: 60000, step: 5 } : { max: 1000, step: 0.25 }
+  planningStep < 15 ? { max: 60000, step: planningStep } : { max: 1000, step: 0.25 }
 
 export const scenarioHour = (value: string, planningStep: PlanningStep) =>
-  planningStep === 5 ? Number((Number(value) / 60).toFixed(9)) : Number(value)
+  planningStep < 15 ? Number((Number(value) / 60).toFixed(9)) : Number(value)
 
 export const scenarioOrderFields = (planningStep: PlanningStep) =>
   orderChangeFields.map((field) =>
-    field.key === 'due_date_hours' && planningStep === 5
+    field.key === 'due_date_hours' && planningStep < 15
       ? { ...field, label: 'Scenario due minute', min: -60000, ...scenarioTimeField(planningStep) }
       : field,
   )
@@ -34,7 +34,7 @@ export function scenarioOutageTime(
   { start_hour, end_hour }: { start_hour: number; end_hour: number },
   planningStep: PlanningStep,
 ) {
-  return planningStep === 5
+  return planningStep < 15
     ? `minutes ${Math.round(start_hour * 60)}–${Math.round(end_hour * 60)}`
     : `hours ${start_hour}–${end_hour}`
 }
@@ -45,7 +45,7 @@ export function scenarioOrderSummary(change: OrderOverride, planningStep: Planni
       const value = change[key]
       if (value === undefined) return []
       const displayValue =
-        key === 'due_date_hours' && planningStep === 5 ? Math.round(value * 60) : value
+        key === 'due_date_hours' && planningStep < 15 ? Math.round(value * 60) : value
       return [`${label} ${displayValue}`]
     })
     .join(' · ')

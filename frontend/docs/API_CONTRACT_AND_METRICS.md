@@ -94,7 +94,7 @@ type CatalogWorkOrder = {
 }
 
 type CatalogResponse = {
-  planning_step_minutes: 5 | 15
+  planning_step_minutes: 1 | 5 | 15
   resources: Resource[]
   work_orders: CatalogWorkOrder[]
 }
@@ -207,7 +207,7 @@ Example safe no-change request:
 
 The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rounds up. Eligible rush orders become priority 5 and get a due time capped at 24 relative hours. The API returns HTTP 422 for unknown, completed and quality-hold rush order IDs. It excludes down resources and preserves resource assignment and lock time for locked work in progress.
 
-Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 up to hour 10.5 on the model clock. Use the catalog's `planning_step_minutes` to align outage times within hours 0 to 1,000. A replay uses the original run's planning step. Send elapsed hours on both grids. For example, `0.083333333` represents five minutes. Each interval must reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In Scenario Lab, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
+Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 up to hour 10.5 on the model clock. Use the catalog's `planning_step_minutes` to align outage times within hours 0 to 1,000. A replay uses the original run's planning step. Send elapsed hours at every resolution. For example, `0.083333333` represents five minutes. Each interval must reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In Scenario Lab, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
 
 Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time follows the same planning step as outages and accepts −1,000 to 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. In Scenario Lab, a planner can add up to 50 work-order rows containing rush presets or manual overrides. Duplicate work orders and conflicting outage types are flagged before submission.
 
@@ -315,7 +315,7 @@ source run and the requested operation IDs, including expanded furnace cycles,
 under `operation_pins`.
 
 The same endpoint accepts `freeze_window` with `source_schedule_id` and
-`before_hour`. Send elapsed hours using the source schedule's five- or 15-minute
+`before_hour`. Send elapsed hours using the source schedule's 1-, 5-, or 15-minute
 increments. The cutoff must be positive and at most 1,000 hours. The optimizer pins every operation
 whose start hour is strictly below the cutoff. A batch whose start falls before
 the cutoff is preserved in full. The window must contain 1 to 1,000 operations.
@@ -368,7 +368,7 @@ response reports the number of scored candidates and reserved operations in
 - `Debinding` and batch `Sintering` durations are per lot or batch. For continuous `Sintering`, each lot has its own full residence interval and no batch ID. A planner can pin a single lot. Continuous furnaces use one recipe, minimum feed spacing, a maximum quantity inside the furnace, and a fully empty furnace before a residence time change or shutdown. A compatible continuous option selects feasible dispatch (`HEURISTIC_CONTINUOUS_FURNACE`). The run records the configured continuous resources in `continuous_furnace_resource_ids`.
 - Furnace compatibility uses alloy and recipe permissions. Same alloy doesn't universally mean same approved production recipe.
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.
-- Solver granularity defaults to 15 minutes. `INDOFLOW_PLANNING_STEP_MINUTES=5` enables five-minute steps. Run provenance includes `planning_step_minutes`. Scenario replay keeps the saved resolution and uses 15 minutes for older runs. Pins and freeze windows require a source schedule at the current resolution. The API represents timeline values as decimal hours.
+- Solver granularity defaults to 15 minutes. Set `INDOFLOW_PLANNING_STEP_MINUTES` to `1` or `5` for finer steps. Run provenance includes `planning_step_minutes`. Scenario replay keeps the saved resolution and uses 15 minutes for older runs. Pins and freeze windows require a source schedule at the current resolution. The API represents timeline values as decimal hours, so one minute is `0.016666667`.
 - Scenario calculations represent a planning counterfactual on simulated assumptions, not an industrial digital twin that has been calibrated to plant logs.
 - For workloads that exceed the model construction budget, the solver uses heuristic dispatch. A dispatch result gives no proof of optimality.
 

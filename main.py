@@ -79,8 +79,8 @@ CYCLE_TIME_COLUMNS = {
 
 def configured_planning_grid() -> PlanningGrid:
     minutes = os.getenv("INDOFLOW_PLANNING_STEP_MINUTES", str(DEFAULT_PLANNING_GRID.step_minutes)).strip()
-    if minutes not in {"5", "15"}:
-        raise RuntimeError("INDOFLOW_PLANNING_STEP_MINUTES must be 5 or 15")
+    if minutes not in {"1", "5", "15"}:
+        raise RuntimeError("INDOFLOW_PLANNING_STEP_MINUTES must be 1, 5, or 15")
     return PlanningGrid(int(minutes))
 
 

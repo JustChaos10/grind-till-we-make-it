@@ -33,7 +33,7 @@ export function OutageRow({
   const id = 'machine-down-' + row.key
   const suffix = index === 0 ? '' : ' ' + (index + 1)
   const { missing, conflict, invalidWindow } = outageProblems(row, rows, resources, planningStep)
-  const unit = planningStep === 5 ? 'minute' : 'hour'
+  const unit = planningStep < 15 ? 'minute' : 'hour'
   const { max, step } = scenarioTimeField(planningStep)
   const selectionError = missing
     ? 'This machine is no longer available. Choose another option.'
@@ -127,8 +127,8 @@ export function OutageRow({
             ))}
           </div>
           <p className="field-help" id={id + '-hours'}>
-            {planningStep === 5
-              ? 'Enter minutes from the start of the model. Use 5-minute steps from 0 to 60,000.'
+            {planningStep < 15
+              ? `Enter minutes from the start of the model. Use ${planningStep}-minute steps from 0 to 60,000.`
               : 'Enter hours from the start of the model. Use 15-minute steps from 0 to 1,000.'}{' '}
             The end must be after the start.
           </p>
@@ -263,8 +263,8 @@ export function OrderRow({
           </div>
           <p className="field-help" id={id + '-override-help'}>
             Enter at least one value. Quantity replaces the increased quantity for this order.{' '}
-            {planningStep === 5
-              ? 'Due time uses planning minutes in 5-minute steps.'
+            {planningStep < 15
+              ? `Due time uses planning minutes in ${planningStep}-minute steps.`
               : 'Due time uses planning hours in 15-minute steps.'}{' '}
             A negative due time means already due. Priority is 1 to 5.
           </p>

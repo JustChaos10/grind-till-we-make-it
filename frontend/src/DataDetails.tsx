@@ -149,10 +149,10 @@ export function DataDetails({
   const canPinSchedule = Boolean(
     detail?.input_snapshot_id && ['NAIVE_ERP', 'INDOFLOW_OPTIMIZED'].includes(detail.mode),
   )
-  const minuteCutoff = detail?.provenance?.planning_step_minutes === 5
+  const cutoffStep = detail?.provenance?.planning_step_minutes ?? 15
+  const minuteCutoff = cutoffStep < 15
   const cutoffMinutes = Number(freezeCutoff) * (minuteCutoff ? 1 : 60)
   const beforeHour = Math.round((cutoffMinutes / 60) * 1e9) / 1e9
-  const cutoffStep = minuteCutoff ? 5 : 15
   const validCutoff =
     cutoffMinutes > 0 && cutoffMinutes <= 60000 && Number.isInteger(cutoffMinutes / cutoffStep)
   const freezeOperations = validCutoff
@@ -569,9 +569,9 @@ export function DataDetails({
                   {minuteCutoff ? 'Freeze before model minute' : 'Freeze before model hour'}{' '}
                   <input
                     type="number"
-                    min={minuteCutoff ? 5 : 0.25}
+                    min={minuteCutoff ? cutoffStep : 0.25}
                     max={minuteCutoff ? 60000 : 1000}
-                    step={minuteCutoff ? 5 : 0.25}
+                    step={minuteCutoff ? cutoffStep : 0.25}
                     value={freezeCutoff}
                     onChange={(event) => setFreezeCutoff(event.target.value)}
                     required

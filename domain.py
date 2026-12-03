@@ -119,15 +119,20 @@ class PlanningGrid:
     step_minutes: int = 15
 
     def __post_init__(self):
-        if type(self.step_minutes) is not int or self.step_minutes not in (5, 15):
-            raise ValueError("The planning step must be 5 or 15 minutes")
+        if type(self.step_minutes) is not int or self.step_minutes not in (1, 5, 15):
+            raise ValueError("The planning step must be 1, 5, or 15 minutes")
 
     @property
     def ticks_per_hour(self) -> int:
         return 60 // self.step_minutes
 
+    @property
+    def tick_tolerance(self) -> float:
+        # Serialized hours round to nine decimal places.
+        return max(1e-8, self.ticks_per_hour * 5.1e-10)
+
     def hours_to_ticks(self, hours: float) -> int:
-        return math.ceil(hours * self.ticks_per_hour - 1e-8)
+        return math.ceil(hours * self.ticks_per_hour - self.tick_tolerance)
 
     def minutes_to_ticks(self, minutes: float) -> int:
         return math.ceil(minutes / self.step_minutes - 1e-9)
@@ -137,10 +142,10 @@ class PlanningGrid:
 
     def includes_hour(self, hour: float) -> bool:
         ticks = hour * self.ticks_per_hour
-        return abs(ticks - round(ticks)) <= 1e-8
+        return abs(ticks - round(ticks)) <= self.tick_tolerance
 
     def blackout_start_tick(self, hour: float) -> int:
-        return math.floor(hour * self.ticks_per_hour + 1e-8)
+        return math.floor(hour * self.ticks_per_hour + self.tick_tolerance)
 
     def next_open_tick(self, start: int, duration: int, resource) -> int:
         for blackout_start, blackout_end in sorted(getattr(resource, "blackout_windows", None) or []):

@@ -59,7 +59,7 @@ export type Metrics = {
 }
 
 export type InputProvenance = {
-  planning_step_minutes?: 5 | 15
+  planning_step_minutes?: PlanningStep
   input_snapshot_id: string
   captured_at: string
   metric_definition_version: string
@@ -191,7 +191,7 @@ export type ScenarioResponse = {
   gantt: ScheduledOperation[]
 }
 
-export type PlanningStep = 5 | 15
+export type PlanningStep = 1 | 5 | 15
 export type CatalogResponse = {
   resources: Resource[]
   work_orders: WorkOrder[]
