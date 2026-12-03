@@ -266,3 +266,41 @@ it('previews and confirms the current queued order transfer', async () => {
     }),
   )
 })
+
+it('confirms a recommended route and fills the saved destination and travel time', async () => {
+  const request = vi.mocked(api)
+  const route = {
+    wo_number: 'WO-ROUTE',
+    plant: 'Plant A',
+    remaining_route: ['Debinding', 'Sintering'],
+    plants: ['Plant A', 'Plant B'],
+    current_transfers: {},
+    recommendation_available: true,
+  }
+  const preview = {
+    ...route,
+    recommended: true,
+    proposed_transfers: { Sintering: { plant: 'Plant B', hours: 1.5 } },
+    preview_token: 'recommended-preview',
+  }
+  request
+    .mockResolvedValueOnce(route)
+    .mockResolvedValueOnce(preview)
+    .mockResolvedValueOnce({ ...preview, actor_id: 'named-admin' })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Transfer work order number'), {
+    target: { value: 'WO-ROUTE' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Load route' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Recommend route' }))
+  await screen.findByText('Sintering at Plant B after 1.5 transfer hours')
+  fireEvent.click(screen.getByRole('button', { name: 'Apply route' }))
+  await screen.findByText('Route applied by named-admin.')
+  expect(screen.getByLabelText('Destination for Sintering')).toHaveValue('Plant B')
+  expect(screen.getByLabelText('Transfer hours before Sintering')).toHaveValue(1.5)
+  expect(JSON.parse(String(request.mock.calls[2]?.[1]?.body))).toEqual({
+    wo_number: 'WO-ROUTE',
+    recommend: true,
+    preview_token: 'recommended-preview',
+  })
+})

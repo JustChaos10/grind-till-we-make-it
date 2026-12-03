@@ -921,6 +921,8 @@ type TransferPlan = {
   proposed_transfers?: Record<string, Transfer>
   preview_token?: string
   actor_id?: string
+  recommendation_available?: boolean
+  recommended?: boolean
 }
 
 function WorkOrderTransfers() {
@@ -930,6 +932,17 @@ function WorkOrderTransfers() {
   const [plan, setPlan] = useState<TransferPlan | null>(null)
   const [transfers, setTransfers] = useState<Record<string, { plant: string; hours: string }>>({})
 
+  function fillTransfers(values: Record<string, Transfer>) {
+    setTransfers(
+      Object.fromEntries(
+        Object.entries(values).map(([stage, transfer]) => [
+          stage,
+          { plant: transfer.plant, hours: String(transfer.hours) },
+        ]),
+      ),
+    )
+  }
+
   async function load() {
     setPlan(null)
     const response = await action.run(() =>
@@ -937,14 +950,7 @@ function WorkOrderTransfers() {
     )
     if (!response) return
     setPlan(response)
-    setTransfers(
-      Object.fromEntries(
-        Object.entries(response.current_transfers).map(([stage, transfer]) => [
-          stage,
-          { plant: transfer.plant, hours: String(transfer.hours) },
-        ]),
-      ),
-    )
+    fillTransfers(response.current_transfers)
   }
 
   function edit(stage: string, changes: Partial<{ plant: string; hours: string }>) {
@@ -955,7 +961,7 @@ function WorkOrderTransfers() {
     action.clear()
   }
 
-  async function submit(previewToken?: string) {
+  async function submit(previewToken?: string, recommend = false) {
     const proposed = Object.fromEntries(
       Object.entries(transfers)
         .filter(([, value]) => value.plant)
@@ -966,13 +972,20 @@ function WorkOrderTransfers() {
         path,
         jsonRequest('POST', {
           wo_number: number.trim(),
-          transfers: proposed,
+          ...(recommend ? { recommend: true } : { transfers: proposed }),
           preview_token: previewToken,
         }),
       ),
     )
-    if (response?.actor_id)
-      setPlan({ ...response, current_transfers: response.proposed_transfers ?? {} })
+    if (response?.actor_id) {
+      const current = response.proposed_transfers ?? {}
+      setPlan({
+        ...response,
+        current_transfers: current,
+        recommendation_available: plan?.recommendation_available,
+      })
+      fillTransfers(current)
+    }
   }
 
   const result = action.result
@@ -1042,6 +1055,15 @@ function WorkOrderTransfers() {
             </fieldset>
           ))}
           <button disabled={action.busy || plan.remaining_route.length < 2}>Preview route</button>
+          {plan.recommendation_available && (
+            <button
+              type="button"
+              disabled={action.busy || plan.remaining_route.length < 2}
+              onClick={() => void submit(undefined, true)}
+            >
+              Recommend route
+            </button>
+          )}
         </form>
       )}
       <Feedback busy={action.busy} error={action.error}>
@@ -1062,7 +1084,10 @@ function WorkOrderTransfers() {
           ) : (
             <p>Clear all future transfers.</p>
           )}
-          <button disabled={action.busy} onClick={() => void submit(result.preview_token)}>
+          <button
+            disabled={action.busy}
+            onClick={() => void submit(result.preview_token, result.recommended)}
+          >
             Apply route
           </button>
         </>

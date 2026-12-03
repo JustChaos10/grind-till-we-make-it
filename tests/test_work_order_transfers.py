@@ -74,5 +74,27 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     assert client.get(path, params=params, headers=admin).json()['current_transfers'] == {}
     with sqlite3.connect(client.app.state.database_path) as db:
         assert db.execute('SELECT actor_id FROM work_order_transfer_changes').fetchall() == [('alice',), ('alice',)]
+
+    recommended = {**params, 'recommend': True}
+    assert client.post(path, json=recommended, headers=admin).status_code == 409
+    monkeypatch.setenv('INDOFLOW_APPROVED_TRANSFER_LANES', 'invalid config')
+    assert client.post(path, json=recommended, headers=admin).status_code == 503
+    assert not client.get(path, params=params, headers=admin).json()['recommendation_available']
+    assert preview(payload)['proposed_transfers'] == payload['transfers']
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute("UPDATE resources SET status = 'DOWN' WHERE id = 'route-furnace-a'")
+    monkeypatch.setenv('INDOFLOW_APPROVED_TRANSFER_LANES', '[{"from":"Route A","to":"Route B","minutes":90}]')
+    assert client.get(path, params=params, headers=admin).json()['recommendation_available']
+    plan = preview(recommended)
+    assert plan['recommended'] and plan['proposed_transfers'] == payload['transfers']
+    assert apply(payload, plan).status_code == 409
+    monkeypatch.setenv('INDOFLOW_APPROVED_TRANSFER_LANES', '[{"from":"Route A","to":"Route B","minutes":120}]')
+    assert apply(recommended, plan).status_code == 409
+    plan = preview(recommended)
+    applied = apply(recommended, plan)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()['proposed_transfers']['Sintering']['hours'] == 2
+    assert apply(recommended, plan).json() == applied.json()
+    with sqlite3.connect(client.app.state.database_path) as db:
         db.execute("UPDATE work_orders SET status = 'IN_PROGRESS' WHERE wo_number = 'ROUTE-WO'")
     assert client.post(path, json=payload, headers=admin).status_code == 409

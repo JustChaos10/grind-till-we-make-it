@@ -9,10 +9,34 @@ from sqlalchemy import func, select
 
 from domain import default_route, eligible_resources, stage_plants
 from models import Part, Resource, ScheduleDispatch, ScheduledOperation, WorkOrder, WorkOrderTransferChange
-from plant_transfers import normalize_transfers
+from plant_transfers import configured_transfer_lanes, normalize_transfers
 
 
-async def order_transfer_plan(session, number, proposed=None, token=None, actor=None):
+def recommend_transfers(remaining, origin, order, part, resources, lanes):
+    # Keep the best path to each site after each stage. Future choices depend only on that site.
+    choices = {origin: (0, 0, ())}
+    for index, stage in enumerate(remaining):
+        qualified = {r.plant for r in eligible_resources(resources, part, stage, quantity=order.quantity)}
+        next_choices = {}
+        for destination in sorted(qualified):
+            for previous, (minutes, moves, path) in choices.items():
+                if destination == previous:
+                    candidate = (minutes, moves, path)
+                else:
+                    travel = lanes.get((previous.casefold(), destination.casefold())) if index else None
+                    if travel is None:
+                        continue
+                    candidate = (minutes + travel, moves + 1, (*path, (stage, destination, travel)))
+                if destination not in next_choices or candidate < next_choices[destination]:
+                    next_choices[destination] = candidate
+        if not next_choices:
+            raise HTTPException(409, f"No route through qualified resources and approved lanes for {stage}")
+        choices = next_choices
+    _, _, path = min(choices.values())
+    return {stage: {"plant": destination, "hours": minutes / 60} for stage, destination, minutes in path}
+
+
+async def order_transfer_plan(session, number, proposed=None, token=None, actor=None, *, recommend=False):
     order = await session.scalar(select(WorkOrder).where(func.lower(WorkOrder.wo_number) == number.lower()))
     if order is None or order.lot_split_superseded_at is not None:
         raise HTTPException(404, "Current work order was not found")
@@ -30,8 +54,20 @@ async def order_transfer_plan(session, number, proposed=None, token=None, actor=
     before = order.stage_transfers or {}
     plan = {"wo_number": order.wo_number, "plant": order.plant, "remaining_route": remaining,
             "plants": plants, "current_transfers": before}
+    lanes = {}
+    if recommend or proposed is None:
+        try:
+            lanes = configured_transfer_lanes()
+        except ValueError as exc:
+            if recommend:
+                raise HTTPException(503, str(exc)) from exc
+    if recommend:
+        if not lanes:
+            raise HTTPException(409, "The factory has no approved transfer lanes configured")
+        proposed = recommend_transfers(remaining, order.plant, order, part, resources, lanes)
+        plan["recommended"] = True
     if proposed is None:
-        return plan
+        return {**plan, "recommendation_available": bool(lanes)}
 
     last = await session.scalar(select(WorkOrderTransferChange).where(
         WorkOrderTransferChange.order_id == order.id,
@@ -40,7 +76,8 @@ async def order_transfer_plan(session, number, proposed=None, token=None, actor=
         after = normalize_transfers(proposed, remaining, order.plant, plants) or {}
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
-    if token and last and last.id == token and before == after == last.plan["proposed_transfers"]:
+    if (token and last and last.id == token and before == after == last.plan["proposed_transfers"]
+            and recommend == last.plan.get("recommended", False)):
         return {**last.plan, "actor_id": last.actor_id}
     dispatched = await session.scalar(select(ScheduledOperation.id).join(
         ScheduleDispatch, ScheduleDispatch.schedule_version_id == ScheduledOperation.schedule_version_id,

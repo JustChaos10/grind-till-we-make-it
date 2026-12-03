@@ -2,8 +2,35 @@
 
 import json
 import math
+import os
 
 MAX_TRANSFER_HOURS = 168
+
+
+def configured_transfer_lanes():
+    raw = os.getenv("INDOFLOW_APPROVED_TRANSFER_LANES", "").strip()
+    if not raw:
+        return {}
+    try:
+        records = json.loads(raw, object_pairs_hook=_unique_object)
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Approved transfer lanes must be a JSON array with unique keys") from exc
+    if not isinstance(records, list) or len(records) > 256:
+        raise ValueError("Configure at most 256 approved transfer lanes")
+    lanes = {}
+    for record in records:
+        if not isinstance(record, dict) or set(record) != {"from", "to", "minutes"}:
+            raise ValueError("Approved lanes require from, to, and minutes")
+        origin, destination, minutes = (record[key] for key in ("from", "to", "minutes"))
+        if any(not isinstance(plant, str) or not plant.strip() for plant in (origin, destination)):
+            raise ValueError("Approved lanes require named origin and destination plants")
+        endpoints = (origin.strip().casefold(), destination.strip().casefold())
+        if endpoints in lanes or endpoints[0] == endpoints[1]:
+            raise ValueError("Approved lanes must be distinct and connect different plants")
+        if type(minutes) is not int or not 0 < minutes <= MAX_TRANSFER_HOURS * 60:
+            raise ValueError("Approved lane minutes must be a whole number from 1 to 10080")
+        lanes[endpoints] = minutes
+    return lanes
 
 
 def normalize_transfers(transfers, remaining_route, plant, known_plants):

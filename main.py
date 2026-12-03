@@ -1414,7 +1414,14 @@ async def split_work_order(
 
 
 class WorkOrderTransferRequest(ConfirmedWorkOrderRequest):
-    transfers: dict[str, dict] = Field(max_length=20)
+    transfers: dict[str, dict] | None = Field(default=None, max_length=20)
+    recommend: bool = False
+
+    @model_validator(mode="after")
+    def select_one_route_source(self):
+        if self.recommend == (self.transfers is not None):
+            raise ValueError("Supply transfers or request an approved route recommendation")
+        return self
 
 
 @app.get("/api/admin/work-order-transfers")
@@ -1435,7 +1442,9 @@ async def change_work_order_transfers(
     if actor_id is None:
         raise HTTPException(403, "A named administrator is required to manage cross-plant routes")
     await factory_import.lock_factory(session, write=request.preview_token is not None)
-    return await order_transfer_plan(session, request.wo_number, request.transfers, request.preview_token, actor_id)
+    return await order_transfer_plan(
+        session, request.wo_number, request.transfers, request.preview_token, actor_id, recommend=request.recommend,
+    )
 
 
 @app.post("/api/admin/quality/inspections")
