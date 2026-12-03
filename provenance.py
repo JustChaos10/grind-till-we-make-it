@@ -31,7 +31,8 @@ def factory_snapshot_payload(resources, parts, orders):
         return [
             {column.key: getattr(item, column.key) for column in item.__table__.columns
              if column.key not in {'queue_entered_at', 'quality_hold_since'}
-             and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers', 'continuous_feed_mins'}
+             and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers',
+                                     'continuous_feed_mins', 'debinding_recipe_id'}
                   or getattr(item, column.key) is not None)}
             for item in items
         ]

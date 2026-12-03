@@ -64,6 +64,7 @@ class Part(Base):
     segment: Mapped[str] = mapped_column(String(32), index=True)
     alloy_family: Mapped[str] = mapped_column(String(48), index=True)
     sintering_recipe_id: Mapped[str] = mapped_column(String(64), index=True)
+    debinding_recipe_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     cycle_times_mins: Mapped[dict[str, float]] = mapped_column(JSON)
     requires_machining: Mapped[bool] = mapped_column(Boolean, default=True)
     # NULL preserves the legacy default route for existing parts.

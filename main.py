@@ -31,7 +31,7 @@ from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
     TERMINAL_ORDER_STATUSES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
-    PlanningGrid, continuous_feed, default_route, factory_code, is_site_stage,
+    PlanningGrid, continuous_feed, continuous_recipe_allowed, default_route, factory_code, is_site_stage,
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -996,6 +996,7 @@ async def _reconcile_erp_csv(
     known_plants = sorted({resource.plant for resource in resources})
     known_alloys = {alloy for resource in resources for alloy in resource.alloy_compatibility} | set(ALLOYS)
     furnace_recipes: dict[tuple[str, str], set[str]] = {}
+    debinding_recipes: dict[tuple[str, str], set[str]] = {}
     site_stage_qualifications = set()
     for resource in resources:
         if is_site_stage(resource.stage):
@@ -1003,6 +1004,10 @@ async def _reconcile_erp_csv(
         if resource.stage == "Sintering":
             for alloy in resource.alloy_compatibility:
                 furnace_recipes.setdefault((resource.plant, alloy), set()).update(resource.recipe_compatibility)
+        if resource.stage == "Debinding" and resource.status == "ACTIVE" and continuous_feed(resource) is not None:
+            recipes = [recipe for recipe in resource.recipe_compatibility if continuous_recipe_allowed(resource, recipe)]
+            for alloy in resource.alloy_compatibility:
+                debinding_recipes.setdefault((resource.plant, alloy), set()).update(recipes)
     imported = created = updated = unchanged = 0
     rejected = []
     for row_number, raw in enumerate(rows, start=2):
@@ -1051,6 +1056,10 @@ async def _reconcile_erp_csv(
         recipe = factory_code(recipe_input, 64, RECIPES.values())
         if recipe_input and recipe is None:
             errors.append(f"invalid sintering_recipe_id '{recipe_input}'")
+        debinding_input = row.get("debinding_recipe_id", "")
+        debinding_recipe = factory_code(debinding_input, 64) if debinding_input else None
+        if debinding_input and debinding_recipe is None:
+            errors.append(f"invalid debinding_recipe_id '{debinding_input}'")
         stage = stage_name(row.get("current_stage"))
         if not stage:
             errors.append(f"current_stage must be one of: {', '.join(STAGES)}, or Site: CODE")
@@ -1101,6 +1110,8 @@ async def _reconcile_erp_csv(
             errors.append(f"unknown or missing plant '{plant_input}'; choose one of: {', '.join(known_plants)}")
         if existing_part and not recipe_input:
             recipe = existing_part.sintering_recipe_id
+        if existing_part and not debinding_input:
+            debinding_recipe = existing_part.debinding_recipe_id
         if existing_part and alloy and existing_part.alloy_family != alloy:
             errors.append(
                 f"SKU {sku_code} is registered as {existing_part.alloy_family}, not {alloy}"
@@ -1142,6 +1153,8 @@ async def _reconcile_erp_csv(
                 errors.append(f"SKU {sku_code} is registered in segment {existing_part.segment}, not {segment}")
             if recipe and existing_part.sintering_recipe_id != recipe:
                 errors.append(f"SKU {sku_code} is registered with recipe {existing_part.sintering_recipe_id}, not {recipe}")
+            if debinding_input and existing_part.debinding_recipe_id != debinding_recipe:
+                errors.append(f"SKU {sku_code} has a different registered debinding_recipe_id")
             registered_route = tuple(existing_part.process_route or default_route(existing_part.requires_machining))
             if route_input and registered_route != tuple(process_route or ()):
                 errors.append(f"SKU {sku_code} has a different registered process_route")
@@ -1209,6 +1222,14 @@ async def _reconcile_erp_csv(
             }
             if not recipe or (recipe != RECIPES.get(alloy) and recipe not in qualified_recipes):
                 errors.append("sintering_recipe_id must be qualified for the alloy at the selected plant")
+        if existing_part is None and debinding_recipe:
+            debinding_plant = locations.get("Debinding")
+            qualified_recipes = debinding_recipes.get((debinding_plant, alloy), ()) if debinding_plant else {
+                item for (_, qualified_alloy), recipes in debinding_recipes.items()
+                if qualified_alloy == alloy for item in recipes
+            }
+            if "Debinding" not in full_route or debinding_recipe not in qualified_recipes:
+                errors.append("debinding_recipe_id requires Debinding in the route and a qualified continuous lane")
         status = (row.get("status") or (existing_order.status if existing_order else "QUEUED")).upper()
         if status == "CANCELED":
             status = "CANCELLED"
@@ -1252,7 +1273,9 @@ async def _reconcile_erp_csv(
                 errors.append("Only new queued work orders can be split")
             else:
                 try:
-                    part_for_capacity = existing_part or Part(alloy_family=alloy, sintering_recipe_id=recipe)
+                    part_for_capacity = existing_part or Part(
+                        alloy_family=alloy, sintering_recipe_id=recipe, debinding_recipe_id=debinding_recipe,
+                    )
                     lot_values = split_lots(wo_number, quantity, part_for_capacity, locations, resources)
                     if lot_values and existing_order:
                         errors.append("An existing work order cannot be split through ERP import")
@@ -1289,6 +1312,7 @@ async def _reconcile_erp_csv(
                 segment=segment,
                 alloy_family=alloy,
                 sintering_recipe_id=recipe,
+                debinding_recipe_id=debinding_recipe,
                 cycle_times_mins=cycle_times,
                 requires_machining=requires_machining,
                 process_route=process_route,

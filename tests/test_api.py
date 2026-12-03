@@ -391,6 +391,58 @@ def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkey
     assert all(op['batch_id'] is None for op in replay.json()['gantt'])
 
 
+def test_continuous_debinding_requires_stage_recipe_and_replays(client, monkeypatch):
+    monkeypatch.setenv('INDOFLOW_PLANNING_STEP_MINUTES', '5')
+    line = {
+        'resource_id': 'continuous-debinding', 'name': 'Debinding line', 'plant': 'Lane plant',
+        'stage': 'Debinding', 'capacity_units': 10, 'continuous_feed_mins': 20,
+        'alloy_compatibility': ['CoCrMo'], 'recipe_compatibility': ['DEB-A'],
+    }
+    import_resources = '/api/import/resources'
+    response = client.post(import_resources, json={'rows': [
+        line,
+        {**line, 'resource_id': 'batch-debinding', 'name': 'Batch debinder', 'continuous_feed_mins': None},
+        {**line, 'resource_id': 'bad-continuous-stage', 'stage': 'Finishing'},
+    ]})
+    assert response.status_code == 200, response.text
+    assert (response.json()['created'], response.json()['rejected']) == (2, 1)
+    response = client.post('/api/import/calendar', json={'rows': [
+        {'resource_id': 'batch-debinding', 'blackout_windows': [[0, 10]]},
+    ]})
+    assert response.status_code == 200, response.text
+
+    columns = ('wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
+               'process_route,debinding_recipe_id,debinding_cycle_mins\n')
+    body = columns + ''.join(
+        f'DEB-{i},DEB-SKU,Lane plant,Medical,CoCrMo,4,100,Debinding,Debinding,DEB-A,60\n'
+        for i in range(3)
+    )
+    body += 'DEB-LEGACY,LEGACY,Lane plant,Medical,CoCrMo,4,100,Debinding,Debinding,,60\n'
+    body += 'DEB-BAD,BAD,Lane plant,Medical,CoCrMo,4,100,Debinding,Debinding,DEB-B,60\n'
+    response = client.post('/api/import/erp-csv', content=body)
+    assert response.status_code == 200, response.text
+    assert (response.json()['created'], response.json()['rejected']) == (4, 1), response.text
+
+    response = client.post('/api/schedule/simulate', json={
+        'save_name': 'Debinding lane replay', 'time_limit_seconds': 1,
+    }, headers={'Idempotency-Key': 'debinding-replay'})
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['provenance']['continuous_furnace_resource_ids'] == ['continuous-debinding']
+    lane_ops = [op for op in saved['gantt'] if op['resource_id'] == 'continuous-debinding']
+    assert len(lane_ops) == 3
+    assert all(op['stage'] == 'Debinding' and op['batch_id'] is None for op in lane_ops)
+    assert sorted(op['start_hour'] for op in lane_ops) == pytest.approx([0, 1 / 3, 1])
+    batch_op, = [op for op in saved['gantt'] if op['resource_id'] == 'batch-debinding']
+    assert batch_op['wo_number'] == 'DEB-LEGACY'
+
+    assert client.post(import_resources, json={'rows': [{**line, 'continuous_feed_mins': None}]}).json()['updated'] == 1
+    replay = client.post('/api/schedule/replay', json={'schedule_id': saved['saved_scenario']['id']})
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['replayed_scenario']['same_snapshot'] is True
+    assert replay.json()['provenance']['continuous_furnace_resource_ids'] == ['continuous-debinding']
+
+
 def test_import_multi_recipe_continuous_furnace(client):
     response = client.post('/api/import/resources', json={'rows': [{
         'resource_id': 'continuous-multiple', 'name': 'Two-recipe lane', 'plant': 'Lane plant',

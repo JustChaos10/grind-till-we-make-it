@@ -15,7 +15,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from domain import (
     DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, PlanningGrid, continuous_feed,
-    continuous_recipe_allowed, is_discrete_stage,
+    continuous_recipe, continuous_recipe_allowed, is_discrete_stage,
     route_for, stage_name, stage_plants, transfer_ticks,
 )
 from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrder
@@ -120,7 +120,7 @@ def validate_schedule_rows(
                 f"Debinding load {order.quantity} exceeds vessel {resource.id} capacity {resource.capacity_units}"
             )
         if feed is not None and (
-            op.batch_id is not None or not continuous_recipe_allowed(resource, part.sintering_recipe_id)
+            op.batch_id is not None or not continuous_recipe_allowed(resource, continuous_recipe(part, op.stage))
         ):
             raise ScheduleValidationError(f"Continuous furnace {resource.id} requires qualified recipes and separate lots")
         if op.stage != "Sintering" or feed is not None:
@@ -278,7 +278,7 @@ def _validate_continuous_lane(operations, resource, order_by_id, part_by_id, gri
         if start < previous_end and end - start != previous_end - previous_start:
             raise ScheduleValidationError(f"{label} must drain before the residence time changes")
         order = order_by_id[op.work_order_id]
-        recipe = part_by_id[order.part_id].sintering_recipe_id
+        recipe = continuous_recipe(part_by_id[order.part_id], resource.stage)
         if previous_recipe is not None and recipe != previous_recipe:
             setup_start = start - setup
             if setup_start < previous_end or grid.next_open_tick(setup_start, setup, resource) != setup_start:

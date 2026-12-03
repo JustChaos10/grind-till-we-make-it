@@ -10,7 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column
 from starlette.concurrency import run_in_threadpool
 
 from models import Base, Part, Resource, WorkOrder
-from domain import ALLOYS, factory_code, stage_name
+from domain import ALLOYS, CONTINUOUS_STAGES, factory_code, stage_name
 from seed import RECIPES
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 
@@ -292,8 +292,8 @@ async def import_resource_rows(session, payload, timestamp, *, actor_id=None):
         if feed is not None:
             if type(feed) is not int or not 1 <= feed <= 60_000:
                 errors.append("continuous_feed_mins must be an integer from 1 to 60000 or null")
-            if stage != "Sintering" or not recipes or not alloys:
-                errors.append("continuous feed requires Sintering with approved recipes and alloy qualifications")
+            if stage not in CONTINUOUS_STAGES or not recipes or not alloys:
+                errors.append("continuous feed requires Debinding or Sintering with approved recipes and alloy qualifications")
             if type(setup) is int and (
                 (len(recipes) == 1 and setup != 0) or (len(recipes) > 1 and not 1 <= setup <= 60_000)
             ):

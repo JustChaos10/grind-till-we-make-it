@@ -162,10 +162,21 @@ def continuous_feed(resource) -> int | None:
     return getattr(resource, "continuous_feed_mins", None)
 
 
-def continuous_recipe_allowed(resource, recipe: str) -> bool:
+CONTINUOUS_STAGES = ("Debinding", "Sintering")
+
+
+def continuous_recipe(part, stage: str) -> str | None:
+    if stage == "Debinding":
+        return getattr(part, "debinding_recipe_id", None)
+    if stage == "Sintering":
+        return part.sintering_recipe_id
+    return None
+
+
+def continuous_recipe_allowed(resource, recipe: str | None) -> bool:
     recipes = resource.recipe_compatibility or []
     setup = resource.setup_changeover_mins
-    return recipe in recipes and (setup == 0 if len(recipes) == 1 else 0 < setup <= 60_000)
+    return recipe is not None and recipe in recipes and (setup == 0 if len(recipes) == 1 else 0 < setup <= 60_000)
 
 
 class ContinuousFurnaceLane:
@@ -261,10 +272,10 @@ def eligible_resources(
             recipes = resource.recipe_compatibility or []
             if recipes and part.sintering_recipe_id not in recipes:
                 continue
-            if continuous_feed(resource) is not None and not continuous_recipe_allowed(
-                resource, part.sintering_recipe_id
-            ):
-                continue
+        if continuous_feed(resource) is not None and not continuous_recipe_allowed(
+            resource, continuous_recipe(part, stage)
+        ):
+            continue
         if stage in ("Debinding", "Sintering") and quantity is not None and resource.capacity_units < quantity:
             continue
         compatible.append(resource)

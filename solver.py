@@ -12,7 +12,7 @@ from ortools.sat.python import cp_model
 from domain import (
     DEFAULT_PLANNING_GRID, MAX_PLANNING_HOURS, UNSCHEDULABLE_ORDER_STATUSES, ContinuousFurnaceLane,
     OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
-    is_discrete_stage, route_for, stage_plants, transfer_ticks,
+    continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -186,7 +186,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
         if lane := lanes.get(op.resource_id):
             lane.next_feed = max(lane.next_feed, grid.hours_to_ticks(op.start_hour) + lane.cadence)
             lane.last_exit = end
-            lane.active_recipe = part.sintering_recipe_id
+            lane.active_recipe = continuous_recipe(part, op.stage)
         if is_discrete_stage(op.stage):
             last_part[op.resource_id] = part.id
         if op.stage == "Molding" and part.tool_id:
@@ -235,7 +235,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
                     start = max(start, tool_free_at.get(part.tool_id, 0))
                 lane = lanes.get(resource.id)
                 start = (
-                    lane.next_start(start, duration, order.quantity, part.sintering_recipe_id)
+                    lane.next_start(start, duration, order.quantity, continuous_recipe(part, stage))
                     if lane else grid.next_open_tick(start, duration, resource)
                 )
                 choices.append((start, resource.id))
@@ -243,7 +243,7 @@ def _dispatch_orders(ordered_orders, available, parts_by_id, durations, grid: Pl
             end = start + duration
             lane = lanes.get(resource_id)
             if lane:
-                lane.reserve(start, end, order.quantity, part.sintering_recipe_id)
+                lane.reserve(start, end, order.quantity, continuous_recipe(part, stage))
             else:
                 free_at[resource_id] = end
             if is_discrete_stage(stage):
@@ -313,15 +313,13 @@ def _group_continuous_recipes(ranked, available, parts_by_id, durations):
     for position, order in enumerate(ranked):
         part = parts_by_id[order.part_id]
         for stage, duration, plant in durations[order.id]:
-            if stage != "Sintering":
-                continue
             eligible = eligible_resources(lanes, part, stage, plant=plant, quantity=order.quantity)
             if eligible:
                 lane = eligible[0].id
                 positions.setdefault(lane, []).append(position)
-                recipe = (part.sintering_recipe_id, duration)
+                recipe = (continuous_recipe(part, stage), duration)
                 groups.setdefault(lane, {}).setdefault(recipe, []).append(order)
-            break
+                break
 
     grouped = list(ranked)
     for lane, slots in positions.items():
@@ -469,10 +467,10 @@ def uses_continuous_furnace(orders, resources, parts_by_id) -> bool:
             continue
         part = parts_by_id[order.part_id]
         route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
-        if "Sintering" in route:
-            plant = stage_plants(order.plant, route, order.stage_transfers)["Sintering"]
-            if eligible_resources(lanes, part, "Sintering", plant=plant, quantity=order.quantity):
-                return True
+        locations = stage_plants(order.plant, route, order.stage_transfers)
+        if any(eligible_resources(lanes, part, stage, plant=plant, quantity=order.quantity)
+               for stage, plant in locations.items()):
+            return True
     return False
 
 

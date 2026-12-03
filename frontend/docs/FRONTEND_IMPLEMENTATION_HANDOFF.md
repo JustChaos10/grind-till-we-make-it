@@ -2,6 +2,8 @@
 
 ## Current state
 
+Continuous Debinding uses a separate approved recipe. Register the qualified Debinding line first, then supply `debinding_recipe_id` when importing the new SKU. The scheduler applies feed cadence, residence time, load limits, calendars, and recipe changes. Saved scenarios retain the recipe and lane configuration for replay. SKUs without a registered Debinding recipe use batch resources. Existing SKU recipe changes need an approved master-data path. [Configuration](../../README.md#factory-imports-and-freshness)
+
 Named administrators can download a portable scenario replay from Factory administration. The offline verifier checks the captured input snapshot, original runtime, and both saved result fingerprints. Retain the matching source and solver environment for runs that require later verification. [Replay export](API_CONTRACT_AND_METRICS.md)
 
 Continuous Sintering lanes can accept multiple approved recipes with a configured changeover. The scheduler drains the lane before changing recipes and places the full setup outside blackouts. It also scores a recipe-grouped sequence and keeps the best result under the selected objective. A focused regression verified fewer changes on an alternating two-recipe workload. The plant planner must confirm recipe qualifications and changeover times. [Scheduling model](../../README.md#scheduling-model-notes)

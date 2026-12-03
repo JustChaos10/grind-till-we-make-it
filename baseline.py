@@ -5,7 +5,7 @@ from __future__ import annotations
 from domain import (
     DEFAULT_PLANNING_GRID, UNSCHEDULABLE_ORDER_STATUSES, ContinuousFurnaceLane,
     OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
-    is_discrete_stage, route_for, stage_plants, transfer_ticks,
+    continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
 
@@ -80,7 +80,7 @@ def schedule(
                     start = max(start, tool_free_at.get(part.tool_id, 0))
                 lane = lanes.get(resource.id)
                 start = (
-                    lane.next_start(start, duration, order.quantity, part.sintering_recipe_id)
+                    lane.next_start(start, duration, order.quantity, continuous_recipe(part, stage))
                     if lane else grid.next_open_tick(start, duration, resource)
                 )
                 choices.append((start, resource.id, setup))
@@ -88,7 +88,7 @@ def schedule(
             end = start + duration
             lane = lanes.get(resource_id)
             if lane:
-                lane.reserve(start, end, order.quantity, part.sintering_recipe_id)
+                lane.reserve(start, end, order.quantity, continuous_recipe(part, stage))
             else:
                 free_at[resource_id] = end
             if is_discrete_stage(stage):
