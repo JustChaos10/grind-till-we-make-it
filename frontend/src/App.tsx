@@ -142,6 +142,9 @@ function App() {
   >({})
   const [operationPins, setOperationPins] = useState<OperationPin[]>([])
   const [timelinePinStatus, setTimelinePinStatus] = useState('')
+  const [pinLoading, setPinLoading] = useState(false)
+  // The run the timeline shows now, read after an await to drop stale pin requests.
+  const shownScheduleId = useRef<string | null>(null)
   const savedOperations = useRef(new Map<string, Omit<OperationPin, 'scheduleId'>[]>())
   const [freezeWindow, setFreezeWindow] = useState<FreezeWindow | null>(null)
   const [scenarioProfile, setScenarioProfile] = useState<ObjectiveProfile>('balanced')
@@ -350,11 +353,17 @@ function App() {
   const timelineScheduleId = optimization?.comparison[scheduleTab].schedule_version_id ?? null
   const timelinePinBlocked = !timelineScheduleId
     ? 'This result has no saved run to pin from.'
-    : busy !== null
-      ? 'Wait for the current request to finish.'
-      : operationPins.length > 0 && operationPins[0].scheduleId !== timelineScheduleId
-        ? 'Existing pins come from another saved run. Clear them in the optimizer first.'
-        : null
+    : pinLoading
+      ? 'Loading the saved run…'
+      : busy !== null
+        ? 'Wait for the current request to finish.'
+        : operationPins.length > 0 && operationPins[0].scheduleId !== timelineScheduleId
+          ? 'Existing pins come from another saved run. Clear them in the optimizer first.'
+          : null
+
+  useEffect(() => {
+    shownScheduleId.current = timelineScheduleId
+  }, [timelineScheduleId])
 
   const timelinePinAction = readOnly
     ? undefined
@@ -386,6 +395,7 @@ function App() {
   ) {
     const scheduleId = timelineScheduleId
     if (!scheduleId || timelinePinBlocked) return
+    setPinLoading(true)
     try {
       let rows = savedOperations.current.get(scheduleId)
       if (!rows) {
@@ -394,6 +404,10 @@ function App() {
         )
         rows = detail.operations
         savedOperations.current.set(scheduleId, rows)
+        if (shownScheduleId.current !== scheduleId) {
+          setTimelinePinStatus('The timeline changed while loading. Select the operation again.')
+          return
+        }
       }
       const match = rows.find((row) => samePlacement(row, operation))
       if (!match) {
@@ -420,6 +434,8 @@ function App() {
       )
     } catch (e) {
       setTimelinePinStatus(e instanceof Error ? e.message : 'Could not load the saved run.')
+    } finally {
+      setPinLoading(false)
     }
   }
   const optimizationChanges = useMemo(
@@ -1203,7 +1219,10 @@ function App() {
                   optimizationChanges={optimizationChanges}
                   sameObjectivePlans={sameObjectivePlans}
                   scheduleTab={scheduleTab}
-                  onScheduleTab={setScheduleTab}
+                  onScheduleTab={(tab) => {
+                    setScheduleTab(tab)
+                    setTimelinePinStatus('')
+                  }}
                   shownOperations={shownOperations}
                   maxHour={maxHour}
                   focusWorkOrderRequest={focusWorkOrderRequest}
