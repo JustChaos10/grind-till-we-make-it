@@ -34,7 +34,7 @@ from domain import (
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
-from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, fetch_erp_csv
+from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
 from factory_validation import FactoryDataError, validate_factory_data
 from models import Part, QualityRelease, Resource, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder
@@ -56,6 +56,9 @@ from validator import ScheduleValidationError, validate_schedule_rows
 
 logger = logging.getLogger("indoflow.import")
 retention_logger = logging.getLogger("indoflow.retention")
+erp_sync_logger = logging.getLogger("indoflow.erp_sync")
+# Separate from the factory revision lock acquired during import.
+ERP_SYNC_LOCK = 449010103323
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
@@ -82,7 +85,8 @@ def configured_planning_grid() -> PlanningGrid:
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
     admin_accounts = configured_accounts()
-    configured_erp_feed()
+    erp_feed = configured_erp_feed()
+    erp_sync_interval = configured_erp_sync_interval(erp_feed is not None)
     configured_release_codes()
     configured_planning_grid()
     if os.getenv("APP_ENV", "development").lower() == "production":
@@ -96,17 +100,19 @@ async def lifespan(_app: FastAPI):
             raise RuntimeError("Production requires DATABASE_URL using PostgreSQL")
     else:
         await init_db()
-    if retention_policy is None:
-        yield
-        return
-
-    task = asyncio.create_task(run_schedule_retention(*retention_policy))
+    tasks = []
+    if retention_policy is not None:
+        tasks.append(asyncio.create_task(run_schedule_retention(*retention_policy)))
+    if erp_sync_interval is not None:
+        tasks.append(asyncio.create_task(run_erp_sync(erp_sync_interval)))
     try:
         yield
     finally:
-        task.cancel()
-        with suppress(asyncio.CancelledError):
-            await task
+        for task in tasks:
+            task.cancel()
+        for task in tasks:
+            with suppress(asyncio.CancelledError):
+                await task
 
 
 class StrictModel(BaseModel):
@@ -582,6 +588,34 @@ async def import_erp_feed(
 async def preview_erp_feed(session: AsyncSession = Depends(get_session)) -> dict:
     body, timestamp = await fetch_erp_csv()
     return await _reconcile_erp_csv(body, timestamp, session, preview=True)
+
+
+async def sync_erp_once() -> dict | None:
+    async with SessionLocal() as session:
+        if session.get_bind().dialect.name == "postgresql":
+            locked = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"), {"key": ERP_SYNC_LOCK})
+            if not locked:
+                return None
+        body, timestamp = await fetch_erp_csv()
+        try:
+            return await _reconcile_erp_csv(body, timestamp, session, preview=False, actor_id="system:erp-sync")
+        except HTTPException as exc:
+            if exc.status_code != 409 or exc.detail != factory_import.STALE_IMPORT_MESSAGE:
+                raise
+            return None
+
+
+async def run_erp_sync(interval_minutes: int) -> None:
+    while True:
+        try:
+            result = await sync_erp_once()
+            if result is not None:
+                erp_sync_logger.info("Scheduled ERP import completed with %d rejected rows", result["rejected"])
+        except HTTPException as exc:
+            erp_sync_logger.warning("Scheduled ERP import failed with status %d", exc.status_code)
+        except Exception as exc:
+            erp_sync_logger.error("Scheduled ERP import failed (%s)", type(exc).__name__)
+        await asyncio.sleep(interval_minutes * 60)
 
 
 async def _reconcile_erp_csv(

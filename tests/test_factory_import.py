@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import io
 import json
@@ -7,6 +8,7 @@ import httpx
 import pytest
 
 import erp_feed
+import main
 
 
 @pytest.fixture(autouse=True)
@@ -156,6 +158,56 @@ def test_erp_feed_rejects_insecure_configuration(monkeypatch, url):
     monkeypatch.setenv("INDOFLOW_ERP_FEED_TOKEN", "feed-credential")
     with pytest.raises(RuntimeError, match="requires an HTTPS URL and a bearer credential"):
         erp_feed.configured_erp_feed()
+
+
+def test_scheduled_erp_sync_imports_at_startup_and_skips_an_unchanged_export(client, monkeypatch):
+    assert client.post("/api/seed").status_code == 200
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_URL", "https://erp.example.test/export")
+    monkeypatch.setenv("INDOFLOW_ERP_FEED_TOKEN", "feed-credential")
+    monkeypatch.setenv("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", "10")
+    body = (
+        b"wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+        b"SCHEDULED-EXPORT,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+    )
+    timestamp = "2026-01-02T00:00:00Z"
+    results = []
+    sync_once = main.sync_erp_once
+
+    async def fetch():
+        return body, timestamp
+
+    async def capture_result():
+        result = await sync_once()
+        results.append(result)
+        finished.set()
+        return result
+
+    async def run_twice():
+        nonlocal finished
+        for _ in range(2):
+            finished = asyncio.Event()
+            async with main.lifespan(main.app):
+                await asyncio.wait_for(finished.wait(), timeout=5)
+
+    finished = None
+    monkeypatch.setattr(main, "fetch_erp_csv", fetch)
+    monkeypatch.setattr(main, "sync_erp_once", capture_result)
+    asyncio.run(run_twice())
+
+    assert results[0]["created"] == 1
+    assert results[1] is None
+    batches = client.get("/api/import/freshness?source=erp").json()["batches"]
+    assert len(batches) == 1
+    assert batches[0]["actor_id"] == "system:erp-sync"
+
+
+def test_scheduled_erp_sync_requires_a_configured_feed(monkeypatch):
+    monkeypatch.setenv("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", "1441")
+    with pytest.raises(RuntimeError, match="between 1 and 1440"):
+        erp_feed.configured_erp_sync_interval(True)
+    monkeypatch.setenv("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", "10")
+    with pytest.raises(RuntimeError, match="requires a configured ERP feed"):
+        erp_feed.configured_erp_sync_interval(False)
 
 
 def test_erp_queue_entry_timestamp_follows_the_current_stage(client):

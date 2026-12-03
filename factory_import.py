@@ -14,6 +14,8 @@ from domain import ALLOYS, factory_code, stage_name
 from seed import RECIPES
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 
+STALE_IMPORT_MESSAGE = "Source timestamp must be newer than the last accepted import"
+
 
 class ImportBatch(Base):
     __tablename__ = "import_batches"
@@ -71,7 +73,7 @@ async def require_fresh_import_timestamp(session, source, timestamp, *, write=Fa
         if old.tzinfo is None:
             old = old.replace(tzinfo=timezone.utc)
         if stamp and stamp <= old:
-            raise HTTPException(status_code=409, detail="Source timestamp must be newer than the last accepted import")
+            raise HTTPException(status_code=409, detail=STALE_IMPORT_MESSAGE)
     return stamp
 
 

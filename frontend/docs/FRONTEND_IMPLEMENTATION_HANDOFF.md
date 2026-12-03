@@ -2,6 +2,8 @@
 
 ## Current state
 
+- Scheduled ERP CSV sync can run at startup and on an operator-configured interval. It shares the manual import freshness check, attributes the batch to `system:erp-sync`, and uses a PostgreSQL lock to prevent overlapping scheduled polls. The startup and duplicate-export tests passed with an isolated database and a test feed. Live feed acceptance requires the factory's connection and export. [ERP configuration](../../README.md#factory-imports-and-freshness)
+
 - On 2026-12-03, the named administrator workspace added ERP and resource import previews, calendar management, rejected rows, and archive and restore controls. The gateway scopes each admin API request to the signed-in account and workspace. The planner and reviewer API tests cover blocked writes. Frontend tests cover preview confirmation and retention. [Operator setup](../../docs/PLANNER_WEB_ACCESS.md#operator-setup-not-executed-as-deployment)
 
 - On 2026-12-02, Edge passed login and planner checks against the production-mode gateway over local HTTPS and isolated PostgreSQL 16.16. A 600-order synthetic load also passed concurrent optimization, duplicate submission, history, outage, and reset checks. Each comparison plan held 2,096 operations and used the dispatch fallback. [Production review](FRONTEND_AUDIT.md#production-review)

@@ -13,6 +13,17 @@ MAX_ERP_CSV_BYTES = 5 * 1024 * 1024
 ERP_FEED_TIMEOUT_SECONDS = 15
 
 
+def configured_erp_sync_interval(feed_configured: bool) -> int | None:
+    interval = os.getenv("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", "")
+    if not interval:
+        return None
+    if not (interval.isascii() and interval.isdecimal() and len(interval) <= 4 and 1 <= int(interval) <= 1440):
+        raise RuntimeError("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES must be between 1 and 1440")
+    if not feed_configured:
+        raise RuntimeError("Scheduled ERP sync requires a configured ERP feed")
+    return int(interval)
+
+
 def configured_erp_feed() -> tuple[httpx.URL, str] | None:
     url = os.getenv("INDOFLOW_ERP_FEED_URL", "")
     token = os.getenv("INDOFLOW_ERP_FEED_TOKEN", "")

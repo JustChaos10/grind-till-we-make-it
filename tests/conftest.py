@@ -22,6 +22,9 @@ os.environ.pop("INDOFLOW_ADMIN_USERS_FILE", None)
 os.environ.pop("INDOFLOW_QUALITY_RELEASE_CODES", None)
 os.environ.pop("INDOFLOW_RETENTION_DAYS", None)
 os.environ.pop("INDOFLOW_RETENTION_INTERVAL_HOURS", None)
+os.environ.pop("INDOFLOW_ERP_FEED_URL", None)
+os.environ.pop("INDOFLOW_ERP_FEED_TOKEN", None)
+os.environ.pop("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", None)
 
 from database import engine  # noqa: E402
 from main import app  # noqa: E402
