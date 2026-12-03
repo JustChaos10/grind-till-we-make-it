@@ -73,3 +73,28 @@ def test_archive_migration_preserves_existing_history(tmp_path):
     migrate("downgrade", "0008_published_schedules")
     with closing(sqlite3.connect(database_path)) as connection:
         assert connection.execute("SELECT id, total_late_orders FROM schedule_versions").fetchall() == [("saved-run", 1)]
+
+
+def test_migrated_schema_matches_the_models(tmp_path):
+    """Development builds tables from the models; production runs Alembic. They must agree."""
+    import sqlalchemy as sa
+    from alembic.autogenerate import compare_metadata
+    from alembic.migration import MigrationContext
+
+    import factory_import  # noqa: F401  registers import_batches on the shared metadata
+    from models import Base
+
+    database_path = tmp_path / "drift-check.db"
+    env = {**os.environ, "APP_ENV": "development", "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}"}
+    result = subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"], check=False, capture_output=True, text=True, env=env,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    engine = sa.create_engine(f"sqlite:///{database_path.as_posix()}")
+    try:
+        with engine.connect() as connection:
+            context = MigrationContext.configure(connection, opts={"compare_type": True})
+            differences = compare_metadata(context, Base.metadata)
+    finally:
+        engine.dispose()
+    assert differences == [], "Add an Alembic migration for these model changes"

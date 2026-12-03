@@ -2,9 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, "feat/**"]
   pull_request:
-    branches: [main]
 
 permissions:
   contents: read
@@ -50,6 +49,8 @@ jobs:
         run: npm run build
       - name: Lint frontend
         run: npm run lint
+      - name: Test frontend
+        run: npm test
 
   docker:
     runs-on: ubuntu-latest
