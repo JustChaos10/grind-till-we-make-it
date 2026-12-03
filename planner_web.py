@@ -22,6 +22,8 @@ from starlette.responses import JSONResponse, StreamingResponse
 from starlette.middleware.exceptions import ExceptionMiddleware
 from starlette.staticfiles import StaticFiles
 
+from admin_accounts import HEX_TOKEN, configured_accounts, named_actor
+from erp_feed import MAX_ERP_CSV_BYTES
 from main import app as api_app
 
 PLANNER_ROUTES = {
@@ -38,6 +40,28 @@ PLANNER_ROUTES = {
     ("POST", "/api/schedule/optimize"),
     ("POST", "/api/schedule/simulate"),
     ("POST", "/api/schedule/replay"),
+}
+
+ADMIN_ROUTES = {
+    ("GET", "/api/admin/schedule-retention"),
+    ("POST", "/api/admin/schedule-retention"),
+    ("POST", "/api/import/erp-csv"),
+    ("POST", "/api/import/erp-csv/preview"),
+    ("POST", "/api/import/erp-feed"),
+    ("POST", "/api/import/erp-feed/preview"),
+    ("POST", "/api/import/resources"),
+    ("POST", "/api/import/calendar"),
+    ("POST", "/api/import/calendar/preview"),
+    ("POST", "/api/import/calendar/recurring"),
+}
+ADMIN_DETAIL_ROUTES = {
+    "GET": re.compile(r"/api/import/batches/[A-Za-z0-9_-]{1,128}/rejections"),
+    "PUT": re.compile(r"/api/schedules/[A-Za-z0-9_-]{1,128}/archive"),
+}
+CSV_ROUTES = {"/api/import/erp-csv", "/api/import/erp-csv/preview"}
+LARGE_IMPORT_ROUTES = {
+    *CSV_ROUTES, "/api/import/resources", "/api/import/calendar",
+    "/api/import/calendar/preview", "/api/import/calendar/recurring",
 }
 
 
@@ -59,10 +83,11 @@ def verify_password(password: str, encoded: str) -> bool:
 
 
 class PlannerWeb:
-    def __init__(self, *, origin=None, users=None, token=None, static_dir=None, backend=api_app):
+    def __init__(self, *, origin=None, users=None, token=None, admin_tokens=None, static_dir=None, backend=api_app):
         self.origin = origin
         self.users = users
         self.token = token
+        self.admin_tokens = admin_tokens
         self.backend = backend
         self.static = StaticFiles(directory=static_dir or Path(__file__).parent / "frontend" / "dist",
                                   html=True, check_dir=False)
@@ -96,7 +121,7 @@ class PlannerWeb:
             if isinstance(account, dict) and account.keys() == {"password_hash", "role"}:
                 encoded, role = account["password_hash"], account["role"]
             if (not isinstance(name, str) or not name or ":" in name or not isinstance(encoded, str)
-                    or role not in ("planner", "reviewer")):
+                    or role not in ("planner", "reviewer", "admin")):
                 raise RuntimeError("Invalid planner credential record")
             try:
                 kind, salt, digest = encoded.split("$")
@@ -110,6 +135,20 @@ class PlannerWeb:
         self.token = self.token or os.environ["INDOFLOW_API_TOKEN"]
         if not self.token or self.token == os.getenv("INDOFLOW_ADMIN_TOKEN"):
             raise RuntimeError("Planner API token must be nonempty and different from the administrator token")
+        admin_ids = {name for name, role in roles.items() if role == "admin"}
+        if self.admin_tokens is None:
+            path = os.getenv("INDOFLOW_BROWSER_ADMIN_TOKENS_FILE")
+            self.admin_tokens = json.loads(Path(path).read_text(encoding="utf-8")) if path else {}
+        if (not isinstance(self.admin_tokens, dict) or self.admin_tokens.keys() != admin_ids
+                or any(not isinstance(token, str) or not HEX_TOKEN.fullmatch(token)
+                       or token in {self.token, os.getenv("INDOFLOW_ADMIN_TOKEN")}
+                       for token in self.admin_tokens.values())
+                or len(set(self.admin_tokens.values())) != len(admin_ids)):
+            raise RuntimeError("Every browser administrator needs a distinct named API token")
+        if admin_ids and self.backend is api_app:
+            accounts = configured_accounts()
+            if any(named_actor(token, accounts) != name for name, token in self.admin_tokens.items()):
+                raise RuntimeError("Browser administrator tokens must match their named API accounts")
         if not (Path(self.static.directory) / "index.html").is_file():
             raise RuntimeError("Build frontend/dist before starting the planner web application")
         self.users = password_hashes
@@ -166,7 +205,7 @@ class PlannerWeb:
         if (username in self.users and cached and cached[0] > now
                 and cached[2] == self.users[username]
                 and hmac.compare_digest(cached[1], fingerprint)):
-            return await self.serve_authenticated(scope, receive, secure_send, headers, reject, self.roles[username])
+            return await self.serve_authenticated(scope, receive, secure_send, headers, reject, username)
         attempt = self.login_attempts.setdefault(bucket, [now, 0, 0])
         if now - attempt[0] >= 60:
             attempt[0], attempt[1] = now, 0
@@ -186,26 +225,36 @@ class PlannerWeb:
         if not valid or username not in self.users:
             return await reject(401, "Planner sign-in required", True)
         self.verified_credentials[username] = (now + 60, fingerprint, self.users[username])
-        return await self.serve_authenticated(scope, receive, secure_send, headers, reject, self.roles[username])
+        return await self.serve_authenticated(scope, receive, secure_send, headers, reject, username)
 
-    async def serve_authenticated(self, scope, receive, secure_send, headers, reject, role):
+    async def serve_authenticated(self, scope, receive, secure_send, headers, reject, username):
         method, path = scope["method"], scope["path"]
+        role = self.roles[username]
         if path.startswith("/api/"):
+            detail_pattern = ADMIN_DETAIL_ROUTES.get(method)
+            admin_route = (method, path) in ADMIN_ROUTES or bool(detail_pattern and detail_pattern.fullmatch(path))
             schedule_detail = method == "GET" and re.fullmatch(
                 r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}(?:/compare|/operations\.csv)?|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
                 path,
             )
-            if (method, path) not in PLANNER_ROUTES and not schedule_detail:
+            if admin_route and role != "admin":
                 return await reject(404, "Planner endpoint not found")
-            if role == "reviewer" and method != "GET":
-                return await reject(403, "Reviewer accounts have read-only access")
-            if method == "POST" and (headers.get("origin") != self.origin
-                                     or headers.get("content-type", "").split(";")[0].strip() != "application/json"):
-                return await reject(403, "Same-origin JSON request required")
+            if not admin_route and (method, path) not in PLANNER_ROUTES and not schedule_detail:
+                return await reject(404, "Planner endpoint not found")
+            if role != "planner" and method != "GET" and not admin_route:
+                message = ("Reviewer accounts have read-only access" if role == "reviewer"
+                           else "Administrator accounts cannot change planner schedules")
+                return await reject(403, message)
+            expected_type = "text/csv" if path in CSV_ROUTES else "application/json"
+            if method in {"POST", "PUT"} and (headers.getlist("origin") != [self.origin]
+                                             or len(headers.getlist("content-type")) != 1
+                                             or headers["content-type"].split(";")[0].strip() != expected_type):
+                return await reject(403, f"Same-origin {expected_type} request required")
             forwarded = dict(scope)
             forwarded["headers"] = [(key, value) for key, value in scope["headers"]
                                     if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access"}]
-            forwarded["headers"].append((b"authorization", f"Bearer {self.token}".encode()))
+            token = self.admin_tokens[username] if admin_route else self.token
+            forwarded["headers"].append((b"authorization", f"Bearer {token}".encode()))
 
             async def send_catalog(message):
                 if message["type"] == "http.response.start":
@@ -215,6 +264,10 @@ class PlannerWeb:
             return await self.backend(forwarded, receive, send_catalog if path == "/api/catalog" else secure_send)
         if method not in {"GET", "HEAD"}:
             return await reject(404, "Planner endpoint not found")
+        if path in {"/admin", "/admin/"}:
+            if role != "admin":
+                return await reject(404, "Planner endpoint not found")
+            scope = {**scope, "path": "/", "raw_path": b"/"}
         return await self.static_app(scope, receive, secure_send)
 
 
@@ -246,7 +299,8 @@ class TenantPlannerWeb:
             ports = set()
             tokens = set()
             for record in records:
-                if not isinstance(record, dict) or record.keys() != {"origin", "api_port", "api_token", "users"}:
+                required = {"origin", "api_port", "api_token", "users"}
+                if not isinstance(record, dict) or record.keys() - {"admin_tokens"} != required:
                     raise RuntimeError("Each planner tenant needs an origin, API port, API token and users")
                 origin, port, token = record["origin"], record["api_port"], record["api_token"]
                 if (not isinstance(origin, str) or type(port) is not int or not 1024 <= port <= 65535
@@ -257,12 +311,15 @@ class TenantPlannerWeb:
                     raise RuntimeError("Planner tenant hosts, private API ports and tokens must be distinct")
                 site = PlannerWeb(
                     origin=origin, users=record["users"], token=token, static_dir=self.static_dir,
-                    backend=TenantAPI(client, port),
+                    admin_tokens=record.get("admin_tokens", {}), backend=TenantAPI(client, port),
                 )
                 site.configure()
+                site_tokens = {token, *site.admin_tokens.values()}
+                if tokens & site_tokens:
+                    raise RuntimeError("Planner and administrator tokens must be distinct across workspaces")
                 sites[host] = site
                 ports.add(port)
-                tokens.add(token)
+                tokens.update(site_tokens)
             self.sites = sites
             try:
                 yield
@@ -296,10 +353,11 @@ class TenantAPI:
     async def __call__(self, scope, receive, send):
         request = Request(scope, receive)
         body = bytearray()
-        if request.method == "POST":
+        if request.method in {"POST", "PUT"}:
+            limit = MAX_ERP_CSV_BYTES if scope["path"] in LARGE_IMPORT_ROUTES else 65536
             try:
                 async for chunk in request.stream():
-                    if len(body) + len(chunk) > 65536:
+                    if len(body) + len(chunk) > limit:
                         response = JSONResponse({"detail": "Planner request is too large"}, status_code=413)
                         return await response(scope, receive, send)
                     body.extend(chunk)
@@ -307,7 +365,7 @@ class TenantAPI:
                 return
         headers = {
             key: value for key, value in request.headers.items()
-            if key in {"authorization", "idempotency-key", "content-type"}
+            if key in {"authorization", "idempotency-key", "content-type", "x-source-timestamp"}
         }
         url = httpx.URL(self.base_url + scope["path"]).copy_with(query=scope["query_string"])
         forwarded = httpx.Request(request.method, url, content=bytes(body), headers=headers)

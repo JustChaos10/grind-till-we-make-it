@@ -1,0 +1,491 @@
+import { useRef, useState, type ReactNode } from 'react'
+import { api } from './api'
+import './Admin.css'
+
+type AdminResult = {
+  batch_id?: string
+  created?: number
+  updated?: number
+  unchanged?: number
+  rejected?: number
+  total?: number
+  has_more?: boolean
+  items?: unknown[]
+}
+
+const pageSize = 50
+const importTypes = {
+  erp: { label: 'ERP CSV', path: '/api/import/erp-csv' },
+  feed: { label: 'Configured ERP feed', path: '/api/import/erp-feed' },
+  resources: { label: 'Resource master data', path: '/api/import/resources' },
+  calendar: { label: 'Calendar exceptions', path: '/api/import/calendar' },
+  recurring: { label: 'Recurring calendars', path: '/api/import/calendar/recurring' },
+  shift: { label: 'Single recurring calendar preview', path: '/api/import/calendar' },
+}
+type ImportType = keyof typeof importTypes
+
+function jsonRequest(method: 'POST' | 'PUT', data: object): RequestInit {
+  return { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) }
+}
+
+function useAction<T>() {
+  const running = useRef(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [result, setResult] = useState<T | null>(null)
+
+  async function run(callback: () => Promise<T>) {
+    if (running.current) return
+    running.current = true
+    setBusy(true)
+    setError('')
+    setResult(null)
+    try {
+      const value = await callback()
+      setResult(value)
+      return value
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Request failed')
+    } finally {
+      running.current = false
+      setBusy(false)
+    }
+  }
+
+  function clear() {
+    setError('')
+    setResult(null)
+  }
+
+  return { busy, error, result, run, clear }
+}
+
+function Feedback({
+  busy,
+  error,
+  children,
+}: {
+  busy: boolean
+  error: string
+  children: ReactNode
+}) {
+  return (
+    <>
+      <div role="status" aria-live="polite">
+        {busy ? 'Working…' : children}
+      </div>
+      {error && <p role="alert">{error}</p>}
+    </>
+  )
+}
+
+function ResultDetails({ value }: { value: unknown }) {
+  return (
+    <details>
+      <summary>Result details</summary>
+      <pre tabIndex={0}>{JSON.stringify(value, null, 2)}</pre>
+    </details>
+  )
+}
+
+function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
+  const action = useAction<AdminResult>()
+  const [kind, setKind] = useState<ImportType>('erp')
+  const [file, setFile] = useState<File | null>(null)
+  const [timestamp, setTimestamp] = useState('')
+  const [previewed, setPreviewed] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
+  const source = importTypes[kind]
+  const supportsPreview = kind === 'erp' || kind === 'feed' || kind === 'shift'
+  const ready = kind === 'feed' || (file !== null && (kind === 'shift' || timestamp.trim() !== ''))
+
+  function resetApproval() {
+    setPreviewed(false)
+    setConfirmed(false)
+    action.clear()
+  }
+
+  async function submit(preview: boolean) {
+    if (!ready || (!preview && !confirmed)) return
+    setPreviewed(false)
+    setConfirmed(false)
+    const result = await action.run(async () => {
+      if (file && file.size > 5 * 1024 * 1024) throw new Error('Choose a file of 5 MiB or less.')
+      const headers = new Headers({
+        'Content-Type': kind === 'erp' ? 'text/csv' : 'application/json',
+      })
+      if (kind !== 'feed' && kind !== 'shift') headers.set('X-Source-Timestamp', timestamp.trim())
+      return api<AdminResult>(source.path + (preview ? '/preview' : ''), {
+        method: 'POST',
+        headers,
+        body: file || '{}',
+      })
+    })
+    if (result?.batch_id) onBatch(result.batch_id)
+    if (result && preview) setPreviewed(true)
+  }
+
+  return (
+    <section aria-labelledby="admin-import-heading">
+      <h2 id="admin-import-heading">Factory imports</h2>
+      <form onSubmit={(event) => event.preventDefault()}>
+        <fieldset disabled={action.busy}>
+          <label>
+            Import source
+            <select
+              value={kind}
+              onChange={(event) => {
+                setKind(event.target.value as ImportType)
+                setFile(null)
+                resetApproval()
+              }}
+            >
+              {Object.entries(importTypes).map(([key, item]) => (
+                <option key={key} value={key}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          {kind !== 'feed' && (
+            <label>
+              Source file
+              <input
+                key={kind}
+                type="file"
+                accept={kind === 'erp' ? '.csv,text/csv' : '.json,application/json'}
+                onChange={(event) => {
+                  setFile(event.target.files?.[0] ?? null)
+                  resetApproval()
+                }}
+              />
+            </label>
+          )}
+          {kind !== 'feed' && kind !== 'shift' && (
+            <label>
+              Source timestamp with UTC offset
+              <input
+                value={timestamp}
+                maxLength={64}
+                placeholder="2026-01-15T14:30:00Z"
+                onChange={(event) => {
+                  setTimestamp(event.target.value)
+                  resetApproval()
+                }}
+              />
+            </label>
+          )}
+          {supportsPreview && (
+            <button type="button" disabled={!ready} onClick={() => void submit(true)}>
+              Preview import
+            </button>
+          )}
+          {kind === 'feed' && <p>Apply fetches the current file from the configured feed.</p>}
+          {kind !== 'shift' && (
+            <>
+              <label className="admin-confirm">
+                <input
+                  type="checkbox"
+                  checked={confirmed}
+                  disabled={!ready || (supportsPreview && !previewed)}
+                  onChange={(event) => setConfirmed(event.target.checked)}
+                />
+                Apply this import to the factory
+              </label>
+              <button type="button" disabled={!confirmed} onClick={() => void submit(false)}>
+                Apply import
+              </button>
+            </>
+          )}
+        </fieldset>
+      </form>
+      <Feedback {...action}>
+        {action.result && (
+          <p>
+            {previewed ? 'Preview ready.' : 'Import complete.'}{' '}
+            {action.result.created !== undefined && `${action.result.created} created. `}
+            {action.result.updated !== undefined && `${action.result.updated} updated. `}
+            {action.result.unchanged !== undefined && `${action.result.unchanged} unchanged. `}
+            {action.result.rejected !== undefined && `${action.result.rejected} rejected.`}
+          </p>
+        )}
+      </Feedback>
+      {action.result && <ResultDetails value={action.result} />}
+    </section>
+  )
+}
+
+function ImportRejections({
+  batchId,
+  setBatchId,
+}: {
+  batchId: string
+  setBatchId: (id: string) => void
+}) {
+  const action = useAction<AdminResult>()
+  const [offset, setOffset] = useState(0)
+  const [loadedBatch, setLoadedBatch] = useState('')
+
+  async function load(page: number) {
+    const id = batchId.trim()
+    if (!id) return
+    const result = await action.run(() =>
+      api<AdminResult>(
+        `/api/import/batches/${encodeURIComponent(id)}/rejections?offset=${page}&limit=${pageSize}`,
+      ),
+    )
+    if (result) {
+      setOffset(page)
+      setLoadedBatch(id)
+    }
+  }
+
+  return (
+    <section aria-labelledby="rejection-heading">
+      <h2 id="rejection-heading">Import rejections</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void load(0)
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Import batch ID
+            <input
+              value={batchId}
+              maxLength={128}
+              required
+              onChange={(event) => {
+                setBatchId(event.target.value)
+                action.clear()
+              }}
+            />
+          </label>
+          <button type="submit">Review rejected rows</button>
+        </fieldset>
+      </form>
+      <Feedback {...action}>
+        {action.result && loadedBatch === batchId.trim() && (
+          <p>
+            {action.result.total ?? 0} rejected rows in batch {loadedBatch}.
+          </p>
+        )}
+      </Feedback>
+      {action.result && loadedBatch === batchId.trim() && Boolean(action.result.items?.length) && (
+        <>
+          <ResultDetails value={action.result.items} />
+          <div className="admin-actions">
+            <button disabled={offset === 0} onClick={() => void load(offset - pageSize)}>
+              Previous rows
+            </button>
+            <button
+              disabled={offset + pageSize >= (action.result.total ?? 0)}
+              onClick={() => void load(offset + pageSize)}
+            >
+              Next rows
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+function ScheduleRetention() {
+  const action = useAction<AdminResult>()
+  const [cutoff, setCutoff] = useState('')
+  const [offset, setOffset] = useState(0)
+  const [previewed, setPreviewed] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
+  const [mode, setMode] = useState<'preview' | 'archive' | 'list'>('preview')
+  const path = '/api/admin/schedule-retention'
+
+  async function request(next: typeof mode, page = 0) {
+    if (!cutoff.trim() || (next === 'archive' && !confirmed)) return
+    setMode(next)
+    setOffset(page)
+    setPreviewed(false)
+    setConfirmed(false)
+    const result = await action.run(() => {
+      if (next === 'list') {
+        const query = new URLSearchParams({
+          archived_through: cutoff.trim(),
+          offset: String(page),
+          limit: String(pageSize),
+        })
+        return api<AdminResult>(`${path}?${query}`)
+      }
+      return api<AdminResult>(
+        path,
+        jsonRequest('POST', {
+          created_through: cutoff.trim(),
+          apply: next === 'archive',
+          limit: pageSize,
+        }),
+      )
+    })
+    if (result && next === 'preview') setPreviewed(Boolean(result.items?.length))
+  }
+
+  return (
+    <section aria-labelledby="retention-heading">
+      <h2 id="retention-heading">Schedule retention</h2>
+      <fieldset disabled={action.busy}>
+        <label>
+          Cutoff with UTC offset
+          <input
+            value={cutoff}
+            maxLength={64}
+            placeholder="2026-01-15T14:30:00Z"
+            onChange={(event) => {
+              setCutoff(event.target.value)
+              setPreviewed(false)
+              setConfirmed(false)
+              action.clear()
+            }}
+          />
+        </label>
+        <div className="admin-actions">
+          <button disabled={!cutoff.trim()} onClick={() => void request('preview')}>
+            Preview archive by creation date
+          </button>
+          <button disabled={!cutoff.trim()} onClick={() => void request('list')}>
+            List schedules by archive date
+          </button>
+        </div>
+        <label className="admin-confirm">
+          <input
+            type="checkbox"
+            disabled={!previewed}
+            checked={confirmed}
+            onChange={(event) => setConfirmed(event.target.checked)}
+          />
+          Archive an eligible batch of up to {pageSize} schedules
+        </label>
+        <button disabled={!confirmed} onClick={() => void request('archive')}>
+          Archive eligible batch
+        </button>
+      </fieldset>
+      <Feedback {...action}>
+        {action.result && (
+          <p>
+            {action.result.items?.length ?? 0} schedules {mode === 'archive' ? 'archived' : 'found'}{' '}
+            in this batch.
+          </p>
+        )}
+      </Feedback>
+      {action.result && (
+        <>
+          <ResultDetails value={action.result.items} />
+          {mode === 'list' && (
+            <div className="admin-actions">
+              <button
+                disabled={offset === 0}
+                onClick={() => void request('list', offset - pageSize)}
+              >
+                Previous schedules
+              </button>
+              <button
+                disabled={!action.result.has_more}
+                onClick={() => void request('list', offset + pageSize)}
+              >
+                Next schedules
+              </button>
+            </div>
+          )}
+          {mode !== 'list' && action.result.has_more && <p>More schedules match this cutoff.</p>}
+        </>
+      )}
+    </section>
+  )
+}
+
+function ScheduleArchive() {
+  const action = useAction<{ id: string; archived_at: string | null }>()
+  const [schedule, setSchedule] = useState('')
+  const [archived, setArchived] = useState(false)
+  const [confirmed, setConfirmed] = useState(false)
+
+  return (
+    <section aria-labelledby="archive-heading">
+      <h2 id="archive-heading">Archive or restore a schedule</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          if (!confirmed) return
+          setConfirmed(false)
+          void action.run(() =>
+            api(
+              `/api/schedules/${encodeURIComponent(schedule.trim())}/archive`,
+              jsonRequest('PUT', { archived }),
+            ),
+          )
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Schedule ID
+            <input
+              value={schedule}
+              maxLength={128}
+              required
+              onChange={(event) => {
+                setSchedule(event.target.value)
+                setConfirmed(false)
+                action.clear()
+              }}
+            />
+          </label>
+          <label>
+            Schedule action
+            <select
+              value={archived ? 'archive' : 'restore'}
+              onChange={(event) => {
+                setArchived(event.target.value === 'archive')
+                setConfirmed(false)
+                action.clear()
+              }}
+            >
+              <option value="restore">Restore</option>
+              <option value="archive">Archive</option>
+            </select>
+          </label>
+          <label className="admin-confirm">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              disabled={!schedule.trim()}
+              onChange={(event) => setConfirmed(event.target.checked)}
+            />
+            Confirm schedule change
+          </label>
+          <button type="submit" disabled={!confirmed}>
+            {archived ? 'Archive schedule' : 'Restore schedule'}
+          </button>
+        </fieldset>
+      </form>
+      <Feedback {...action}>
+        {action.result && <p>Schedule {action.result.archived_at ? 'archived' : 'restored'}.</p>}
+      </Feedback>
+    </section>
+  )
+}
+
+export default function Admin() {
+  const [batchId, setBatchId] = useState('')
+  return (
+    <main className="admin-page">
+      <header>
+        <a href="/">Back to planning</a>
+        <h1>Factory administration</h1>
+      </header>
+      <div className="admin-grid">
+        <ImportForm onBatch={setBatchId} />
+        <ImportRejections batchId={batchId} setBatchId={setBatchId} />
+        <ScheduleRetention />
+        <ScheduleArchive />
+      </div>
+    </main>
+  )
+}

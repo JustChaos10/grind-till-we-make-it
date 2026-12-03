@@ -177,10 +177,62 @@ def test_reviewer_scope_and_role_header(web):
 
 def test_unknown_access_role_fails_closed(tmp_path):
     (tmp_path / "index.html").write_text("<html>Planner build</html>")
-    users = {"test-user": {"role": "admin", "password_hash": password_hash("test-secret")}}
+    users = {"test-user": {"role": "owner", "password_hash": password_hash("test-secret")}}
     app = PlannerWeb(origin="https://planner.test", users=users, token="test", static_dir=tmp_path)
     with pytest.raises(RuntimeError, match="Invalid planner credential record"):
         app.configure()
+
+
+def test_browser_admin_routes_keep_named_api_credentials_server_side(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    planner_auth = ("planner", "plan-secret")
+    reviewer_auth = ("reviewer", "review-secret")
+    admin_auth = ("admin", "admin-secret")
+    users = {}
+    for role, password in (planner_auth, reviewer_auth, admin_auth):
+        users[role] = {"role": role, "password_hash": password_hash(password)}
+    admin_token = "a" * 64
+    calls = []
+
+    async def backend(scope, receive, send):
+        request = httpx.Headers(scope["headers"])
+        payload = b""
+        more = True
+        while more:
+            result = await receive()
+            payload += result.get("body", b"")
+            more = result.get("more_body", False)
+        calls.append((scope["path"], request["authorization"], payload, request.get("x-source-timestamp")))
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    origin = "https://planner.test"
+    app = PlannerWeb(origin=origin, users=users, token="planner-token",
+                     admin_tokens={"admin": admin_token}, static_dir=tmp_path, backend=backend)
+    web = TestClient(app, base_url=origin)
+    assert web.get("/admin").status_code == 401
+    assert web.get("/admin", auth=planner_auth).status_code == 404
+    assert web.get("/admin", auth=reviewer_auth).status_code == 404
+    assert web.get("/admin", auth=admin_auth).text == "<html>Planner build</html>"
+    preview = "/api/import/erp-csv/preview"
+    timestamp = "2026-01-02T08:00:00Z"
+    headers = {"Origin": origin, "Content-Type": "text/csv", "X-Source-Timestamp": timestamp}
+    assert web.post(preview, auth=planner_auth, content=b"sku", headers=headers).status_code == 404
+    assert web.post(preview, auth=admin_auth, content=b"sku", headers={
+        **headers, "Origin": "https://other.test",
+    }).status_code == 403
+    assert web.post(preview, auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 403
+    assert web.post(preview, auth=admin_auth, content=b"sku", headers=headers).status_code == 200
+    detail = "/api/schedules/saved-one/archive"
+    assert web.put(detail, auth=planner_auth, json={"archived": False}, headers={"Origin": origin}).status_code == 404
+    assert web.put(detail, auth=admin_auth, json={"archived": False}).status_code == 403
+    assert web.put(detail, auth=admin_auth, json={"archived": False}, headers={"Origin": origin}).status_code == 200
+    assert web.post("/api/schedule/optimize", auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 403
+    assert web.get("/api/catalog", auth=admin_auth).headers["X-IndoFlow-Access"] == "admin"
+    assert calls == [
+        (preview, f"Bearer {admin_token}", b"sku", timestamp),
+        (detail, f"Bearer {admin_token}", b'{"archived":false}', None),
+        ("/api/catalog", "Bearer planner-token", b"", None),
+    ]
 
 
 def test_real_built_ui_and_api(client, monkeypatch):

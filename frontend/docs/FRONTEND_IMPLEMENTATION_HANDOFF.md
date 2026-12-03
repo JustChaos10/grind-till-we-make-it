@@ -2,6 +2,8 @@
 
 ## Current state
 
+- On 2026-12-03, the named administrator workspace added ERP and resource import previews, calendar management, rejected rows, and archive and restore controls. The gateway scopes each admin API request to the signed-in account and workspace. The planner and reviewer API tests cover blocked writes. Frontend tests cover preview confirmation and retention. [Operator setup](../../docs/PLANNER_WEB_ACCESS.md#operator-setup-not-executed-as-deployment)
+
 - On 2026-12-02, Edge passed login and planner checks against the production-mode gateway over local HTTPS and isolated PostgreSQL 16.16. A 600-order synthetic load also passed concurrent optimization, duplicate submission, history, outage, and reset checks. Each comparison plan held 2,096 operations and used the dispatch fallback. [Production review](FRONTEND_AUDIT.md#production-review)
 
 - PostgreSQL 16.16 upgraded a populated legacy database through `0021_continuous_furnace`. A backup restored all 13 application tables and the migration revision. A lifecycle event took the next ID after restore. The check covers replay snapshots, quality releases, administrator IDs, ERP lots, plant transfers, and continuous furnace settings. [Recovery check](../../docs/POSTGRES_RECOVERY_CHECK.md)

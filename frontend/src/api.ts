@@ -115,12 +115,17 @@ export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return (await apiResponse<T>(path, options)).data
 }
 
+export type BrowserRole = 'planner' | 'reviewer' | 'admin'
+
 export async function readCatalog(
   options?: RequestInit,
-): Promise<{ catalog: CatalogResponse; access: 'planner' | 'reviewer' | null }> {
+): Promise<{ catalog: CatalogResponse; access: BrowserRole | null }> {
   const { data, headers } = await apiResponse<CatalogResponse>('/api/catalog', options)
   const role = headers?.get('X-IndoFlow-Access')
-  return { catalog: data, access: role === 'planner' || role === 'reviewer' ? role : null }
+  return {
+    catalog: data,
+    access: role === 'planner' || role === 'reviewer' || role === 'admin' ? role : null,
+  }
 }
 
 function describeApiError(detail: unknown): string | null {

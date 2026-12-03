@@ -28,6 +28,7 @@ import {
   objectiveLabels,
   readCatalog,
   solverSummary,
+  type BrowserRole,
 } from './api'
 import { Gantt } from './Gantt'
 import { StageFlow } from './StageFlow'
@@ -143,8 +144,8 @@ function throughputCaption(
 
 function App() {
   const [factoryMetadata, setFactoryMetadata] = useState<FactoryMetadata | null>(null)
-  const [access, setAccess] = useState<'planner' | 'reviewer' | null>(null)
-  const readOnly = access === 'reviewer'
+  const [access, setAccess] = useState<BrowserRole | null>(null)
+  const readOnly = access === 'reviewer' || access === 'admin'
   const demoSeedEnabled =
     access === null &&
     import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' &&
@@ -686,7 +687,11 @@ function App() {
           {readOnly && (
             <div className="trust-note">
               <ShieldCheck size={16} aria-hidden="true" />
-              <span>Read-only reviewer access. Open Data details to review saved schedules.</span>
+              {access === 'admin' ? (
+                <a href="/admin">Open factory administration</a>
+              ) : (
+                <span>Read-only reviewer access. Open Data details to review saved schedules.</span>
+              )}
             </div>
           )}
           {refreshFailed && board && (
