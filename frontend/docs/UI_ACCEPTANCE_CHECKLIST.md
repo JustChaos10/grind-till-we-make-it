@@ -140,6 +140,21 @@
 - [x] The [founder walkthrough](../../docs/CEO_DEMO.md) describes the empty-workspace review, a runnable practice session with public orders, and the approved plant walkthrough.
 - [x] All incomplete items explicitly listed with specific next steps below and in `FRONTEND_AUDIT.md`.
 
+## 8. Decision Summary and takeover additions (2026-12-03)
+
+- [x] Verdict line always states both late-order count and priority-weighted late hours; "Mixed" when they disagree (`decisionSummaryData.test.ts`).
+- [x] Method note distinguishes proven optimal, CP-SAT feasible with gap, and each heuristic reason (unit tests).
+- [x] A capacity-only scenario whose model score improves shows the solver-noise warning (unit and component tests).
+- [x] Independent-check receipt lists the rule families with counts; runs without a receipt say so (component test, real-API Edge preflight).
+- [x] Cross-plant plans state that fleet and dock capacity are checked only at release (unit and component tests).
+- [x] Timeline pin resolves to the saved operation and is preserved by the next run (component test and real-API Edge check).
+- [x] Typed flow-board alerts render; legacy alert text still renders for older APIs (component tests).
+- [x] Admin page has grouped sections, in-page navigation and level-3 card headings (component test, Edge at 1440 and 390 px).
+- [x] axe 4.14.1 WCAG 2.2 AA on board, optimizer, scenario and admin at 1440 and 390 px: only timeline `target-size`, covered by the 44 px operation list.
+- [x] No horizontal overflow at 390 px on optimizer and scenario summaries (Edge measurement).
+- [ ] Founder rehearsal of Script A, spoken and timed (`docs/CEO_DEMO.md`; run `frontend/scripts/founder_demo_check.py` first).
+- [ ] Narrator pass over the Decision Summary on the populated demo.
+
 ## Founder presentation five-minute test
 
 | Time | Screen | Audience question answered | Honest limit |
