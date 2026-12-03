@@ -7,7 +7,8 @@ All schedule hours are measured from the planning origin (hour zero).
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
 import math
 
 from sqlalchemy import select
@@ -23,6 +24,63 @@ from models import Part, Resource, ScheduledOperation, ScheduleVersion, WorkOrde
 
 class ScheduleValidationError(AssertionError):
     """A persisted schedule violates a physical production constraint."""
+
+
+VALIDATOR_VERSION = 2
+# Rule families reported in a validation receipt, in display order. A count of
+# zero means the family had nothing to examine in that schedule.
+RULE_FAMILIES: tuple[tuple[str, str, str], ...] = (
+    ("structure", "Operation records",
+     "Known orders, resources and stages, positive durations, no start before the planning time"),
+    ("planning_grid", "Planning grid", "Start and end times sit on the configured planning grid"),
+    ("qualifications", "Resource qualifications",
+     "Stage, plant, alloy, active status, recipe and vessel size match each operation"),
+    ("durations", "Operation durations", "Durations match part cycle times and order quantities"),
+    ("routes_precedence", "Routes and precedence",
+     "Each order runs its route in sequence, including transfer time between stages"),
+    ("plant_transfers", "Cross-plant transfers", "Transferred orders use the planned plant at each stage"),
+    ("calendars", "Calendars and closures", "No operation overlaps a resource closure"),
+    ("calendar_coverage", "Calendar coverage", "The schedule ends within the installed calendar"),
+    ("resource_outages", "Resource outages", "No operation uses a resource taken out of service"),
+    ("wip_locks", "Work-in-progress locks",
+     "Locked work stays on its resource, and no operation uses that resource before the lock ends"),
+    ("excluded_orders", "Held and cancelled orders", "Orders excluded from scheduling have no operations"),
+    ("machine_conflicts", "Machine conflicts and setups",
+     "No machine runs two operations at once, and part changes leave the setup time"),
+    ("debinding_vessels", "Debinding vessels", "Each vessel holds one lot at a time"),
+    ("shared_tooling", "Shared molds", "A physical mold is used by one operation at a time"),
+    ("furnace_batches", "Furnace batches",
+     "Each batch has one recipe, fits furnace capacity, runs as one cycle and does not overlap another"),
+    ("continuous_lanes", "Continuous lanes", "Feed spacing, draining, recipe changes and inline capacity"),
+)
+_FAMILY_IDS = frozenset(family_id for family_id, _label, _description in RULE_FAMILIES)
+
+
+@dataclass
+class ValidationReceipt:
+    """What a successful validation examined. A failed validation raises instead."""
+
+    operations_checked: int
+    orders_checked: int
+    checked: Counter = field(default_factory=Counter)
+
+    def record(self, family_id: str, count: int = 1) -> None:
+        if family_id not in _FAMILY_IDS:
+            raise ValueError(f"Unknown validation rule family {family_id}")
+        self.checked[family_id] += count
+
+    def as_dict(self) -> dict:
+        return {
+            "passed": True,
+            "validator_version": VALIDATOR_VERSION,
+            "operations_checked": self.operations_checked,
+            "orders_checked": self.orders_checked,
+            "rule_families": [
+                {"id": family_id, "label": label, "description": description,
+                 "checked": self.checked.get(family_id, 0)}
+                for family_id, label, description in RULE_FAMILIES
+            ],
+        }
 
 
 def _route_for(order, part) -> tuple[str, ...]:
@@ -53,16 +111,18 @@ def validate_schedule_rows(
     current_time: float = 0.0,
     unavailable_resource_ids: set[str] | None = None,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID,
-) -> None:
+) -> ValidationReceipt:
     """Raise ``ScheduleValidationError`` if any operation is physically invalid.
 
     ``operations`` should be raw ``ScheduledOperation`` rows for one schedule
     version. Related work orders, parts, and resources are supplied separately
     so callers can use any database/session without coupling this validator to
-    solver internals.
+    solver internals. Returns a receipt of the rule families examined.
     """
     if current_time < 0:
         raise ValueError("current_time must use non-negative hours from the planning origin")
+    operations = list(operations)
+    receipt = ValidationReceipt(operations_checked=len(operations), orders_checked=0)
     unavailable = unavailable_resource_ids or set()
     order_by_id = {order.id: order for order in work_orders}
     part_by_id = {part.id: part for part in parts}
@@ -139,13 +199,21 @@ def validate_schedule_rows(
                 raise ScheduleValidationError(
                     f"Operation {_operation_id(op)} duration does not match the part cycle time and quantity"
                 )
+            receipt.record("durations")
 
-        for blackout_start, blackout_end in getattr(resource, "blackout_windows", None) or []:
+        blackouts = getattr(resource, "blackout_windows", None) or []
+        for blackout_start, blackout_end in blackouts:
             if _overlaps(op.start_hour, op.end_hour, float(blackout_start), float(blackout_end)):
                 raise ScheduleValidationError(
                     f"{op.stage} operation {_operation_id(op)} overlaps {resource.id} blackout "
                     f"[{blackout_start}, {blackout_end}]"
                 )
+        receipt.record("structure")
+        receipt.record("qualifications")
+        if blackouts:
+            receipt.record("calendars")
+        if unavailable:
+            receipt.record("resource_outages")
 
         ops_by_order[op.work_order_id].append(op)
         ops_by_resource[op.resource_id].append(op)
@@ -155,12 +223,24 @@ def validate_schedule_rows(
             batch_id = op.batch_id or op.work_order_id
             furnace_batches[(op.resource_id, batch_id)].append(op)
 
+    lock_until: dict[str, float] = {}
     for order in work_orders:
         scheduled = ops_by_order.get(order.id, [])
         if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
             if scheduled:
                 raise ScheduleValidationError(f"Excluded work order {order.id} has scheduled operations")
+            receipt.record("excluded_orders")
             continue
+        receipt.orders_checked += 1
+        receipt.record("routes_precedence")
+        if getattr(order, "stage_transfers", None):
+            receipt.record("plant_transfers")
+        # Every scheduler reserves a locked resource for all orders until the
+        # lock expires, so no operation may use it earlier.
+        if order.locked_resource_id and (order.locked_until_hour or 0) > 0:
+            lock_until[order.locked_resource_id] = max(
+                lock_until.get(order.locked_resource_id, 0.0), float(order.locked_until_hour)
+            )
         part = part_by_id[order.part_id]
         expected_route = list(routes[order.id] if order.id in routes else _route_for(order, part))
         ordered = sorted(scheduled, key=lambda op: expected_route.index(op.stage))
@@ -192,15 +272,32 @@ def validate_schedule_rows(
                         f"Locked work order {order.id} starts before lock expires at {order.locked_until_hour}"
                     )
 
+    for resource_id, until in lock_until.items():
+        for op in ops_by_resource.get(resource_id, []):
+            if op.start_hour + 1e-9 < until:
+                raise ScheduleValidationError(
+                    f"Resource {resource_id} is locked for work in progress until {until}, "
+                    f"but operation {_operation_id(op)} starts at {op.start_hour}"
+                )
+        receipt.record("wip_locks")
+
     for tool_id, assigned in tool_ops.items():
         _validate_non_overlap(assigned, f"physical mold {tool_id}")
+        receipt.record("shared_tooling")
 
     for resource_id, assigned in ops_by_resource.items():
         resource = resource_by_id[resource_id]
         assigned.sort(key=lambda op: (op.start_hour, op.end_hour, _operation_id(op)))
         if continuous_feed(resource) is not None:
             _validate_continuous_lane(assigned, resource, order_by_id, part_by_id, grid)
+            receipt.record("continuous_lanes")
+        elif resource.stage == "Debinding":
+            # A batch debinding vessel holds one lot at a time; its capacity
+            # bounds the lot size, which the operation loop already checks.
+            _validate_non_overlap(assigned, f"debinding vessel {resource_id}")
+            receipt.record("debinding_vessels")
         elif is_discrete_stage(resource.stage):
+            receipt.record("machine_conflicts")
             for previous, following in zip(assigned, assigned[1:]):
                 if previous.end_hour > following.start_hour + 1e-9:
                     raise ScheduleValidationError(
@@ -250,6 +347,7 @@ def validate_schedule_rows(
         start_hour, end_hour = next(iter(windows))
         if abs((end_hour - start_hour) - expected_hours) > 1e-6:
             raise ScheduleValidationError(f"Furnace batch {batch_id} duration does not match its recipe cycle")
+        receipt.record("furnace_batches")
 
     by_furnace_runs: dict[str, list] = defaultdict(list)
     for (resource_id, _batch_id), batch in furnace_batches.items():
@@ -259,6 +357,7 @@ def validate_schedule_rows(
         by_furnace_runs[resource_id].append(batch[0])
     for resource_id, runs in by_furnace_runs.items():
         _validate_non_overlap(runs, f"furnace {resource_id}")
+    return receipt
 
 
 def _validate_continuous_lane(operations, resource, order_by_id, part_by_id, grid):
@@ -308,7 +407,7 @@ async def validate_schedule(
     schedule_version_id: str,
     *,
     current_time: float = 0.0,
-) -> None:
+) -> ValidationReceipt:
     """Load raw persisted rows for one version and validate without solver flags."""
     version = await session.get(ScheduleVersion, schedule_version_id)
     if version is None:
@@ -320,4 +419,4 @@ async def validate_schedule(
     parts = list((await session.scalars(select(Part))).all())
     resources = list((await session.scalars(select(Resource))).all())
     grid = PlanningGrid((version.provenance or {}).get("planning_step_minutes", DEFAULT_PLANNING_GRID.step_minutes))
-    validate_schedule_rows(operations, orders, parts, resources, current_time=current_time, grid=grid)
+    return validate_schedule_rows(operations, orders, parts, resources, current_time=current_time, grid=grid)

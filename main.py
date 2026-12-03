@@ -96,6 +96,9 @@ def configured_planning_grid() -> PlanningGrid:
     return PlanningGrid(int(minutes))
 
 
+MIN_PRODUCTION_TOKEN_LENGTH = 32
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     retention_policy = configured_retention_policy()
@@ -113,6 +116,12 @@ async def lifespan(_app: FastAPI):
             raise RuntimeError("Production requires INDOFLOW_API_TOKEN and configured administrator credentials")
         if _matches_configured_token(shared_token, "INDOFLOW_API_TOKEN"):
             raise RuntimeError("Production requires separate API and administrator tokens")
+        for name, value in (("INDOFLOW_API_TOKEN", os.getenv("INDOFLOW_API_TOKEN", "")),
+                            ("INDOFLOW_ADMIN_TOKEN", shared_token)):
+            if value and len(value) < MIN_PRODUCTION_TOKEN_LENGTH:
+                raise RuntimeError(
+                    f"Production requires {name} to be at least {MIN_PRODUCTION_TOKEN_LENGTH} characters"
+                )
         database_url = os.getenv("DATABASE_URL", "")
         if not database_url.startswith(("postgresql+asyncpg://", "postgresql://")):
             raise RuntimeError("Production requires DATABASE_URL using PostgreSQL")
@@ -267,8 +276,8 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
     description=(
-        "Read-only production scheduling and WIP bottleneck optimization for "
-        "the Hoskote and Doddaballapura MIM plants. Schedule runs are stored; "
+        "Constraint-aware production scheduling and decision support for "
+        "metal injection molding plants. Schedule runs are stored; "
         "work orders and shop-floor state are never changed by optimization."
     ),
 )
@@ -888,11 +897,11 @@ async def liveness() -> dict[str, str]:
 
 
 @app.post("/api/seed", response_model=SeedResponse, dependencies=[Depends(require_admin)])
-async def seed(only_safe: bool = False) -> SeedResponse:
-    """Reset and repopulate the deterministic demo dataset."""
+async def seed(only_safe: bool = False, profile: Literal["standard", "compact"] = "standard") -> SeedResponse:
+    """Reset and repopulate a deterministic synthetic demo dataset."""
     if os.getenv("APP_ENV", "development").lower() == "production":
         raise HTTPException(status_code=404, detail="Seed endpoint disabled in production")
-    counts = await seed_database(only_safe=only_safe)
+    counts = await seed_database(only_safe=only_safe, profile=profile)
     if counts is None:
         raise HTTPException(status_code=409, detail="Demo seeding is unsafe for the current factory dataset")
     return SeedResponse(message="Factory data reset and seeded", **counts)
@@ -1987,8 +1996,11 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
 
 def _validate_generated_schedule(
     result, orders, parts, resources, *, grid, unavailable_resource_ids=None, calendar_coverage=None,
-) -> None:
-    """Reject solver output before exposing it or persisting a schedule run."""
+) -> dict:
+    """Reject solver output before exposing it or persisting a schedule run.
+
+    Returns the validation receipt: the rule families the independent checks examined.
+    """
     try:
         if any(
             not grid.includes_hour(hour)
@@ -1996,7 +2008,7 @@ def _validate_generated_schedule(
             for hour in (operation.start_hour, operation.end_hour)
         ):
             raise ScheduleValidationError("Operation is outside the planning grid")
-        validate_schedule_rows(
+        receipt = validate_schedule_rows(
             result.operations,
             orders,
             parts,
@@ -2009,8 +2021,12 @@ def _validate_generated_schedule(
             status_code=500,
             detail="Generated schedule failed independent validation",
         ) from exc
+    receipt.record("planning_grid", len(result.operations))
     if calendar_coverage and any(op.end_hour > calendar_coverage["coverage_hours"] for op in result.operations):
         raise HTTPException(409, "Schedule extends past the recurring calendar coverage. Extend the factory calendar.")
+    if calendar_coverage:
+        receipt.record("calendar_coverage", len(result.operations))
+    return receipt.as_dict()
 
 
 @app.post("/api/schedule/optimize", dependencies=[Depends(require_api_access)])
@@ -2177,11 +2193,19 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     baseline_result, baseline_ms = baseline_run
     optimized_result, optimized_ms = optimized_run
-    _validate_generated_schedule(baseline_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
-    _validate_generated_schedule(optimized_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
+    baseline_validation = _validate_generated_schedule(
+        baseline_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage,
+    )
+    optimized_validation = _validate_generated_schedule(
+        optimized_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage,
+    )
     common = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
-    baseline_provenance = {**common, **_solver_provenance(baseline_result, baseline_ms, grid=grid, baseline=True)}
-    optimized_provenance = {**common, **_solver_provenance(optimized_result, optimized_ms, grid=grid)}
+    baseline_provenance = {**common, **_solver_provenance(
+        baseline_result, baseline_ms, grid=grid, baseline=True, validation=baseline_validation,
+    )}
+    optimized_provenance = {**common, **_solver_provenance(
+        optimized_result, optimized_ms, grid=grid, validation=optimized_validation,
+    )}
     if pin_provenance is not None:
         times = {(op.work_order_id, op.stage): (op.resource_id, op.start_hour, op.end_hour)
                  for op in optimized_result.operations}
@@ -2247,7 +2271,7 @@ def _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resourc
     return provenance
 
 
-def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
+def _solver_provenance(result, elapsed_ms, *, grid, validation: dict, baseline=False):
     cp_status = None if baseline else result.metrics["cp_sat_status"]
     solver_status = "HEURISTIC" if baseline else result.metrics["solver_status"]
     method = "HEURISTIC" if "FALLBACK" in solver_status or solver_status.startswith("HEURISTIC_") else "CP_SAT"
@@ -2256,7 +2280,9 @@ def _solver_provenance(result, elapsed_ms, *, grid, baseline=False):
         "method": "FIFO_BASELINE" if baseline else method,
         "solver_status": solver_status,
         "cp_sat_status": cp_status,
-        "feasible": True,
+        # Feasible means the independent validator passed this exact schedule.
+        "feasible": bool(validation.get("passed")),
+        "validation": validation,
         "solve_elapsed_ms": elapsed_ms,
         "planning_step_minutes": grid.step_minutes,
         "operation_count": len(result.operations),
@@ -2565,8 +2591,10 @@ async def _simulate_run(
         }
     if expected_replay is not None and replay_verification != expected_replay:
         raise HTTPException(409, "The solver returned a different result from the saved schedule")
-    _validate_generated_schedule(reference, original_specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
-    _validate_generated_schedule(
+    reference_validation = _validate_generated_schedule(
+        reference, original_specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage,
+    )
+    scenario_validation = _validate_generated_schedule(
         scenario,
         scenario_specs,
         parts,
@@ -2612,8 +2640,8 @@ async def _simulate_run(
     }
     input_provenance = _input_provenance(input_snapshot_id, captured_at, calendar_coverage, resources)
     input_provenance["planning_step_minutes"] = grid.step_minutes
-    reference_provenance = _solver_provenance(reference, reference_ms, grid=grid)
-    scenario_provenance = _solver_provenance(scenario, scenario_ms, grid=grid)
+    reference_provenance = _solver_provenance(reference, reference_ms, grid=grid, validation=reference_validation)
+    scenario_provenance = _solver_provenance(scenario, scenario_ms, grid=grid, validation=scenario_validation)
     saved_scenario = None
     if request.save_name is not None:
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)

@@ -55,7 +55,7 @@ At inspected revision, the repo has:
 - `frontend/src/main.tsx`, `frontend/index.html`, Lucide icons; npm lockfile and scripts for dev, build, lint and format.
 - FastAPI `/api/flow-board`, `/api/catalog`, `/api/schedule/optimize`, `/api/schedule/simulate`, `/api/seed`, `/api/import/erp-csv`, `/health`, `/health/live`.
 - SQLAlchemy models and migrations, SQLite development default, PostgreSQL deployment configuration, OR-Tools CP-SAT scheduling, heuristic path for large cases and an independent schedule validator.
-- A deterministic synthetic seed of **150 orders, 50 parts, 18 resources** across **Hoskote and Doddaballapura example plant labels**. Four example sintering resources are `F-1` through `F-4`; two per plant in the demo. Resource and plant configuration is *synthetic*, not an Indo-MIM equipment inventory.
+- A deterministic synthetic seed of **150 orders, 50 parts, 18 resources** across two neutral example plants, **Plant-A and Plant-B**. Four example sintering resources are `F-1` through `F-4`; two per plant in the demo. Resource and plant configuration is *synthetic*, not an Indo-MIM equipment inventory.
 - `docs/CEO_DEMO.md` with a 5-minute walkthrough.
 - GitHub Actions CI configured to run Python lint/tests, frontend install/build/lint, and Docker build. The last CI at the reference revision passed. Rerun local checks rather than assuming the present checkout is green.
 

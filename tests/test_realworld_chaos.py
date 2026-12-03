@@ -125,13 +125,13 @@ def test_part_specific_route_skips_unneeded_machining_and_validates():
 def test_order_plant_prevents_cross_plant_stage_assignments():
     parts, resources = _parts_and_resources()
     part = next(part for part in parts.values() if part.alloy_family == "MIM-17-4PH")
-    order = _order(part, 702, due=500, plant="Hoskote")
+    order = _order(part, 702, due=500, plant="Plant-A")
 
     result = solve([order], resources, parts, time_limit_seconds=1.0)
 
     assert result.operations
     plants = {next(resource for resource in resources if resource.id == op.resource_id).plant for op in result.operations}
-    assert plants == {"Hoskote"}
+    assert plants == {"Plant-A"}
     _assert_independently_feasible(result, [order], parts, resources)
 
 
@@ -142,9 +142,9 @@ def test_order_plant_prevents_cross_plant_stage_assignments():
 def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit(handling, minimum_hours):
     parts, resources = _parts_and_resources()
     part = next(part for part in parts.values() if part.alloy_family == "MIM-4605")
-    order = replace(_order(part, 703, due=500, plant="Hoskote"), stage_transfers={
-        "Sintering": {"plant": "Doddaballapura", "hours": 1.1, **handling},
-        "Finishing": {"plant": "Hoskote", "hours": 0.5},
+    order = replace(_order(part, 703, due=500, plant="Plant-A"), stage_transfers={
+        "Sintering": {"plant": "Plant-B", "hours": 1.1, **handling},
+        "Finishing": {"plant": "Plant-A", "hours": 0.5},
     })
     result_set = (
         run_baseline([order], resources, parts),
@@ -155,12 +155,12 @@ def test_cross_plant_transfers_use_qualified_resources_and_reserve_transit(handl
     for result in result_set:
         _assert_independently_feasible(result, [order], parts, resources)
         operations = {op.stage: op for op in result.operations}
-        assert plant_by_resource[operations["Debinding"].resource_id] == "Hoskote"
-        assert plant_by_resource[operations["Sintering"].resource_id] == "Doddaballapura"
+        assert plant_by_resource[operations["Debinding"].resource_id] == "Plant-A"
+        assert plant_by_resource[operations["Sintering"].resource_id] == "Plant-B"
         assert operations["Sintering"].start_hour - operations["Debinding"].end_hour >= minimum_hours
-        assert plant_by_resource[operations["Finishing"].resource_id] == "Hoskote"
+        assert plant_by_resource[operations["Finishing"].resource_id] == "Plant-A"
         preceding = operations.get("CNC Machining", operations["Sintering"])
-        assert plant_by_resource[preceding.resource_id] == "Doddaballapura"
+        assert plant_by_resource[preceding.resource_id] == "Plant-B"
         assert operations["Finishing"].start_hour - preceding.end_hour >= 0.5
 
     rows = _persisted_rows(result_set[0])
@@ -197,7 +197,7 @@ def test_oversized_lot_is_rejected_before_debinding_capacity_is_violated():
     for resource in resources:
         resource.blackout_windows = []
     part = next(part for part in parts.values() if part.alloy_family == "MIM-17-4PH")
-    order = _order(part, 703, due=500, plant="Hoskote", quantity=500)
+    order = _order(part, 703, due=500, plant="Plant-A", quantity=500)
     with pytest.raises(FactoryDataError, match="exceeds the largest compatible debinding vessel"):
         validate_factory_data(resources, list(parts.values()), [order])
 
@@ -298,20 +298,20 @@ async def test_dirty_erp_csv_import_sanitizes_rows_and_optimization_continues(cs
         "cnc_machining_cycle_mins", "finishing_cycle_mins",
     ])
     writer.writerow([
-        "ERP-CHAOS-001", " dirty-sku-01 ", " HOSKOTE ", "Imported part", "aerospace",
+        "ERP-CHAOS-001", " dirty-sku-01 ", " PLANT-A ", "Imported part", "aerospace",
         " mim-17-4ph ", "", "5", "-24", "5", "Molding",
         "Molding > Debinding > Sintering > Finishing", "2", "390", "600", "", "1.2",
     ])
     writer.writerow([
-        "ERP-CHAOS-001", "DIRTY-SKU-02", "Hoskote", "Duplicate", "Aerospace",
+        "ERP-CHAOS-001", "DIRTY-SKU-02", "Plant-A", "Duplicate", "Aerospace",
         "MIM-17-4PH", "", "4", "24", "3", "Molding", "", "", "", "", "", "",
     ])
     writer.writerow([
-        "ERP-CHAOS-002", "DIRTY-SKU-03", "Hoskote", "Zero quantity", "Medical",
+        "ERP-CHAOS-002", "DIRTY-SKU-03", "Plant-A", "Zero quantity", "Medical",
         "MIM-316L", "", "0", "24", "3", "Molding", "", "", "", "", "", "",
     ])
     writer.writerow([
-        "ERP-CHAOS-003", "DIRTY-SKU-04", "Hoskote", "Missing alloy", "Medical",
+        "ERP-CHAOS-003", "DIRTY-SKU-04", "Plant-A", "Missing alloy", "Medical",
         "", "", "2", "24", "3", "Molding", "", "", "", "", "", "",
     ])
 
@@ -344,7 +344,7 @@ async def test_dirty_erp_csv_import_sanitizes_rows_and_optimization_continues(cs
 async def test_erp_csv_requires_explicit_classification_and_unique_headers(csv_import_client):
     missing_segment = (
         "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-        "ERP-CHAOS-004,NO-SEGMENT,Hoskote,,MIM-17-4PH,1,24,Molding\n"
+        "ERP-CHAOS-004,NO-SEGMENT,Plant-A,,MIM-17-4PH,1,24,Molding\n"
     )
     response = await csv_import_client.post(
         "/api/import/erp-csv", content=missing_segment,
@@ -356,7 +356,7 @@ async def test_erp_csv_requires_explicit_classification_and_unique_headers(csv_i
 
     duplicate_header = (
         "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,SKU_CODE\n"
-        "ERP-CHAOS-005,DUP-HEADER,Hoskote,Aerospace,MIM-17-4PH,1,24,Molding,DUP-HEADER\n"
+        "ERP-CHAOS-005,DUP-HEADER,Plant-A,Aerospace,MIM-17-4PH,1,24,Molding,DUP-HEADER\n"
     )
     response = await csv_import_client.post(
         "/api/import/erp-csv", content=duplicate_header,
@@ -367,7 +367,7 @@ async def test_erp_csv_requires_explicit_classification_and_unique_headers(csv_i
 
     no_cycle_times = (
         "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-        "ERP-CHAOS-006,NO-CYCLE-TIMES,Hoskote,Aerospace,MIM-17-4PH,1,24,Molding\n"
+        "ERP-CHAOS-006,NO-CYCLE-TIMES,Plant-A,Aerospace,MIM-17-4PH,1,24,Molding\n"
     )
     response = await csv_import_client.post(
         "/api/import/erp-csv", content=no_cycle_times,
@@ -480,3 +480,60 @@ def test_simple_schedule_above_300_orders_enters_cp_sat(distinct_parts, setup_mi
 
     assert result.metrics["cp_sat_status"] in {"UNKNOWN", "FEASIBLE", "OPTIMAL"}
     _assert_independently_feasible(result, orders, parts, [resource])
+
+
+def test_independent_validator_rejects_overlapping_lots_in_one_debinding_vessel():
+    parts, resources = _parts_and_resources()
+    for resource in resources:
+        resource.blackout_windows = []
+    source = list(parts.values())[:8]
+    orders = [_order(part, 900 + index, due=500) for index, part in enumerate(source)]
+    result = solve(orders, resources, parts, time_limit_seconds=1.0)
+    raw_rows = _persisted_rows(result)
+    validate_schedule_rows(raw_rows, orders, list(parts.values()), resources)
+    debinding = [row for row in raw_rows if row.stage == "Debinding"]
+    resource_by_id = {resource.id: resource for resource in resources}
+    pair = next(
+        (first, second)
+        for first in debinding for second in debinding
+        if first.resource_id != second.resource_id
+        and resource_by_id[first.resource_id].plant == resource_by_id[second.resource_id].plant
+        and first.start_hour < second.end_hour and second.start_hour < first.end_hour
+    )
+    # Two lots that really ran in separate vessels are rewritten into one vessel.
+    pair[1].resource_id = pair[0].resource_id
+    with pytest.raises(ScheduleValidationError, match=f"debinding vessel {pair[0].resource_id}"):
+        validate_schedule_rows(raw_rows, orders, list(parts.values()), resources)
+
+
+def test_independent_validator_keeps_other_work_off_a_resource_locked_for_wip():
+    parts, resources = _parts_and_resources()
+    for resource in resources:
+        resource.blackout_windows = []
+        if resource.stage == "Molding" and resource.id != "M-1":
+            resource.status = "DOWN"
+    plant = next(resource.plant for resource in resources if resource.id == "M-1")
+    source = [part for part in parts.values() if part.requires_machining][:3]
+    orders = [
+        _order(source[0], 950, due=500, lock="M-1", lock_until=20, plant=plant),
+        _order(source[1], 951, due=500, plant=plant),
+        _order(source[2], 952, due=500, status="QUALITY_HOLD", plant=plant),
+    ]
+    result = solve(orders, resources, parts, time_limit_seconds=1.0)
+    raw_rows = _persisted_rows(result)
+    receipt = validate_schedule_rows(raw_rows, orders, list(parts.values()), resources).as_dict()
+    checked = {family["id"]: family["checked"] for family in receipt["rule_families"]}
+    assert receipt["passed"] is True
+    assert receipt["operations_checked"] == len(raw_rows)
+    assert receipt["orders_checked"] == 2
+    assert checked["wip_locks"] == 1
+    assert checked["excluded_orders"] == 1
+    assert checked["debinding_vessels"] >= 1
+    assert checked["continuous_lanes"] == 0
+
+    other = next(row for row in raw_rows if row.work_order_id == "chaos-0951" and row.stage == "Molding")
+    assert other.resource_id == "M-1" and other.start_hour >= 20
+    duration = other.end_hour - other.start_hour
+    other.start_hour, other.end_hour = 0.0, duration
+    with pytest.raises(ScheduleValidationError, match="locked for work in progress until 20"):
+        validate_schedule_rows(raw_rows, orders, list(parts.values()), resources)

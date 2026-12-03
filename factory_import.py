@@ -234,9 +234,14 @@ async def dataset_metadata(session):
         select(Part.id).exists() | select(Resource.id).exists()
     )))
     kind, dataset_id = await dataset_origin(session) if populated else ("empty", None)
+    profile = None
+    if kind in {"synthetic", "mixed"} and dataset_id:
+        # seed.py writes the marker as demo-<profile>-<uuid>; older markers are a bare UUID.
+        profile = next((name for name in ("standard", "compact") if dataset_id.startswith(f"demo-{name}-")), None)
     return {
         "dataset_type": kind,
         "dataset_id": dataset_id,
+        "dataset_profile": profile,
         "has_orders": has_orders,
         "seed_safe": kind in {"empty", "synthetic"} and os.getenv("APP_ENV", "development").lower() != "production",
     }

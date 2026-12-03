@@ -54,6 +54,8 @@ ADMIN_ROUTES = {
     ("GET", "/api/admin/quality/inspections"),
     ("POST", "/api/admin/quality/inspections"),
     ("POST", "/api/admin/quality/releases"),
+    ("POST", "/api/admin/quality/transfer-receipts"),
+    ("POST", "/api/admin/master-data-change"),
     ("GET", "/api/admin/schedule-retention"),
     ("POST", "/api/admin/schedule-retention"),
     ("POST", "/api/admin/schedule-expiration"),

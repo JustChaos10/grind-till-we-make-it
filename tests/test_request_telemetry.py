@@ -42,3 +42,16 @@ async def test_production_rejects_shared_privileged_credential(monkeypatch):
     with pytest.raises(RuntimeError, match="separate"):
         async with lifespan(FastAPI()):
             pass
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("weak", ["INDOFLOW_API_TOKEN", "INDOFLOW_ADMIN_TOKEN"])
+async def test_production_rejects_short_bearer_tokens(monkeypatch, weak):
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@db.invalid/indoflow")
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "a" * 40)
+    monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "b" * 40)
+    monkeypatch.setenv(weak, "short-token")
+    with pytest.raises(RuntimeError, match=f"{weak} to be at least 32 characters"):
+        async with lifespan(FastAPI()):
+            pass

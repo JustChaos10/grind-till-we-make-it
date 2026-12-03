@@ -98,7 +98,7 @@ def test_quality_release_requires_latest_passing_inspection_and_preserves_eviden
     def import_order(status, hour):
         return client.post(
             "/api/import/erp-csv", headers={**admin, "X-Source-Timestamp": f"2025-01-01T{hour}:00:00Z"},
-            content=columns + f"{number},QA-LOCAL-SKU,Hoskote,Aerospace,MIM-17-4PH,10,200,Quality Inspection,"
+            content=columns + f"{number},QA-LOCAL-SKU,Plant-A,Aerospace,MIM-17-4PH,10,200,Quality Inspection,"
                               f"{status},Finishing>Quality Inspection,2,3\n",
         )
 

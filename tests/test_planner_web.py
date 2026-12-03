@@ -439,3 +439,64 @@ def test_authenticated_browser_fanout_and_cache_expiry(web, monkeypatch):
     web.app.users["test-planner"] = password_hash("replacement-secret")
     assert web.get("/", auth=("test-planner", "test-secret")).status_code == 401
     assert web.get("/", auth=("test-planner", "replacement-secret")).status_code == 200
+
+
+# Backend routes deliberately unreachable from the browser gateway, with the reason.
+NOT_BROWSER_EXPOSED = {
+    ("GET", "/api/admin/schedule-lifecycle"): "audit history is read with administrator API credentials",
+    ("POST", "/api/import/published-schedules"): "factory-published plans arrive from integration jobs",
+    ("POST", "/api/import/resource-utilization"): "machine-activity collectors post with source-bound credentials",
+    ("POST", "/api/import/stage-queue-visits"): "queue collectors post with source-bound credentials",
+}
+
+
+def test_every_admin_and_import_route_is_allowlisted_or_explicitly_excluded():
+    from fastapi.routing import APIRoute
+
+    import main
+    import planner_web
+
+    routes = {
+        (method, route.path)
+        for route in main.app.routes if isinstance(route, APIRoute)
+        for method in route.methods
+        if route.path.startswith(("/api/admin/", "/api/import/"))
+    }
+
+    def reachable(method, path):
+        if (method, path) in planner_web.ADMIN_ROUTES | planner_web.PLANNER_ROUTES:
+            return True
+        pattern = planner_web.ADMIN_DETAIL_ROUTES.get(method)
+        concrete = path.replace("{batch_id}", "batch-1").replace("{schedule_id}", "schedule-1")
+        return bool(pattern and pattern.fullmatch(concrete))
+
+    missing = sorted(route for route in routes if not reachable(*route) and route not in NOT_BROWSER_EXPOSED)
+    assert missing == [], "Add these routes to the planner gateway or to NOT_BROWSER_EXPOSED with a reason"
+    stale = sorted(route for route in NOT_BROWSER_EXPOSED if route not in routes or reachable(*route))
+    assert stale == []
+
+
+def test_admin_gateway_forwards_quality_transfer_receipts_and_master_data_changes(tmp_path):
+    (tmp_path / "index.html").write_text("<html>Planner build</html>")
+    planner_auth = ("planner", "plan-secret")
+    admin_auth = ("admin", "admin-secret")
+    users = {name: {"role": name, "password_hash": password_hash(secret)} for name, secret in (planner_auth, admin_auth)}
+    admin_token = "b" * 64
+    calls = []
+
+    async def backend(scope, receive, send):
+        await receive()
+        calls.append((scope["method"], scope["path"], httpx.Headers(scope["headers"])["authorization"]))
+        await JSONResponse({"ok": True})(scope, receive, send)
+
+    origin = "https://planner.test"
+    app = PlannerWeb(origin=origin, users=users, token="planner-token",
+                     admin_tokens={"admin": admin_token}, static_dir=tmp_path, backend=backend)
+    web = TestClient(app, base_url=origin)
+    for path in ("/api/admin/quality/transfer-receipts", "/api/admin/master-data-change"):
+        assert web.post(path, auth=planner_auth, json={}, headers={"Origin": origin}).status_code == 404
+        assert web.post(path, auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 200
+    assert calls == [
+        ("POST", "/api/admin/quality/transfer-receipts", f"Bearer {admin_token}"),
+        ("POST", "/api/admin/master-data-change", f"Bearer {admin_token}"),
+    ]

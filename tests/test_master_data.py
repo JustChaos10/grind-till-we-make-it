@@ -32,7 +32,7 @@ def test_sku_process_change_requires_named_confirmation_and_closed_work(client, 
         db.execute(
             "INSERT INTO work_orders (id, wo_number, part_id, plant, quantity, due_date_hours, priority, "
             "current_stage, status, wip_age_hours, locked_until_hour) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("master-test-order", "MASTER-CLOSED", "master-test-part", "Hoskote", 1, 5, 3,
+            ("master-test-order", "MASTER-CLOSED", "master-test-part", "Plant-A", 1, 5, 3,
              "Finishing", "QUEUED", 0, 0),
         )
     path = "/api/admin/master-data-change"
@@ -67,12 +67,12 @@ def test_resource_move_preserves_old_identity_and_blocks_reactivation(client, ma
             "INSERT INTO resources (id, name, plant, stage, capacity_units, alloy_compatibility, "
             "recipe_compatibility, setup_changeover_mins, blackout_windows, status) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            ("master-test-source", "Master test old", "Hoskote", "Finishing", 7,
+            ("master-test-source", "Master test old", "Plant-A", "Finishing", 7,
              '["MIM-17-4PH"]', "[]", 0, "[[1, 2]]", "DOWN"),
         )
     path = "/api/admin/master-data-change"
     payload = {"kind": "resource_move", "resource_id": "master-test-source", "successor_id": "master-test-new",
-               "successor_name": "Master test new", "plant": "Doddaballapura", "stage": "Finishing",
+               "successor_name": "Master test new", "plant": "Plant-B", "stage": "Finishing",
                "reason": "Asset transfer"}
     response = client.post(path, json=payload, headers=master_admin)
     assert response.status_code == 200, response.text
@@ -86,18 +86,18 @@ def test_resource_move_preserves_old_identity_and_blocks_reactivation(client, ma
             "WHERE id IN ('master-test-source', 'master-test-new') ORDER BY id DESC",
         ).fetchall()
     assert [row[:5] for row in rows] == [
-        ("master-test-source", "Hoskote", "Finishing", "INACTIVE", 7),
-        ("master-test-new", "Doddaballapura", "Finishing", "INACTIVE", 7),
+        ("master-test-source", "Plant-A", "Finishing", "INACTIVE", 7),
+        ("master-test-new", "Plant-B", "Finishing", "INACTIVE", 7),
     ]
     assert [json.loads(row[5]) for row in rows] == [[[1, 2]], []]
     response = client.post("/api/import/resources", headers=master_admin, json={"rows": [{
-        "resource_id": "master-test-source", "name": "Master test old", "plant": "Hoskote", "stage": "Finishing",
+        "resource_id": "master-test-source", "name": "Master test old", "plant": "Plant-A", "stage": "Finishing",
         "capacity_units": 7, "alloy_compatibility": ["MIM-17-4PH"], "recipe_compatibility": [], "status": "ACTIVE",
     }]})
     assert response.status_code == 200, response.text
     assert "the resource identity is retired" in response.text
     response = client.post("/api/import/resources", headers=master_admin, json={"rows": [{
-        "resource_id": "master-test-new", "name": "Master test new", "plant": "Doddaballapura",
+        "resource_id": "master-test-new", "name": "Master test new", "plant": "Plant-B",
         "stage": "Finishing", "capacity_units": 7, "alloy_compatibility": [],
         "recipe_compatibility": [], "status": "ACTIVE",
     }]})

@@ -21,7 +21,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /health/live` | none | `{ status: 'alive', service: 'IndoFlow' }` | Process liveness only, not DB readiness |
 | `GET /api/flow-board` | none | WIP counters, queue data, alerts | May return valid zero-filled board with empty database |
 | `GET /api/catalog` | none | Planning step, resource IDs and schedulable order IDs | Used by scenario controls |
-| `GET /api/factory/metadata` | none | Dataset type, ID, synthetic flag, order presence and seed safety | Controls demo availability and shows the dataset label |
+| `GET /api/factory/metadata` | none | Dataset type, ID, `dataset_profile` (`standard`, `compact` or null), order presence and seed safety | Controls demo availability and shows the dataset label |
 | `GET /api/import/freshness` | optional `source=erp`, `calendar` or `resources`, `limit` and `offset` | Recent imports with IDs, source and receipt times, and counts | Source timestamps come from the importer. Planners can share a batch ID with an administrator. |
 | `GET /api/import/batches/{batch_id}/rejections` | batch ID, `limit` up to 100, `offset` | Row numbers, relevant source IDs, error reasons, and total rejected rows | Administrator API only |
 | `GET /api/work-orders` | `limit`, `offset`, and optional `query` up to 128 characters | Orders, route stages and observed current-stage queue entry across all statuses | `query` matches part of an order number or SKU, ignoring letter case. `total` counts all matches before paging. `queue_entered_at` is UTC or null. `latest_quality_release` is null or contains the approved `code`, UTC `released_at`, `resulting_status` and `import_batch_id`. |
@@ -38,7 +38,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |
 | `POST /api/schedule/replay` | Saved scenario ID, optional `source` and `time_limit_seconds` | A fresh scenario comparison and the source scenario | Defaults to the original factory inputs when recorded |
-| `POST /api/seed?only_safe=true` | no body | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode |
+| `POST /api/seed?only_safe=true&profile=compact` | no body; `profile` is `standard` (default) or `compact` | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode; the browser loads `compact` |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
 | `POST /api/import/resources` and `POST /api/import/calendar` | JSON rows | Row-level results for machine capability and calendar imports | Admin authentication. Production imports require `X-Source-Timestamp`. |
 | `POST /api/import/calendar/preview` | IANA time zone, planning range, weekly shifts, and closures | UTC range, available hours, and relative blackout windows | Admin authentication. Read-only. |
@@ -112,7 +112,28 @@ Request currently defined by strict Pydantic model:
 {"time_limit_seconds": 3}
 ```
 
-Valid interval: `0.1 <= time_limit_seconds <= 5.0`; default 5. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
+Valid interval: `0.1 <= time_limit_seconds <= 5.0`; default 5. The CP-SAT search itself is capped at 1.8 seconds (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. `solver_config.time_limit_seconds` in provenance reports the effective limit. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
+
+#### Validation receipt
+
+Every returned and saved schedule has passed the independent validator in `validator.py`. A schedule that fails returns HTTP 500 and is not saved. Each run's provenance carries the result:
+
+```ts
+type ValidationReceipt = {
+  passed: true
+  validator_version: number
+  operations_checked: number
+  orders_checked: number            // schedulable orders; held and cancelled orders are counted separately
+  rule_families: {
+    id: string                      // e.g. "routes_precedence", "furnace_batches", "wip_locks"
+    label: string                   // display label
+    description: string
+    checked: number                 // items examined; 0 means the rule had nothing to check in this schedule
+  }[]
+}
+```
+
+`provenance.feasible` is `true` only when that receipt passed. The receipt describes feasibility checks, not the quality of the plan. Runs saved before validator version 2 have no receipt; show "not recorded". The receipt is stored in provenance, not in metrics, so it does not change result fingerprints used by verified replay.
 
 Response shape:
 
@@ -271,7 +292,7 @@ Named administrators can download a JSON replay bundle for a retained scenario, 
 
 ## F. `POST /api/seed` and CSV import
 
-`POST /api/seed` response:
+`POST /api/seed` accepts `profile=standard` (default, 150 orders) or `profile=compact` (40 orders sized for the exact CP-SAT model; see the README for its assumptions). Both use the neutral plants `Plant-A` and `Plant-B`. An unknown profile returns HTTP 422. Response:
 
 ```ts
 type SeedResponse = {

@@ -316,6 +316,16 @@ def test_optimize_persists_comparable_schedules_without_mutating_work_orders(cli
     assert data["comparison"]["optimized"]["schedule_version_id"]
     optimized = data["comparison"]["optimized"]
     assert optimized["provenance"]["objective_profile"] == "earlier_completion"
+    for run, operations in (("baseline", data["gantt"]["baseline"]), ("optimized", data["gantt"]["optimized"])):
+        provenance = data["comparison"][run]["provenance"]
+        receipt = provenance["validation"]
+        checked = {family["id"]: family["checked"] for family in receipt["rule_families"]}
+        assert provenance["feasible"] is True and receipt["passed"] is True
+        assert receipt["operations_checked"] == len(operations)
+        assert checked["planning_grid"] == len(operations)
+        assert checked["routes_precedence"] == receipt["orders_checked"] > 0
+        assert checked["machine_conflicts"] > 0 and checked["debinding_vessels"] > 0
+        assert "validation" not in data["comparison"][run]
     detail = client.get(f"/api/schedules/{optimized['schedule_version_id']}")
     assert detail.status_code == 200
     assert detail.json()["provenance"] == optimized["provenance"]
@@ -810,7 +820,7 @@ def test_optimize_can_freeze_three_thousand_operations(client, monkeypatch):
     assert client.post('/api/seed').status_code == 200
     with sqlite3.connect(client.app.state.database_path) as connection:
         order_id = connection.execute(
-            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND plant = 'Hoskote' LIMIT 1"
+            "SELECT id FROM work_orders WHERE current_stage = 'Finishing' AND plant = 'Plant-A' LIMIT 1"
         ).fetchone()[0]
         connection.execute("UPDATE work_orders SET status = 'COMPLETED' WHERE id != ?", (order_id,))
         connection.execute(
@@ -865,9 +875,12 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     assert result["scenario_inputs"]["rush_order_ids"] == ["wo-0001"]
     for provenance in (result["provenance"]["reference"], result["provenance"]["scenario"]):
         assert provenance["objective_profile"] == "due_dates"
+        assert provenance["feasible"] is True and provenance["validation"]["passed"] is True
         if provenance["solver_status"] == "HEURISTIC_FALLBACK":
             assert provenance["objective_lower_bound"] is None
             assert provenance["optimality_gap_pct"] is None
+    outages = {family["id"]: family["checked"] for family in result["provenance"]["scenario"]["validation"]["rule_families"]}
+    assert outages["resource_outages"] == result["provenance"]["scenario"]["validation"]["operations_checked"] > 0
     assert client.post("/api/schedule/simulate", json={"down_resource_ids": ["missing"]}).status_code == 422
     assert client.post("/api/schedule/simulate", json={"demand_spike_pct": 400}).status_code == 422
     after_versions = sqlite3.connect(client.app.state.database_path).execute(

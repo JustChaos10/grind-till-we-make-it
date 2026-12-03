@@ -1,8 +1,11 @@
 FROM python:3.12-slim
 
+# APP_ENV defaults to production so a container started without configuration
+# refuses to run open. Override with -e APP_ENV=development for a local demo.
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PIP_NO_CACHE_DIR=1
+    PIP_NO_CACHE_DIR=1 \
+    APP_ENV=production
 
 WORKDIR /app
 

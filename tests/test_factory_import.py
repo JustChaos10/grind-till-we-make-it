@@ -23,7 +23,7 @@ def clear_import_history(client):
 def test_erp_repeat_updates_and_rejects_duplicates(client):
     assert client.post("/api/seed").status_code == 200
     header = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-    row = "TEST-ORDER,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+    row = "TEST-ORDER,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding\n"
     first = client.post("/api/import/erp-csv", content=header + row, headers={"X-Source-Timestamp": "2026-01-02T00:00:00Z"})
     assert first.status_code == 200
     assert first.json()["created"] == 1
@@ -52,7 +52,7 @@ def test_erp_csv_preview_matches_import_and_keeps_factory_revision(client, monke
     preview_url = f"{import_url}/preview"
     history_url = "/api/import/freshness?source=erp"
     columns = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-    first_row = "PREVIEW-EXISTING,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+    first_row = "PREVIEW-EXISTING,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding\n"
     first = client.post(import_url, headers={**admin, "X-Source-Timestamp": "2026-01-02T00:00:00Z"},
                         content=columns + first_row)
     assert first.status_code == 200, first.text
@@ -61,9 +61,9 @@ def test_erp_csv_preview_matches_import_and_keeps_factory_revision(client, monke
 
     next_columns = columns.rstrip() + ",process_route,requires_machining,finishing_cycle_mins\n"
     body = next_columns + first_row.rstrip().replace(",10,80,", ",12,80,") + ",,true,\n"
-    body += "PREVIEW-NEW-1,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
-    body += "PREVIEW-NEW-2,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
-    body += "PREVIEW-BAD,PREVIEW-SKU,Hoskote,Aerospace,MIM-17-4PH,2147483648,80,Finishing,Finishing,false,5\n"
+    body += "PREVIEW-NEW-1,PREVIEW-SKU,Plant-A,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
+    body += "PREVIEW-NEW-2,PREVIEW-SKU,Plant-A,Aerospace,MIM-17-4PH,10,80,Finishing,Finishing,false,5\n"
+    body += "PREVIEW-BAD,PREVIEW-SKU,Plant-A,Aerospace,MIM-17-4PH,2147483648,80,Finishing,Finishing,false,5\n"
     headers = {**admin, "X-Source-Timestamp": "2026-01-03T00:00:00Z"}
     assert client.post(preview_url, content=body).status_code == 403
     assert client.post(preview_url, headers=planner, content=body).status_code == 403
@@ -106,7 +106,7 @@ def test_erp_feed_import_uses_admin_access_and_shared_watermark(client, monkeypa
     monkeypatch.setenv("INDOFLOW_ERP_FEED_TOKEN", "feed-credential")
     body = (
         "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-        "DIRECT-EXPORT,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+        "DIRECT-EXPORT,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding\n"
     )
     timestamp = "2026-01-02T00:00:00Z"
     headers = {"Content-Type": "text/csv; charset=utf-8", "X-Source-Timestamp": timestamp}
@@ -167,7 +167,7 @@ def test_scheduled_erp_sync_imports_at_startup_and_skips_an_unchanged_export(cli
     monkeypatch.setenv("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", "10")
     body = (
         b"wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
-        b"SCHEDULED-EXPORT,IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding\n"
+        b"SCHEDULED-EXPORT,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding\n"
     )
     timestamp = "2026-01-02T00:00:00Z"
     results = []
@@ -214,7 +214,7 @@ def test_erp_queue_entry_timestamp_follows_the_current_stage(client):
     assert client.post("/api/seed").status_code == 200
     headers = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"
     order_id = "000-QUEUE-ENTRY"
-    row = f"{order_id},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,"
+    row = f"{order_id},IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,"
 
     def import_orders(day, content):
         response = client.post("/api/import/erp-csv", content=content, headers={
@@ -252,7 +252,7 @@ def test_site_quality_release_requires_fresh_evidence_and_records_accepted_event
     number = "000-QUALITY-ERP"
     columns = ("wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,"
                "status,quality_release_code,quality_released_at")
-    order_row = f"{number},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding"
+    order_row = f"{number},IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding"
 
     def submit(status, day=None, code="", evidence="", *, preview=False):
         path = "/api/import/erp-csv/preview" if preview else "/api/import/erp-csv"
@@ -311,7 +311,7 @@ def test_erp_cancellation_removes_order_from_scheduling_without_deleting_it(clie
     columns = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage"
     cancel_number = "000-CANCEL-ERP"
     keep_number = "001-KEEP-ERP"
-    row = f"{cancel_number},IF-AER-001,Hoskote,Aerospace,MIM-17-4PH,10,80,Molding"
+    row = f"{cancel_number},IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding"
 
     def import_orders(day, content):
         return client.post("/api/import/erp-csv", content=content, headers={
@@ -437,7 +437,7 @@ def test_resource_master_bootstraps_empty_database(tmp_path):
         async with engine.begin() as connection:
             await connection.run_sync(Base.metadata.create_all)
         sessions = async_sessionmaker(engine, expire_on_commit=False)
-        row = {"resource_id": "plant-press", "name": "Plant press", "plant": "Plant A",
+        row = {"resource_id": "plant-press", "name": "Plant press", "plant": "Plant-A",
                "stage": "Molding", "capacity_units": 1, "alloy_compatibility": ["MIM-17-4PH"],
                "recipe_compatibility": [], "setup_changeover_mins": 15}
         async with sessions() as session:
@@ -445,7 +445,7 @@ def test_resource_master_bootstraps_empty_database(tmp_path):
             assert (result["created"], result["rejected"]) == (1, 2)
         async with sessions() as session:
             resource = (await session.scalars(select(Resource))).one()
-            assert resource.plant == "Plant A" and resource.capacity_units == 1
+            assert resource.plant == "Plant-A" and resource.capacity_units == 1
             result = await import_resource_rows(session, {"rows": [{**row, "capacity_units": 2}]}, None)
             assert result["updated"] == 1
         await engine.dispose()
@@ -487,7 +487,7 @@ def test_optional_inspection_is_imported_and_scheduled_after_finishing(client):
     assert all(queue["stage"] != "Quality Inspection" for queue in before["queues"])
 
     station = {
-        "resource_id": "inspection-1", "name": "Quality station", "plant": "Hoskote",
+        "resource_id": "inspection-1", "name": "Quality station", "plant": "Plant-A",
         "stage": "Quality Inspection", "capacity_units": 100, "setup_changeover_mins": 30,
         "alloy_compatibility": ["MIM-17-4PH"], "recipe_compatibility": [],
     }
@@ -498,7 +498,7 @@ def test_optional_inspection_is_imported_and_scheduled_after_finishing(client):
         "process_route,finishing_cycle_mins,quality_inspection_cycle_mins\n"
     )
     row = (
-        "QA-01,QA-SKU,Hoskote,Aerospace,MIM-17-4PH,10,200,Finishing,"
+        "QA-01,QA-SKU,Plant-A,Aerospace,MIM-17-4PH,10,200,Finishing,"
         "Finishing>Quality Inspection,2,"
     )
     preview = client.post("/api/import/erp-csv/preview", content=header + row + "\n")
@@ -594,8 +594,8 @@ def test_site_stages_follow_part_route_in_both_schedules(client):
 def test_erp_previews_persists_and_advances_cross_plant_routes(client):
     assert client.post("/api/seed").status_code == 200
     transfer_plan = {
-        "Sintering": {"plant": "Doddaballapura", "hours": 1.1},
-        "Finishing": {"plant": "Hoskote", "hours": 0.5},
+        "Sintering": {"plant": "Plant-B", "hours": 1.1},
+        "Finishing": {"plant": "Plant-A", "hours": 0.5},
     }
 
     def upload(day, stage, plant, plan, *, preview=False):
@@ -620,20 +620,20 @@ def test_erp_previews_persists_and_advances_cross_plant_routes(client):
         orders = client.get("/api/work-orders", params={"q": "TRANSFER-01"}).json()["items"]
         return next((order for order in orders if order["wo_number"] == "TRANSFER-01"), None)
 
-    preview = upload(2, "Molding", "Hoskote", transfer_plan, preview=True)
+    preview = upload(2, "Molding", "Plant-A", transfer_plan, preview=True)
     assert preview["created"] == 1, preview
     assert work_order() is None
     invalid = {**transfer_plan, "Sintering": {"plant": "Unknown", "hours": 1}}
-    assert upload(2, "Molding", "Hoskote", invalid, preview=True)["rejected"] == 1
-    assert upload(2, "Molding", "Hoskote", transfer_plan)["created"] == 1
+    assert upload(2, "Molding", "Plant-A", invalid, preview=True)["rejected"] == 1
+    assert upload(2, "Molding", "Plant-A", transfer_plan)["created"] == 1
     assert work_order()["stage_transfers"] == transfer_plan
-    wrong_plant = upload(3, "Sintering", "Hoskote", None, preview=True)
+    wrong_plant = upload(3, "Sintering", "Plant-A", None, preview=True)
     assert wrong_plant["rejected"] == 1
-    assert "must be reported at Doddaballapura" in wrong_plant["rejected_rows"][0]["errors"][0]
-    assert upload(3, "Sintering", "Doddaballapura", None)["updated"] == 1
-    assert work_order()["plant"] == "Doddaballapura"
+    assert "must be reported at Plant-B" in wrong_plant["rejected_rows"][0]["errors"][0]
+    assert upload(3, "Sintering", "Plant-B", None)["updated"] == 1
+    assert work_order()["plant"] == "Plant-B"
     assert work_order()["stage_transfers"] == {"Finishing": transfer_plan["Finishing"]}
-    assert upload(4, "Sintering", "Doddaballapura", {})["updated"] == 1
+    assert upload(4, "Sintering", "Plant-B", {})["updated"] == 1
     assert work_order()["stage_transfers"] is None
 
 

@@ -53,8 +53,15 @@ The local app uses the API's development mode and same-origin Vite proxy. Do not
 Set `VITE_ENABLE_DEMO_SEED=true` before Vite starts to allow the demo button. The API checks database safety again before replacing any rows. To request the same guarded action directly in development, run the following command.
 
 ```powershell
-curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true"
+curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true&profile=compact"
 ```
+
+Two synthetic profiles exist. Both use the neutral plant labels `Plant-A` and `Plant-B` and the same 18 resources:
+
+- `compact`, loaded by the browser demo button: 40 orders. This size is the largest multiple of ten for which the exact CP-SAT model still returned a schedule with half its search time on the development machine. The rule keeps the demo on the solver that packs furnace batches. Due dates are remaining route work multiplied by a random flow factor between 2.5 and 7. The profile adds three quality holds, one order locked to its press for in-progress work, one CNC transfer to the other plant, and two maintenance closures (F-2 and CNC-3). These values are illustrative and come from no plant. The profile was not tuned against optimizer results.
+- `standard`, the default when `profile` is omitted: 150 orders, used by the test suite. Its size usually exceeds the CP-SAT model budget, so it schedules with the dispatch heuristic.
+
+`GET /api/factory/metadata` reports the loaded profile as `dataset_profile`.
 
 **The seed endpoint deletes existing factory and schedule rows before inserting synthetic demo data. It is disabled in production by default. Never enable it on a production database containing real data.**
 
@@ -138,10 +145,12 @@ The [planner gateway](docs/PLANNER_WEB_ACCESS.md) serves the built frontend and 
 
 See [.env.example](.env.example) for local settings. Production requires:
 
-- `APP_ENV=production`
+- `APP_ENV=production`, which the Docker image sets by default. A container started without credentials and a PostgreSQL URL refuses to start instead of running open. Pass `-e APP_ENV=development` only for an isolated local demo.
 - PostgreSQL `DATABASE_URL`
-- `INDOFLOW_API_TOKEN` for read/scheduling API access
-- `INDOFLOW_ADMIN_USERS_FILE` for named administrative API access, or `INDOFLOW_ADMIN_TOKEN` for existing shared-token clients
+- `INDOFLOW_API_TOKEN` for read/scheduling API access, at least 32 characters
+- `INDOFLOW_ADMIN_USERS_FILE` for named administrative API access, or `INDOFLOW_ADMIN_TOKEN` (at least 32 characters, different from the API token) for existing shared-token clients
+
+`ENABLE_PRODUCTION_SEED` is ignored. Demo seeding is always blocked in production.
 
 Optional settings include:
 
@@ -193,7 +202,7 @@ Factory imports require the admin token. In production, send an `X-Source-Timest
 Bootstrap an empty database with `POST /api/import/resources`, sending `application/json` like:
 
 ```json
-{"rows":[{"resource_id":"press-1","name":"Press 1","plant":"Plant A","stage":"Molding","capacity_units":1,"alloy_compatibility":["MIM-17-4PH"],"recipe_compatibility":[],"setup_changeover_mins":10,"status":"ACTIVE"}]}
+{"rows":[{"resource_id":"press-1","name":"Press 1","plant":"Plant-A","stage":"Molding","capacity_units":1,"alloy_compatibility":["MIM-17-4PH"],"recipe_compatibility":[],"setup_changeover_mins":10,"status":"ACTIVE"}]}
 ```
 
 Use actual resource IDs, names, plants, stage, capacity, alloy and recipe qualifications, and setup times for each plant. Factory alloy and recipe IDs accept letters, digits, hyphens, underscores and periods. Register qualifications through the resource import before uploading new SKUs. For a custom sintering recipe, include its ID in the ERP row and list it on a furnace qualified for that alloy and plant. The built-in alloys keep their default recipes. Existing resource plant and stage cannot be changed through import. This endpoint keeps omitted resources and existing calendars. Upload absolute blackout windows separately through `POST /api/import/calendar`, for example `{"rows":[{"resource_id":"press-1","blackout_windows":[[8,16]]}]}`. An empty windows array clears the resource calendar. ERP CSV adds or updates work orders by work-order number and keeps omitted orders. Import responses list accepted counts and rejected rows.
@@ -206,15 +215,15 @@ Set `INDOFLOW_QUALITY_RELEASE_CODES` to the plant's approved release codes to en
 
 A named administrator can use **Quality inspections** in `/admin` to find a held order at the Quality Inspection stage and record a pass or fail with an evidence reference. A release requires the latest inspection in the current hold to pass and uses one of the approved codes. IndoFlow records the administrator and release receipt, then advances to the next stage at the same site or completes the order. If the next stage requires a cross-plant transfer, approval authorizes movement and the order remains on hold until a named administrator records arrival at the approved destination. Provide a receipt reference and an ISO 8601 arrival time with its UTC offset. Arrival queues the next operation at the destination, and IndoFlow retains both actors and references. ERP changes to the order must wait for the receipt and use a source timestamp later than its recording time. The factory must validate its approved codes, arrival evidence, and quality process before use.
 
-To schedule an order across plants, add the optional `stage_transfers` CSV column. The cell contains a JSON object such as `{"Sintering":{"plant":"Plant B","hours":1.1}}`. Use the normal CSV quoting for cells that contain commas or quotes. The `plant` column still identifies the current location. A transfer must name a future stage on the SKU route and a different registered plant, with a lead time greater than zero and up to 168 hours. Scheduling rounds the lead time up to the next step on the configured planning grid. After a move is complete, report the destination as the current plant and leave the transfer cell blank to preserve the remaining plan. An empty object clears the remaining plan. Data Details shows future transfers for each work order. A named administrator can use **Cross-plant routes** in `/admin` to preview, set, or clear a route for an unstarted, unsplit order. IndoFlow checks active resource qualifications and capacity at every remaining stage, and records each confirmed change with the administrator's identity. A blank transfer field in a later ERP import preserves the current route. An explicit ERP plan replaces it. Manage split orders in ERP. Transfer times are fixed inputs.
+To schedule an order across plants, add the optional `stage_transfers` CSV column. The cell contains a JSON object such as `{"Sintering":{"plant":"Plant-B","hours":1.1}}`. Use the normal CSV quoting for cells that contain commas or quotes. The `plant` column still identifies the current location. A transfer must name a future stage on the SKU route and a different registered plant, with a lead time greater than zero and up to 168 hours. Scheduling rounds the lead time up to the next step on the configured planning grid. After a move is complete, report the destination as the current plant and leave the transfer cell blank to preserve the remaining plan. An empty object clears the remaining plan. Data Details shows future transfers for each work order. A named administrator can use **Cross-plant routes** in `/admin` to preview, set, or clear a route for an unstarted, unsplit order. IndoFlow checks active resource qualifications and capacity at every remaining stage, and records each confirmed change with the administrator's identity. A blank transfer field in a later ERP import preserves the current route. An explicit ERP plan replaces it. Manage split orders in ERP. Transfer times are fixed inputs.
 
 Add optional `loading_minutes` and `unloading_minutes` to each approved transfer in the CSV object or route form. Each value is a whole number from 1 to 720. The scheduler rounds loading, transit, and unloading up separately on the planning grid and reserves their total between manufacturing operations. The saved schedule captures these values. Existing routes with no handling times keep their original transit-only gap.
 
-Set `INDOFLOW_APPROVED_TRANSFER_LANES` to a JSON array such as `[{"from":"Plant A","to":"Plant B","minutes":90}]` to enable **Recommend route**. The lanes are directional. IndoFlow checks remaining stages and recommends the route with the lowest total travel time, using fewer transfers to break ties. The administrator reviews and confirms the recommendation. The same API accepts `{"wo_number":"WO-123","recommend":true}` and requires its returned `preview_token` for application. The route uses fixed transit times and active equipment qualifications. Fleets, loading capacity, and equipment queues are outside the route recommendation.
+Set `INDOFLOW_APPROVED_TRANSFER_LANES` to a JSON array such as `[{"from":"Plant-A","to":"Plant-B","minutes":90}]` to enable **Recommend route**. The lanes are directional. IndoFlow checks remaining stages and recommends the route with the lowest total travel time, using fewer transfers to break ties. The administrator reviews and confirms the recommendation. The same API accepts `{"wo_number":"WO-123","recommend":true}` and requires its returned `preview_token` for application. The route uses fixed transit times and active equipment qualifications. Fleets, loading capacity, and equipment queues are outside the route recommendation.
 
-Set `INDOFLOW_TRANSPORT_CAPACITY` to enable **Transport capacity** in `/admin`. For example, `{"docks":[{"plant":"Plant A","slots":1},{"plant":"Plant B","slots":2}],"lanes":[{"origin":"Plant A","destination":"Plant B","vehicles":2,"loading_minutes":15,"unloading_minutes":15}]}`. Dock slots are shared by pickups and deliveries at that plant. A directional lane with `vehicles` has a dedicated vehicle pool, with one lot per vehicle from the start of loading to the end of unloading. For each handling step the check uses the longer of the saved transfer duration and the configured lane duration, then rounds up on the saved grid.
+Set `INDOFLOW_TRANSPORT_CAPACITY` to enable **Transport capacity** in `/admin`. For example, `{"docks":[{"plant":"Plant-A","slots":1},{"plant":"Plant-B","slots":2}],"lanes":[{"origin":"Plant-A","destination":"Plant-B","vehicles":2,"loading_minutes":15,"unloading_minutes":15}]}`. Dock slots are shared by pickups and deliveries at that plant. A directional lane with `vehicles` has a dedicated vehicle pool, with one lot per vehicle from the start of loading to the end of unloading. For each handling step the check uses the longer of the saved transfer duration and the configured lane duration, then rounds up on the saved grid.
 
-To share vehicles across lanes, add `"fleets":[{"name":"Depot A","home_plant":"Plant A","vehicles":2}]`. On the example lane, replace `"vehicles":2` with `"fleet":"Depot A","positioning_minutes":0,"return_minutes":90`. Each trip reserves one vehicle from departure from its home plant to its return after unloading. Supply approved travel times in minutes. Use zero when the pickup or drop-off is at home, and a positive duration otherwise. The preview includes both ends of this reservation.
+To share vehicles across lanes, add `"fleets":[{"name":"Depot A","home_plant":"Plant-A","vehicles":2}]`. On the example lane, replace `"vehicles":2` with `"fleet":"Depot A","positioning_minutes":0,"return_minutes":90`. Each trip reserves one vehicle from departure from its home plant to its return after unloading. Supply approved travel times in minutes. Use zero when the pickup or drop-off is at home, and a positive duration otherwise. The preview includes both ends of this reservation.
 
 Docks, dedicated vehicle lanes, and shared fleets accept up to 100 full closures each. For example, add `"closures":[{"start":"2026-12-03T08:00:00-06:00","end":"2026-12-03T12:00:00-06:00"}]` to the resource. A closure blocks every slot or vehicle for the interval. Use an operational schedule with a saved calendar origin. The preview aligns these times to that origin, rounds out to the saved grid, and considers them when it places each trip. Use approved closure dates and times. Book vehicles in the plant transport system.
 
