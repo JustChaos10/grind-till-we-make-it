@@ -9,8 +9,10 @@
   background: var(--surface);
 }
 .operation-list summary {
+  min-height: 44px;
   padding: var(--space-3) 14px;
   color: var(--ink);
+  font-size: 0.875rem;
   font-weight: 700;
   cursor: pointer;
 }

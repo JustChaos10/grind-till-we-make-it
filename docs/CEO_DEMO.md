@@ -50,7 +50,7 @@ For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEG
 | 0:45–2:15 | Optimizer, Decision Summary | Run the comparison. Read the verdict line, which states both lateness measures. On the compact profile it is mixed: more late orders, fewer priority-weighted late hours. Say: "The solver minimizes priority-weighted lateness; that is a choice the planner can change." Read the method note: CP-SAT found a feasible plan but did not prove it optimal. Point to furnace batch fill (about 14% to 67% on this profile) as the MIM-specific gain, and say it is a modeled load ratio, not utilization. Select one moved operation in the timeline, then press Escape. |
 | 2:15–3:30 | Scenario Lab | Take one furnace out (F-1 on this profile). Read the verdict and the orders that become late. "The model replans around the outage, and the source orders are untouched." If you take out a machine whose removal *improves* the model score, the summary flags it as solver search noise. Read that note aloud rather than skipping it. |
 | 3:30–4:15 | Trust | Expand "Independent checks passed" and read three rule families with their counts: furnace batches, work-in-progress locks, held and cancelled orders. "These are feasibility checks, not a quality score. An infeasible plan cannot be saved. Release needs a named administrator." |
-| 4:15–5:00 | Ask | "Is this a decision your planners still struggle with? Could I spend thirty minutes with the person who makes it?" |
+| 4:15–5:00 | Ask | "Is this a decision your planners still struggle with? Could I spend thirty minutes with the person who makes it?" If asked what a review would need, hand over the [data request](DATA_REQUEST.md). |
 
 ## Script B — fallback if the Decision Summary is unavailable
 

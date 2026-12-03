@@ -273,6 +273,7 @@ The runnable steps live in [CEO_DEMO.md](CEO_DEMO.md).
 - The plant exports a sanitized historical period (orders, routes, resources, calendars, the published plan).
 - IndoFlow imports it into an isolated workspace and produces a retrospective comparison, reviewed with the planner.
 - It needs no live integration and no write access, and it reuses implemented features.
+- The exact files, fields and redaction guidance are in [DATA_REQUEST.md](DATA_REQUEST.md).
 
 **Evidence that would justify further investment:**
 - A planner names a recurring decision that IndoFlow models better.
