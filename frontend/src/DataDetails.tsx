@@ -36,6 +36,7 @@ type Version = {
           scenario_inputs?: ScenarioModifiers
           reference_schedule_version_id?: string
           replay_snapshot_version?: number
+          replay_verification?: { version: number } | null
         })
     | null
   provenance_note: string
@@ -119,7 +120,7 @@ export function DataDetails({
 }: {
   resources: Resource[]
   canReplay: boolean
-  onReplay: (id: string) => void
+  onReplay: (id: string, verify?: boolean) => void
   pins: OperationPin[]
   freezeWindow: FreezeWindow | null
   canEditPins: boolean
@@ -474,6 +475,16 @@ export function DataDetails({
                     ? 'Replay original inputs'
                     : 'Replay on current snapshot'}
                 </button>
+                {detail.provenance.replay_verification?.version === 1 && (
+                  <button
+                    className="secondary-button"
+                    disabled={!canReplay}
+                    onClick={() => onReplay(detail.id, true)}
+                    type="button"
+                  >
+                    Verify exact replay
+                  </button>
+                )}
               </>
             )}
             <button

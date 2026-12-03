@@ -303,8 +303,12 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     fields(
       value.replayed_scenario,
       ['source'],
-      (item) => item === undefined || item === 'saved' || item === 'current',
-    ),
+      (item) => item === undefined || item === 'saved' || item === 'current' || item === 'verified',
+    ) &&
+    record(value.replayed_scenario) &&
+    (value.replayed_scenario.source === 'verified'
+      ? value.replayed_scenario.verified_result === true
+      : value.replayed_scenario.verified_result === undefined),
 }
 
 function invalidResponse(path: string) {

@@ -44,6 +44,7 @@ from models import (
 from plant_transfers import erp_transfers
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
+from replay_verification import schedule_result_fingerprint, solver_runtime
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
@@ -225,7 +226,13 @@ class ScenarioRequest(StrictModel):
 class ScenarioReplayRequest(StrictModel):
     schedule_id: str = Field(min_length=1, max_length=80)
     time_limit_seconds: float | None = Field(default=None, ge=0.1, le=5.0)
-    source: Literal["saved", "current"] | None = None
+    source: Literal["saved", "current", "verified"] | None = None
+
+    @model_validator(mode="after")
+    def validate_verified_budget(self):
+        if self.source == "verified" and self.time_limit_seconds is not None:
+            raise ValueError("Verified replay requires the original solve budget")
+        return self
 
 
 app = FastAPI(
@@ -1793,7 +1800,14 @@ async def replay_scenario(
         source = request.source or ("saved" if snapshot_version is not None else "current")
         factory = None
         captured_at = None
-        if source == "saved":
+        expected = None
+        if source == "verified":
+            expected = provenance.get("replay_verification")
+            if not isinstance(expected, dict) or expected.get("version") != 1:
+                raise HTTPException(409, "This scenario predates verified replay")
+            if expected.get("runtime") != solver_runtime():
+                raise HTTPException(409, "Verified replay requires the original scheduling runtime")
+        if source in ("saved", "verified"):
             if snapshot_version is None:
                 raise HTTPException(409, "This scenario predates retained factory snapshots")
             factory = await load_replay_snapshot(session, saved_snapshot, snapshot_version)
@@ -1808,7 +1822,9 @@ async def replay_scenario(
             })
         except ValueError as exc:
             raise HTTPException(409, "This scenario uses incompatible saved inputs") from exc
-        response = await _simulate_run(inputs, session, factory=factory, captured_at=captured_at, grid=grid)
+        response = await _simulate_run(
+            inputs, session, factory=factory, captured_at=captured_at, grid=grid, expected_replay=expected,
+        )
         return {
             **response,
             "replayed_scenario": {
@@ -1816,6 +1832,7 @@ async def replay_scenario(
                 "name": name,
                 "source": source,
                 "same_snapshot": response["provenance"]["input_snapshot_id"] == saved_snapshot,
+                **({"verified_result": True} if expected is not None else {}),
             },
         }
 
@@ -1836,6 +1853,7 @@ async def _simulate_run(
     factory: tuple[list[Resource], list[Part], list[WorkOrder]] | None = None,
     captured_at: str | None = None,
     grid: PlanningGrid | None = None,
+    expected_replay: dict | None = None,
 ) -> dict:
     """Report the what-if impact and stage a schedule pair when saving."""
     grid = grid or configured_planning_grid()
@@ -1934,6 +1952,16 @@ async def _simulate_run(
 
     reference, reference_ms = reference_run
     scenario, scenario_ms = scenario_run
+    replay_verification = None
+    if request.save_name is not None or expected_replay is not None:
+        replay_verification = {
+            "version": 1,
+            "runtime": solver_runtime(),
+            "reference": schedule_result_fingerprint(reference),
+            "scenario": schedule_result_fingerprint(scenario),
+        }
+    if expected_replay is not None and replay_verification != expected_replay:
+        raise HTTPException(409, "The solver returned a different result from the saved schedule")
     _validate_generated_schedule(reference, original_specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
     _validate_generated_schedule(
         scenario,
@@ -1998,6 +2026,7 @@ async def _simulate_run(
                 "scenario_inputs": scenario_inputs,
                 "scenario_time_limit_seconds": request.time_limit_seconds,
                 "reference_schedule_version_id": reference_id,
+                "replay_verification": replay_verification,
             }, mode="SCENARIO",
         )
         saved_scenario = {"id": scenario_id, "name": request.save_name, "reference_id": reference_id}

@@ -441,7 +441,7 @@ function App() {
     }
   }
 
-  async function runScenario(saveName?: string, replayId?: string) {
+  async function runScenario(saveName?: string, replayId?: string, verifyReplay?: boolean) {
     if (
       readOnly ||
       scheduleRequestInFlight.current ||
@@ -461,7 +461,7 @@ function App() {
     try {
       const body = JSON.stringify(
         replayId
-          ? { schedule_id: replayId }
+          ? { schedule_id: replayId, ...(verifyReplay && { source: 'verified' }) }
           : { ...submittedInputs, ...(saveName && { save_name: saveName }) },
       )
       let headers: Record<string, string> | undefined
@@ -1663,11 +1663,13 @@ function App() {
                               >
                                 {simulation.replayed_scenario.name}
                               </a>
-                              {simulation.replayed_scenario.source === 'saved'
-                                ? ' on its original factory inputs.'
-                                : simulation.replayed_scenario.same_snapshot
-                                  ? ' on matching current factory inputs.'
-                                  : ' on changed current factory inputs.'}
+                              {simulation.replayed_scenario.verified_result
+                                ? ' and verified that both plans match the saved run.'
+                                : simulation.replayed_scenario.source === 'saved'
+                                  ? ' on its original factory inputs.'
+                                  : simulation.replayed_scenario.same_snapshot
+                                    ? ' on matching current factory inputs.'
+                                    : ' on changed current factory inputs.'}
                             </p>
                           )}
                           {simulation.saved_scenario && (
@@ -1943,7 +1945,7 @@ function App() {
           {board && (
             <DataDetails
               resources={resources}
-              onReplay={(id) => void runScenario(undefined, id)}
+              onReplay={(id, verify) => void runScenario(undefined, id, verify)}
               canReplay={!readOnly && !busy && !loading && !refreshFailed}
               pins={operationPins}
               freezeWindow={freezeWindow}

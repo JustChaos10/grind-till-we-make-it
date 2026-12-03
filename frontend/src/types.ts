@@ -175,7 +175,8 @@ export type ScenarioResponse = {
     id: string
     name: string
     same_snapshot: boolean
-    source?: 'saved' | 'current'
+    source?: 'saved' | 'current' | 'verified'
+    verified_result?: true
   }
   reference_metrics: Metrics
   scenario_metrics: Metrics

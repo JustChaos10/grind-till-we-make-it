@@ -141,6 +141,42 @@ def test_replay_saved_scenario_with_original_factory_inputs(client):
     assert legacy.json()['replayed_scenario']['source'] == 'current'
 
 
+def test_verified_replay_requires_matching_runtime_and_results(client, monkeypatch):
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute('DELETE FROM work_orders WHERE id != (SELECT MIN(id) FROM work_orders)')
+    saved = client.post('/api/schedule/simulate', json={'save_name': 'Verified replay'},
+                        headers={'Idempotency-Key': 'verified-replay'})
+    assert saved.status_code == 200, saved.text
+    scenario_id = saved.json()['saved_scenario']['id']
+    endpoint = '/api/schedule/replay'
+    request = {'schedule_id': scenario_id, 'source': 'verified'}
+    assert client.post(endpoint, json={**request, 'time_limit_seconds': 1}).status_code == 422
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute('UPDATE work_orders SET due_date_hours = due_date_hours + 1')
+
+    replay = client.post(endpoint, json=request)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()['replayed_scenario'] == {
+        'id': scenario_id, 'name': 'Verified replay', 'source': 'verified',
+        'same_snapshot': True, 'verified_result': True,
+    }
+    with monkeypatch.context() as patch:
+        patch.setattr(main, 'solver_runtime', lambda: 'changed-runtime')
+        incompatible = client.post(endpoint, json=request)
+        assert incompatible.status_code == 409
+        assert 'original scheduling runtime' in incompatible.json()['detail']
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute(
+            "UPDATE schedule_versions SET provenance = json_set(provenance, '$.replay_verification.reference', 'bad') "
+            "WHERE id = ?", (scenario_id,),
+        )
+    mismatch = client.post(endpoint, json=request)
+    assert mismatch.status_code == 409
+    assert 'different result' in mismatch.json()['detail']
+    assert client.post(endpoint, json={**request, 'source': 'saved'}).status_code == 200
+
+
 def test_health_and_seed_are_repeatable(client):
     assert client.get("/health").status_code == 200
     assert client.get("/health/live").json()["status"] == "alive"
