@@ -29,6 +29,7 @@ empty_responses = {
         active_bottleneck_alerts=[],
     ),
     '/api/catalog': dict(resources=[], work_orders=[]),
+    '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
 }
 fail_path = ''
 
@@ -123,7 +124,7 @@ with sync_playwright() as p:
     run_optimization = page.get_by_role('button', name='Run optimization', exact=True)
     run_optimization.hover()
     failures += check('Optimization control hover', run_optimization)
-    bar = page.get_by_role('button', name='WO-001, SKU-1, Molding, Molding Cell 1, 0 to 1 hours, late, batch B-42')
+    bar = page.get_by_role('button', name='Molding · WO-001, SKU-1, Molding Cell 1, 0 to 1 hours, late, batch B-42')
     bar.click()
     failures += check('Selected operation details', page.get_by_role('region', name='Selected operation details'))
     page.keyboard.press('Escape')

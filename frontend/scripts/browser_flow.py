@@ -38,6 +38,7 @@ scenario = dict(scenario_inputs=dict(down_resource_ids=['res-1'], rush_order_ids
         due_date_hours=24, completion_hours=30, delay_hours=6, priority=2,
         explanation='Synthetic capacity constraint') for i in range(1, 31)], gantt=[operation])
 responses = {'/api/flow-board': board, '/api/catalog': catalog,
+    '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
     '/api/schedule/optimize': optimize, '/api/schedule/simulate': scenario}
 requests = []
 fail_refresh = False
@@ -166,7 +167,7 @@ with sync_playwright() as playwright:
     expect(list_button).to_be_focused()
     page.get_by_text('Browse operations as a list').click()
     page.set_viewport_size({'width': 1280, 'height': 800})
-    bar = page.get_by_role('button', name='WO-001, SKU-1, Molding, Molding Cell 1, 0 to 1 hours, late, batch B-42')
+    bar = page.get_by_role('button', name='Molding · WO-001, SKU-1, Molding Cell 1, 0 to 1 hours, late, batch B-42')
     skip = page.get_by_role('button', name='Skip timeline operations')
     skip.focus()
     page.keyboard.press('Enter')

@@ -25,6 +25,7 @@ optimize = dict(comparison=dict(baseline=metrics, optimized=metrics,
     delta=dict(late_orders=0, avg_wip_age_hours=0, throughput=0, furnace_batch_efficiency_pct=0)),
     gantt=dict(baseline=[operation], optimized=[operation]), why_late=dict(baseline=[], optimized=[]))
 responses = {'/api/flow-board': board, '/api/catalog': catalog,
+             '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
              '/api/schedule/optimize': optimize}
 
 
@@ -56,7 +57,7 @@ with sync_playwright() as playwright:
     page.keyboard.press('Enter')
     expect(page.get_by_role('heading', name='Schedule optimizer', exact=True)).to_be_focused()
     expect(page.get_by_role('status', name='Optimization run status')).to_have_text('Optimization complete. Results are available below.')
-    bar = page.get_by_role('button', name='WO-001, SKU-1, Molding, Molding Cell 1, 0 to 1 hours, late, batch B-42')
+    bar = page.get_by_role('button', name='Molding · WO-001, SKU-1, Molding Cell 1, 0 to 1 hours, late, batch B-42')
     tab_to(page, bar)
     if os.environ.get('INDOFLOW_FORCED_COLORS') == 'active':
         assert bar.evaluate("element => getComputedStyle(element).outlineStyle === 'solid'"), 'Late operation focus must be distinct from its dashed late-status outline in forced colors'

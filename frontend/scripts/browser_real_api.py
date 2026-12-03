@@ -553,7 +553,7 @@ def check_selection_across_schedules(page, schedules):
     order = optimized[key]['wo_number']
     clear_filters = filter_timeline_work_order(page, order)
     timeline = page.get_by_role('region', name=TIMELINE_LABEL)
-    operation_name = re.compile(rf'^{re.escape(order)}, .*?, {re.escape(key[1])}, ')
+    operation_name = re.compile(rf'^{re.escape(key[1])} · {re.escape(order)}, ')
     bar = timeline.get_by_role('button', name=operation_name)
     bar.press('Enter')
     details = page.get_by_role('region', name='Selected operation details')
