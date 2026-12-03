@@ -272,12 +272,12 @@ Named administrators can open **Cross-plant routes** in `/admin` to enter a rout
 - Extended shared tokens to stage and Gantt labels, tracks and subtle dividers while preserving their color values.
 - Updated the UI acceptance ledger, implementation audit, backend request list, and founder demo copy to match observed behavior and remaining verification limits.
 
-## Final Git record
+## Original frontend Git record
 
 - Feature branch: `feat/frontend-experience`.
 - Branch base: `6bd4c7e80dff7a2449a71f67fdc2ab290b239e34` (`main` at task setup); the design and browser verification continuation started from `6cce593`.
 - Frontend implementation commit: `d2a9ace74bbd3f942a3a66a940069c371d6ef429`.
-- The feature branch is pushed to `origin/feat/frontend-experience`; `main` and backend source were not edited. Use `git status --short --branch` and `git log -1` for the current working-tree status and commit.
+- The production-readiness work that followed includes frontend and backend changes on `feat/frontend-experience`. Use `git status --short --branch` and `git log -1` for the current working-tree status and commit.
 
 ## Local run commands (PowerShell)
 
@@ -322,7 +322,15 @@ The final responsive pass checked all three populated screens at 320, 390, 768, 
 - `screenshots/gantt-hover-desktop.png` shows the inspected hover card with synthetic fixture data at 1280×800.
 - `screenshots/flow-*.png` preserve the earlier Flow Board viewport review.
 
-## Follow-up
+## Factory acceptance and operating limits
+
+- **Historical acceptance.** Provide an approved metal injection molding snapshot and an active outage resource ID. Use an isolated copy for the populated comparison, outage and reset, then record the screen-reader check and five-minute founder rehearsal. The public benchmark exercises a 100-order textile workload and records the populated browser and keyboard results. [Acceptance checklist](UI_ACCEPTANCE_CHECKLIST.md) · [Public-data validation](PUBLIC_DATA_VALIDATION.md)
+- **Factory systems and access.** Verify approved accounts, role mapping, MFA and recovery through the factory's HTTPS entry point. Use the factory ERP, MES and collectors to verify import freshness, machine and queue events, the dispatch manifest, and execution receipts. [Access setup](../../docs/PLANNER_WEB_ACCESS.md) · [Dispatch contract](../../README.md#schedule-dispatch-and-execution-updates)
+- **Planner and owner signoff.** Time a representative factory workload. Validate routes, transport capacity, calendars, furnace and quality settings, and scheduling assumptions with a plant planner. The factory owner approves the retention and expiration ages and intervals before enabling automated deletion. [Production review](FRONTEND_AUDIT.md#production-review)
+- **In-progress lots.** Split and re-split apply to queued lots with no production activity. Extending this to work in progress requires the plant's rules and records for consumed quantities, material balance, operation state, and lot genealogy in ERP or MES.
+- **Scheduling and replay limits.** Continuous scheduling covers qualified Debinding and Sintering lines. Transport reservations are solved against a fixed manufacturing plan. Dispatch retains finite pin and freeze limits. Reproducing a saved solve requires its captured inputs and matching solver runtime. For a legacy run without captured inputs, the saved output remains available. [Scheduling model](../../README.md#scheduling-model-notes) · [Replay contract](API_CONTRACT_AND_METRICS.md)
+
+## Earlier follow-up
 
 - Stage Help preserves a keyboard dismissal when the pointer enters another stage. Seven StageFlow component tests, the full 69-test frontend suite, and an Edge synthetic-fixture check at 1280 × 800 passed; lint and build passed, with the existing Gantt effect warning. This mixed pointer/keyboard case has not been checked with a screen reader.
 
