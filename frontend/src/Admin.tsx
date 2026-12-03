@@ -911,6 +911,166 @@ function WorkOrderLotSplit() {
   )
 }
 
+type Transfer = { plant: string; hours: number }
+type TransferPlan = {
+  wo_number: string
+  plant: string
+  remaining_route: string[]
+  plants: string[]
+  current_transfers: Record<string, Transfer>
+  proposed_transfers?: Record<string, Transfer>
+  preview_token?: string
+  actor_id?: string
+}
+
+function WorkOrderTransfers() {
+  const path = '/api/admin/work-order-transfers'
+  const action = useAction<TransferPlan>()
+  const [number, setNumber] = useState('')
+  const [plan, setPlan] = useState<TransferPlan | null>(null)
+  const [transfers, setTransfers] = useState<Record<string, { plant: string; hours: string }>>({})
+
+  async function load() {
+    setPlan(null)
+    const response = await action.run(() =>
+      api<TransferPlan>(`${path}?${new URLSearchParams({ wo_number: number.trim() })}`),
+    )
+    if (!response) return
+    setPlan(response)
+    setTransfers(
+      Object.fromEntries(
+        Object.entries(response.current_transfers).map(([stage, transfer]) => [
+          stage,
+          { plant: transfer.plant, hours: String(transfer.hours) },
+        ]),
+      ),
+    )
+  }
+
+  function edit(stage: string, changes: Partial<{ plant: string; hours: string }>) {
+    setTransfers((previous) => ({
+      ...previous,
+      [stage]: { ...(previous[stage] ?? { plant: '', hours: '' }), ...changes },
+    }))
+    action.clear()
+  }
+
+  async function submit(previewToken?: string) {
+    const proposed = Object.fromEntries(
+      Object.entries(transfers)
+        .filter(([, value]) => value.plant)
+        .map(([stage, value]) => [stage, { plant: value.plant, hours: Number(value.hours) }]),
+    )
+    const response = await action.run(() =>
+      api<TransferPlan>(
+        path,
+        jsonRequest('POST', {
+          wo_number: number.trim(),
+          transfers: proposed,
+          preview_token: previewToken,
+        }),
+      ),
+    )
+    if (response?.actor_id)
+      setPlan({ ...response, current_transfers: response.proposed_transfers ?? {} })
+  }
+
+  const result = action.result
+  return (
+    <section aria-labelledby="work-order-transfer-heading">
+      <h2 id="work-order-transfer-heading">Cross-plant routes</h2>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void load()
+        }}
+      >
+        <label htmlFor="transfer-order-number">Transfer work order number</label>
+        <input
+          id="transfer-order-number"
+          value={number}
+          maxLength={40}
+          required
+          disabled={action.busy}
+          onChange={(event) => {
+            setNumber(event.target.value)
+            setPlan(null)
+            action.clear()
+          }}
+        />
+        <button disabled={action.busy || !number.trim()}>Load route</button>
+      </form>
+      {plan && (
+        <form
+          onSubmit={(event) => {
+            event.preventDefault()
+            void submit()
+          }}
+        >
+          <p>
+            {plan.wo_number} is at {plan.plant}. Current stage is {plan.remaining_route[0]}.
+          </p>
+          {plan.remaining_route.slice(1).map((stage, index) => (
+            <fieldset key={stage} disabled={action.busy}>
+              <legend>{stage}</legend>
+              <label htmlFor={`transfer-plant-${index}`}>Destination for {stage}</label>
+              <select
+                id={`transfer-plant-${index}`}
+                value={transfers[stage]?.plant ?? ''}
+                onChange={(event) => edit(stage, { plant: event.target.value })}
+              >
+                <option value="">Keep prior plant</option>
+                {plan.plants.map((plant) => (
+                  <option key={plant}>{plant}</option>
+                ))}
+              </select>
+              {transfers[stage]?.plant && (
+                <>
+                  <label htmlFor={`transfer-hours-${index}`}>Transfer hours before {stage}</label>
+                  <input
+                    id={`transfer-hours-${index}`}
+                    type="number"
+                    min="0"
+                    max="168"
+                    step="any"
+                    required
+                    value={transfers[stage].hours}
+                    onChange={(event) => edit(stage, { hours: event.target.value })}
+                  />
+                </>
+              )}
+            </fieldset>
+          ))}
+          <button disabled={action.busy || plan.remaining_route.length < 2}>Preview route</button>
+        </form>
+      )}
+      <Feedback busy={action.busy} error={action.error}>
+        {result?.actor_id && <p>Route applied by {result.actor_id}.</p>}
+        {result?.proposed_transfers && !result.preview_token && <p>The route is unchanged.</p>}
+      </Feedback>
+      {result?.preview_token && !result.actor_id && (
+        <>
+          <h3>Proposed transfers</h3>
+          {Object.keys(result.proposed_transfers ?? {}).length ? (
+            <ul>
+              {Object.entries(result.proposed_transfers ?? {}).map(([stage, transfer]) => (
+                <li key={stage}>
+                  {stage} at {transfer.plant} after {transfer.hours} transfer hours
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>Clear all future transfers.</p>
+          )}
+          <button disabled={action.busy} onClick={() => void submit(result.preview_token)}>
+            Apply route
+          </button>
+        </>
+      )}
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   return (
@@ -928,6 +1088,7 @@ export default function Admin() {
         <ScheduleDispatch />
         <QualityInspections />
         <WorkOrderLotSplit />
+        <WorkOrderTransfers />
       </div>
     </main>
   )

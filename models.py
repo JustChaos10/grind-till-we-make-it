@@ -105,6 +105,16 @@ class WorkOrderLotSplit(Base):
     plan: Mapped[dict] = mapped_column(JSON)
 
 
+class WorkOrderTransferChange(Base):
+    __tablename__ = "work_order_transfer_changes"
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="RESTRICT"), index=True)
+    actor_id: Mapped[str] = mapped_column(String(64))
+    applied_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    plan: Mapped[dict] = mapped_column(JSON)
+
+
 class QualityRelease(Base):
     __tablename__ = "quality_releases"
     __table_args__ = (Index("ix_quality_releases_order_time", "order_id", "released_at"),)

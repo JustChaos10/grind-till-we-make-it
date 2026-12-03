@@ -2,6 +2,8 @@
 
 ## Current state
 
+Named administrators can open **Cross-plant routes** in `/admin` to preview and confirm fixed transfer times and destinations for an unstarted, unsplit order. The API checks stage eligibility, protects released work, rejects stale previews, and records the actor. Automatic site allocation and fleet or loading capacity remain open.
+
 - Factory operators can configure managed Google IAP sign-in for a workspace. The gateway checks Google's signed assertion and maps the approved account subject to an IndoFlow role. Factory account enrollment, MFA policy, recovery, and the HTTPS ingress check still need the factory identity administrator. [Managed sign-in](../../docs/PLANNER_WEB_ACCESS.md)
 
 - Named administrators can permanently delete an eligible archived batch from `/admin` when the factory enables an expiration age. Confirmation applies only to the previewed batch. Released plans and referenced scenario comparisons stay available, and expiration leaves a named lifecycle event. The factory owner still needs to approve the age before enabling the setting. [Retention and expiration](../../README.md#api)

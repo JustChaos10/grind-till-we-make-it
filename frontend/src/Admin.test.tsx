@@ -221,3 +221,48 @@ it('applies only the current lot split preview and displays the administrator', 
   )
   expect(screen.getByText('LOT-B (5 units)')).toBeInTheDocument()
 })
+
+it('previews and confirms the current queued order transfer', async () => {
+  const request = vi.mocked(api)
+  const route = {
+    wo_number: 'WO-ROUTE',
+    plant: 'Plant A',
+    remaining_route: ['Debinding', 'Sintering'],
+    plants: ['Plant A', 'Plant B'],
+    current_transfers: {},
+  }
+  const proposed = {
+    ...route,
+    proposed_transfers: { Sintering: { plant: 'Plant B', hours: 1.5 } },
+    preview_token: 'route-preview',
+  }
+  request
+    .mockResolvedValueOnce(route)
+    .mockResolvedValueOnce(proposed)
+    .mockResolvedValueOnce({
+      ...proposed,
+      actor_id: 'named-admin',
+    })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Transfer work order number'), {
+    target: { value: 'WO-ROUTE' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Load route' }))
+  fireEvent.change(await screen.findByLabelText('Destination for Sintering'), {
+    target: { value: 'Plant B' },
+  })
+  fireEvent.change(screen.getByLabelText('Transfer hours before Sintering'), {
+    target: { value: '1.5' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Preview route' }))
+  await screen.findByText('Sintering at Plant B after 1.5 transfer hours')
+  fireEvent.click(screen.getByRole('button', { name: 'Apply route' }))
+  await screen.findByText('Route applied by named-admin.')
+  expect(request.mock.calls[2]?.[1]?.body).toBe(
+    JSON.stringify({
+      wo_number: 'WO-ROUTE',
+      transfers: proposed.proposed_transfers,
+      preview_token: 'route-preview',
+    }),
+  )
+})

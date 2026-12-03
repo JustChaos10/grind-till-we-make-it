@@ -59,6 +59,7 @@ from stage_queue_history import QueueVisitImport, import_queue_visits, router as
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
 from validator import ScheduleValidationError, validate_schedule_rows
 from work_order_lot_splits import apply_split, preview_split
+from work_order_transfers import order_transfer_plan
 
 logger = logging.getLogger("indoflow.import")
 retention_logger = logging.getLogger("indoflow.retention")
@@ -1389,7 +1390,7 @@ async def list_inspections(
     }
 
 
-class WorkOrderSplitRequest(BaseModel):
+class ConfirmedWorkOrderRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
     wo_number: str = Field(min_length=1, max_length=40)
@@ -1398,7 +1399,7 @@ class WorkOrderSplitRequest(BaseModel):
 
 @app.post("/api/admin/work-order-lot-split")
 async def split_work_order(
-    request: WorkOrderSplitRequest, actor_id: str | None = Depends(require_admin),
+    request: ConfirmedWorkOrderRequest, actor_id: str | None = Depends(require_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     if actor_id is None:
@@ -1408,6 +1409,31 @@ async def split_work_order(
         return await apply_split(session, request.wo_number, request.preview_token, actor_id)
     plan, _ = await preview_split(session, request.wo_number)
     return plan
+
+
+class WorkOrderTransferRequest(ConfirmedWorkOrderRequest):
+    transfers: dict[str, dict] = Field(max_length=20)
+
+
+@app.get("/api/admin/work-order-transfers")
+async def load_work_order_transfers(
+    wo_number: Annotated[str, Query(min_length=1, max_length=40)],
+    actor_id: str | None = Depends(require_admin), session: AsyncSession = Depends(get_session),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to manage cross-plant routes")
+    return await order_transfer_plan(session, wo_number.strip())
+
+
+@app.post("/api/admin/work-order-transfers")
+async def change_work_order_transfers(
+    request: WorkOrderTransferRequest, actor_id: str | None = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to manage cross-plant routes")
+    await factory_import.lock_factory(session, write=request.preview_token is not None)
+    return await order_transfer_plan(session, request.wo_number, request.transfers, request.preview_token, actor_id)
 
 
 @app.post("/api/admin/quality/inspections")

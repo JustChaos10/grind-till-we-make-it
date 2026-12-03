@@ -1,0 +1,78 @@
+from hashlib import sha256
+import json
+import sqlite3
+
+
+def test_named_admin_previews_confirms_and_clears_queued_order_route(client, monkeypatch, tmp_path):
+    assert client.post('/api/seed').status_code == 200
+    debinder = {
+        'resource_id': 'route-debinder', 'name': 'Route debinder', 'plant': 'Route A',
+        'stage': 'Debinding', 'capacity_units': 40, 'alloy_compatibility': ['MIM-316L'], 'recipe_compatibility': [],
+    }
+    furnace = {
+        **debinder, 'resource_id': 'route-furnace-a', 'name': 'Route furnace A',
+        'stage': 'Sintering', 'recipe_compatibility': ['ROUTE-RECIPE'],
+    }
+    rows = [debinder, furnace, {**furnace, 'resource_id': 'route-furnace-b', 'name': 'Route furnace B', 'plant': 'Route B'}]
+    assert client.post('/api/import/resources', json={'rows': rows}).json()['created'] == 3
+    data = (
+        'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
+        'requires_machining,process_route,sintering_recipe_id,debinding_cycle_mins,sintering_cycle_mins,status\n'
+        'ROUTE-WO,ROUTE-SKU,Route A,Medical,MIM-316L,15,100,Debinding,false,'
+        'Debinding>Sintering,ROUTE-RECIPE,90,135,QUEUED\n'
+    )
+    source_timestamp = {'X-Source-Timestamp': '2026-03-01T00:00:00Z'}
+    assert client.post('/api/import/erp-csv', content=data, headers=source_timestamp).json()['created'] == 1
+    token = 'a' * 64
+    file = tmp_path / 'admins.json'
+    file.write_text(json.dumps({'alice': sha256(token.encode()).hexdigest()}), encoding='utf-8')
+    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(file))
+    monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
+    admin = {'Authorization': f'Bearer {token}'}
+    path = '/api/admin/work-order-transfers'
+    params = {'wo_number': 'route-wo'}
+    payload = {**params, 'transfers': {'Sintering': {'plant': 'Route B', 'hours': 1.5}}}
+    assert client.get(path, params=params, headers={'Authorization': 'Bearer legacy-token'}).status_code == 403
+    assert client.get(path, params={'wo_number': 'missing'}, headers=admin).status_code == 404
+    assert client.get(path, params=params, headers=admin).json()['current_transfers'] == {}
+    invalid = {**params, 'transfers': {'Sintering': {'plant': 'Route A', 'hours': 1}}}
+    assert client.post(path, json=invalid, headers=admin).status_code == 422
+
+    def preview(payload):
+        response = client.post(path, json=payload, headers=admin)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    def apply(payload, plan):
+        return client.post(path, json={**payload, 'preview_token': plan['preview_token']}, headers=admin)
+
+    proposal = preview(payload)
+    assert proposal['proposed_transfers'] == payload['transfers']
+    with sqlite3.connect(client.app.state.database_path) as db:
+        assert db.execute('SELECT COUNT(*) FROM work_order_transfer_changes').fetchone() == (0,)
+        db.execute("UPDATE resources SET capacity_units = 10 WHERE id = 'route-furnace-b'")
+    assert apply(payload, proposal).status_code == 409
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute("UPDATE resources SET capacity_units = 40 WHERE id = 'route-furnace-b'")
+        db.execute("UPDATE work_orders SET quantity = 16 WHERE wo_number = 'ROUTE-WO'")
+    assert apply(payload, proposal).status_code == 409
+
+    proposal = preview(payload)
+    applied = apply(payload, proposal)
+    assert applied.status_code == 200, applied.text
+    assert applied.json()['actor_id'] == 'alice'
+    assert apply(payload, proposal).json() == applied.json()
+    assert client.get(path, params=params, headers=admin).json()['current_transfers'] == payload['transfers']
+
+    reimport = client.post('/api/import/erp-csv', content=data, headers={
+        **admin, 'X-Source-Timestamp': '2026-03-02T00:00:00Z',
+    })
+    assert reimport.status_code == 200, reimport.text
+    assert client.get(path, params=params, headers=admin).json()['current_transfers'] == payload['transfers']
+    clear = {**params, 'transfers': {}}
+    assert apply(clear, preview(clear)).status_code == 200
+    assert client.get(path, params=params, headers=admin).json()['current_transfers'] == {}
+    with sqlite3.connect(client.app.state.database_path) as db:
+        assert db.execute('SELECT actor_id FROM work_order_transfer_changes').fetchall() == [('alice',), ('alice',)]
+        db.execute("UPDATE work_orders SET status = 'IN_PROGRESS' WHERE wo_number = 'ROUTE-WO'")
+    assert client.post(path, json=payload, headers=admin).status_code == 409
