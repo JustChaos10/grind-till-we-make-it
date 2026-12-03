@@ -1,7 +1,7 @@
 import { cleanup, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it } from 'vitest'
 import { DecisionSummary } from './DecisionSummary'
-import type { Metrics, SolverProvenance } from './types'
+import type { Metrics, SolverProvenance, TransportCheck } from './types'
 
 const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
   late_orders: 12,
@@ -187,5 +187,52 @@ describe('DecisionSummary', () => {
     )
     rerender(summary(false))
     expect(screen.queryByText(/scores better on the objective/)).toBeNull()
+  })
+
+  it('shows the real fleet and dock check for cross-plant orders when the API ran one', () => {
+    const summary = (transport?: TransportCheck) => (
+      <DecisionSummary
+        kind="optimization"
+        before={metrics()}
+        after={metrics()}
+        beforeLabel="FIFO reference"
+        afterLabel="Proposed"
+        provenance={provenance}
+        crossPlant={2}
+        transport={transport}
+      />
+    )
+    const caveat = 'Fleet and dock capacity are checked when an administrator releases the plan'
+    const { rerender } = render(summary({ status: 'feasible', detail: null, trips: 2 }))
+    let note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveTextContent('Fleet and dock capacity checked: 2 trips fit')
+    expect(note).not.toHaveTextContent(caveat)
+    expect(note).not.toHaveClass('caution')
+
+    rerender(summary({ status: 'feasible', detail: null, trips: 1 }))
+    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
+      'Fleet and dock capacity checked: 1 trip fits',
+    )
+
+    rerender(
+      summary({
+        status: 'over_capacity',
+        detail: 'LOT-1 has too little time before Sintering for its transfer.',
+        trips: 1,
+      }),
+    )
+    note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveClass('caution')
+    expect(note).toHaveTextContent('LOT-1 has too little time before Sintering for its transfer.')
+    expect(note).not.toHaveTextContent('capacity checked')
+
+    for (const status of ['not_configured', 'no_transfers'] as const) {
+      rerender(summary({ status, detail: 'not used', trips: 0 }))
+      note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+      expect(note).toHaveClass('caution')
+      expect(note).toHaveTextContent(caveat)
+    }
+    rerender(summary())
+    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(caveat)
   })
 })

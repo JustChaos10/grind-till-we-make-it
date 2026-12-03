@@ -144,6 +144,13 @@ export type ObjectiveComparison = {
   proposed_worse: boolean
 }
 
+/** Fleet and dock check of the proposed plan, when the plan has cross-plant trips. */
+export type TransportCheck = {
+  status: 'feasible' | 'over_capacity' | 'not_configured' | 'no_transfers'
+  detail: string | null
+  trips: number
+}
+
 export type OptimizeResponse = {
   comparison: {
     baseline: SavedMetrics
@@ -155,6 +162,7 @@ export type OptimizeResponse = {
       furnace_batch_efficiency_pct: number
     }
     objective?: ObjectiveComparison
+    transport?: TransportCheck
   }
   gantt: { baseline: ScheduledOperation[]; optimized: ScheduledOperation[] }
   why_late: { baseline: LateOrder[]; optimized: LateOrder[] }

@@ -201,6 +201,15 @@ const objectiveComparison = (value: unknown) =>
   value.profile in objectiveLabels &&
   fields(value, ['reference_value', 'proposed_value'], number) &&
   typeof value.proposed_worse === 'boolean'
+const transportStatuses = ['feasible', 'over_capacity', 'not_configured', 'no_transfers']
+const transportCheck = (value: unknown) =>
+  record(value) &&
+  typeof value.status === 'string' &&
+  transportStatuses.includes(value.status) &&
+  (value.detail === null || typeof value.detail === 'string') &&
+  number(value.trips) &&
+  Number.isInteger(value.trips) &&
+  value.trips >= 0
 const operation = (value: unknown) =>
   record(value) &&
   fields(
@@ -279,6 +288,7 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     metrics(value.comparison.optimized) &&
     delta(value.comparison.delta) &&
     optional(objectiveComparison)(value.comparison.objective) &&
+    optional(transportCheck)(value.comparison.transport) &&
     paired(value.gantt, operation) &&
     paired(value.why_late, lateOrder),
   '/api/schedule/simulate': (value) =>

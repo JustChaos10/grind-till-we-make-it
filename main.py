@@ -2277,6 +2277,9 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         },
         "objective": _objective_comparison(specs, baseline_result, optimized_result, request.objective_profile, grid),
     }
+    transport = await _transport_comparison(optimized_result, resources, work_orders, grid, calendar_coverage)
+    if transport is not None:
+        comparison["transport"] = transport
     return {
         "comparison": comparison,
         "gantt": {
@@ -2288,6 +2291,33 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
             "optimized": _why_late(optimized_result, work_orders),
         },
     }
+
+
+async def _transport_comparison(result, resources, work_orders, grid, calendar_coverage) -> dict | None:
+    """Run the release-time fleet and dock check on the proposed plan; None when no order crosses plants."""
+    if not any(order.stage_transfers for order in work_orders):
+        return None
+    try:
+        trips = scheduled_trips(result.operations, resources, work_orders, grid)
+        if not trips:
+            return {"status": "no_transfers", "detail": None, "trips": 0}
+        capacity = configured_transport_capacity()
+        if capacity is None:
+            return {"status": "not_configured", "detail": "Transport fleet and dock capacity are not configured",
+                    "trips": len(trips)}
+        origin = factory_import.parse_timestamp(
+            calendar_coverage["model_hour_zero"] if calendar_coverage else None, "model_hour_zero",
+        )
+        check = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, origin))
+    except (HTTPException, KeyError, ValueError) as exc:
+        # The check could not run (for example a lane without configured capacity); never report it as passed.
+        detail = exc.detail if isinstance(exc, HTTPException) else str(exc)
+        return {"status": "not_configured", "detail": detail, "trips": 0}
+    if check["status"] == "feasible":
+        return {"status": "feasible", "detail": None, "trips": len(check["trips"])}
+    if check["status"] == "infeasible":
+        return {"status": "over_capacity", "detail": check["detail"], "trips": len(trips)}
+    return {"status": "not_configured", "detail": check["detail"], "trips": len(trips)}
 
 
 def _objective_comparison(specs, baseline_result, optimized_result, profile: ObjectiveProfile, grid) -> dict:

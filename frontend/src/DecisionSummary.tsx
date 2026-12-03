@@ -11,7 +11,7 @@ import {
   type Direction,
   type TradeoffRow,
 } from './decisionSummaryData'
-import type { Metrics, ObjectiveComparison, SolverProvenance } from './types'
+import type { Metrics, ObjectiveComparison, SolverProvenance, TransportCheck } from './types'
 import './DecisionSummary.css'
 
 const directionText: Record<Direction, string> = {
@@ -64,6 +64,7 @@ export function DecisionSummary({
   stacked = false,
   crossPlant = 0,
   objective,
+  transport,
 }: {
   kind: 'optimization' | 'scenario'
   before: Metrics
@@ -80,6 +81,8 @@ export function DecisionSummary({
   crossPlant?: number
   /** Both plans scored on the solver objective, when the API provides it. */
   objective?: ObjectiveComparison
+  /** Fleet and dock check of the proposed plan, when the API ran one. */
+  transport?: TransportCheck
 }) {
   const rows = tradeoffRows(before, after)
   const method = methodNote(provenance)
@@ -153,15 +156,25 @@ export function DecisionSummary({
         </div>
       )}
       {crossPlant > 0 && (
-        <div className="decision-note caution" role="note">
-          <TriangleAlert size={16} aria-hidden="true" />
+        <div
+          className={transport?.status === 'feasible' ? 'decision-note' : 'decision-note caution'}
+          role="note"
+        >
+          {transport?.status === 'feasible' ? (
+            <CircleCheck size={16} aria-hidden="true" />
+          ) : (
+            <TriangleAlert size={16} aria-hidden="true" />
+          )}
           <div>
             <b>
               {crossPlant} order{crossPlant === 1 ? ' moves' : 's move'} between plants in this plan
             </b>
             <span>
-              Transfer and handling times are modeled here. Fleet and dock capacity are checked when
-              an administrator releases the plan, not in this comparison.
+              {transport?.status === 'feasible'
+                ? `Fleet and dock capacity checked: ${transport.trips} trip${transport.trips === 1 ? ' fits' : 's fit'}. An administrator still confirms capacity when releasing the plan.`
+                : transport?.status === 'over_capacity'
+                  ? `Fleet and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
+                  : 'Transfer and handling times are modeled here. Fleet and dock capacity are checked when an administrator releases the plan, not in this comparison.'}
             </span>
           </div>
         </div>

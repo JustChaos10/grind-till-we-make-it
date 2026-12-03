@@ -199,11 +199,19 @@ type OptimizeResponse = {
       throughput: number
       furnace_batch_efficiency_pct: number
     }
+    // Present only when at least one work order has a saved cross-plant transfer.
+    transport?: {
+      status: 'feasible' | 'over_capacity' | 'not_configured' | 'no_transfers'
+      detail: string | null
+      trips: number
+    }
   }
   gantt: { baseline: ScheduledOperation[]; optimized: ScheduledOperation[] }
   why_late: { baseline: LateOrder[]; optimized: LateOrder[] }
 }
 ```
+
+`comparison.transport` is an additive, optional check of the proposed plan's cross-plant trips against the configured fleet and dock capacity (`INDOFLOW_TRANSPORT_CAPACITY`), using the same planner as release. `feasible` means the check ran and every trip fits (`trips` is the count); `over_capacity` means it ran and the trips cannot fit, with the reason in `detail`; `no_transfers` means no cross-plant trip was scheduled; `not_configured` means the check did not produce a result, either because capacity is not configured or because it could not run (a lane without capacity, closures without a model hour zero, or a solver time limit), and `detail` says which. It is advisory: release gating is unchanged and still runs its own check, and the field is not part of `metrics` or the replay fingerprint. Never present a missing or `not_configured` value as a pass.
 
 The baseline is an illustrative `NAIVE_ERP` FIFO reference that sends orders through sintering separately. The proposed solve reports its actual method and status. If the estimated CP-SAT model exceeds its construction budget, the solver uses a dispatch heuristic. The estimate covers routes, compatible assignments, blackout windows, furnace packing, and changeover sequencing. Use `Proposed schedule` for the result and keep solver status scoped to the model that produced it.
 

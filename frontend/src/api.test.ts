@@ -60,6 +60,35 @@ it.each([
   )
 })
 
+it.each([
+  { status: 'feasible', detail: null, trips: 2 },
+  {
+    status: 'over_capacity',
+    detail: 'The transfers cannot fit the available fleet and docks.',
+    trips: 3,
+  },
+  { status: 'not_configured', detail: null, trips: 0 },
+  { status: 'no_transfers', detail: null, trips: 0 },
+])('accepts a well-formed transport check %o', async (transport) => {
+  const body = { ...optimize, comparison: { ...optimize.comparison, transport } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+  await expect(api('/api/schedule/optimize')).resolves.toEqual(body)
+})
+
+it.each([
+  { status: 'maybe', detail: null, trips: 1 },
+  { status: 'feasible', detail: 4, trips: 1 },
+  { status: 'feasible', detail: null, trips: '1' },
+  { status: 'feasible', detail: null, trips: -1 },
+  'feasible',
+])('rejects a malformed transport check %o', async (transport) => {
+  const body = { ...optimize, comparison: { ...optimize.comparison, transport } }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(body)))
+  await expect(api('/api/schedule/optimize')).rejects.toThrow(
+    'The API response contains invalid data for /api/schedule/optimize',
+  )
+})
+
 it('reports a successful response containing invalid JSON', async () => {
   vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response('<html>', { status: 200 })))
   await expect(api('/api/catalog')).rejects.toThrow(
