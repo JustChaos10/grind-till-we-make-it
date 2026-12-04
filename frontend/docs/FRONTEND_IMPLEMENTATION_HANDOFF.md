@@ -60,7 +60,7 @@
   - Unsaved runs use wall-clock parallel search and are not reproducible; saved scenarios are, unless they hit the wall-clock safety stop.
   - CP-SAT gives feasible, not optimal, results within its default 1.8 s search (gap 80–95% on the compact profile).
   - Dispatch-sized plans keep fixed transfer times; joint transport planning is CP-SAT only.
-  - Sintering lots that could use either a batch furnace or a continuous line, pins and locks on lines stay on dispatch.
+  - Pins and locks on continuous lines stay on dispatch.
   - Vendor-specific ERP/MES adapters need a customer's systems; IndoFlow never writes to them.
 - **Open decisions:**
   - Whether to build the full versioned runtime store (gap 7).

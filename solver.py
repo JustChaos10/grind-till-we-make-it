@@ -612,10 +612,9 @@ MAX_LANE_LOTS = 60
 def continuous_lanes_need_dispatch(orders, resources, parts_by_id, pins=()) -> bool:
     """True when eligible continuous lanes appear in a form the CP-SAT lane model does not cover.
 
-    CP-SAT models lanes for debinding and for sintering lots whose only qualified
-    sintering resources are lanes. Pins, locks on a lane, a sintering lot that may use
-    either a batch furnace or a lane, and lanes with more than MAX_LANE_LOTS candidate
-    lots stay with the dispatch heuristic.
+    CP-SAT models lanes for debinding and sintering, including sintering lots that may use
+    either a batch furnace or a lane. Pins, locks on a lane and lanes with more than
+    MAX_LANE_LOTS candidate lots stay with the dispatch heuristic.
     """
     lanes = {resource.id: resource for resource in resources
              if resource.status == "ACTIVE" and continuous_feed(resource) is not None}
@@ -634,8 +633,6 @@ def continuous_lanes_need_dispatch(orders, resources, parts_by_id, pins=()) -> b
         for stage, plant in stage_plants(order.plant, route, order.stage_transfers).items():
             candidates = eligible_resources(resources, part, stage, plant=plant, quantity=order.quantity)
             lane_candidates = [resource for resource in candidates if resource.id in lanes]
-            if stage == "Sintering" and lane_candidates and len(lane_candidates) != len(candidates):
-                return True
             for resource in lane_candidates:
                 lots_per_lane[resource.id] = lots_per_lane.get(resource.id, 0) + 1
                 if lots_per_lane[resource.id] > MAX_LANE_LOTS:
@@ -839,14 +836,23 @@ def solve(
             duration = duration_ticks(order, part, stage, grid)
             # Furnace orders share one batch end. Its common run time is
             # applied after recipe-compatible members are packed below.
-            lane_sintering = stage == "Sintering" and continuous and any(
-                resource.id in lanes_by_id
-                for resource in eligible_resources(
-                    available, part, stage, plant=plants_by_order[order.id][stage], quantity=order.quantity,
-                )
-            )
-            if stage != "Sintering" or lane_sintering:
+            sinter_candidates = eligible_resources(
+                available, part, stage, plant=plants_by_order[order.id][stage], quantity=order.quantity,
+            ) if stage == "Sintering" and continuous else []
+            lane_sintering = any(resource.id in lanes_by_id for resource in sinter_candidates)
+            locked_here = stage == order.current_stage and bool(order.locked_resource_id)
+            # A lot that may use a batch furnace or a lane decides in the model which to use.
+            in_batch = None
+            if lane_sintering and not locked_here and any(
+                resource.id not in lanes_by_id for resource in sinter_candidates
+            ):
+                in_batch = model.NewBoolVar(f"in_batch_{order.id}")
+            elif lane_sintering and locked_here:
+                lane_sintering = order.locked_resource_id in lanes_by_id
+            if stage != "Sintering" or (lane_sintering and in_batch is None):
                 model.Add(end == start + duration)
+            elif in_batch is not None:
+                model.Add(end == start + duration).OnlyEnforceIf(in_batch.Not())
             task_vars[(order.id, stage)] = {
                 "start": start,
                 "end": end,
@@ -854,6 +860,7 @@ def solve(
                 "assign": {},
                 "intervals": {},
                 "lane_sintering": lane_sintering,
+                "in_batch": in_batch,
             }
 
     if pins.keys() - task_vars.keys():
@@ -872,6 +879,8 @@ def solve(
             candidates = eligible_resources(
                 available, part, stage, plant=plant, quantity=order.quantity
             )
+            if stage == "Sintering":
+                candidates = [resource for resource in candidates if resource.id in lanes_by_id]
             if stage == order.current_stage and order.locked_resource_id:
                 candidates = [resource for resource in candidates if resource.id == order.locked_resource_id]
                 task["locked_until_tick"] = grid.hours_to_ticks(order.locked_until_hour)
@@ -909,7 +918,10 @@ def solve(
                 if stage == "Molding" and part.tool_id:
                     intervals_by_tool.setdefault(part.tool_id, []).append(interval)
                 choices.append(use)
-            model.AddExactlyOne(choices)
+            if task.get("in_batch") is not None:
+                model.Add(sum(choices) + task["in_batch"] == 1)
+            else:
+                model.AddExactlyOne(choices)
             pin = pins.get((order.id, stage))
             if pin is not None:
                 assignment = task["assign"].get(pin.resource_id)
@@ -934,7 +946,8 @@ def solve(
     pinned_cycles_by_recipe: dict[str, dict[tuple[str, str, float, float], list[str]]] = {}
     recipe_by_cycle: dict[tuple[str, str, float, float], str] = {}
     for order in orders:
-        if "Sintering" in routes[order.id] and not task_vars[(order.id, "Sintering")]["lane_sintering"]:
+        sinter_task = task_vars.get((order.id, "Sintering"))
+        if sinter_task and (not sinter_task["lane_sintering"] or sinter_task["in_batch"] is not None):
             part = parts_by_id[order.part_id]
             group = f"{part.sintering_recipe_id}@@{plants_by_order[order.id]['Sintering'] or ''}"
             sinter_ids_by_recipe.setdefault(group, []).append(order.id)
@@ -961,7 +974,7 @@ def solve(
             part = parts_by_id[order.part_id]
             candidates = {
                 resource.id: resource for resource in eligible_resources(available, part, "Sintering", plant=plant)
-                if resource.capacity_units >= order.quantity and (
+                if resource.id not in lanes_by_id and resource.capacity_units >= order.quantity and (
                     order.current_stage != "Sintering"
                     or not order.locked_resource_id or resource.id == order.locked_resource_id
                 )
@@ -1023,11 +1036,18 @@ def solve(
                     raise SchedulingError("A pinned furnace batch has a different cycle duration")
                 model.Add(start == start_tick)
                 model.Add(end == end_tick)
+            member_choices = []
             for order_id in batch["orders"]:
                 order_batch_slots[order_id] = key
                 task = task_vars[(order_id, "Sintering")]
-                model.Add(task["start"] == start)
-                model.Add(task["end"] == end)
+                in_batch = task.get("in_batch")
+                member_choices.append(in_batch)
+                if in_batch is None:
+                    model.Add(task["start"] == start)
+                    model.Add(task["end"] == end)
+                else:
+                    model.Add(task["start"] == start).OnlyEnforceIf(in_batch)
+                    model.Add(task["end"] == end).OnlyEnforceIf(in_batch)
             choices = []
             resource_choices = {}
             for resource in batch_candidates:
@@ -1043,7 +1063,13 @@ def solve(
                     model, start, end, resource, use,
                     f"batch_{safe_recipe}_{slot}_{_safe_name(resource.id)}", grid,
                 )
-            model.AddExactlyOne(choices)
+            if any(choice is None for choice in member_choices):
+                model.AddExactlyOne(choices)
+            else:
+                # A batch whose flexible lots all moved to lanes does not run.
+                present = model.NewBoolVar(f"batch_present_{safe_recipe}_{slot}")
+                model.AddMaxEquality(present, member_choices)
+                model.Add(sum(choices) == present)
             batch_resource[key] = resource_choices
             batch_records[key] = {
                 "orders": batch["orders"],
@@ -1176,6 +1202,8 @@ def solve(
             start, end, chosen_resource = hint_times[hint_order_nodes[(order.id, stage)]]
             model.AddHint(task["start"], start)
             model.AddHint(task["end"], end)
+            if task.get("in_batch") is not None:
+                model.AddHint(task["in_batch"], 1)
             if stage != "Sintering" or task["lane_sintering"]:
                 for resource_id, use in task["assign"].items():
                     model.AddHint(use, int(resource_id == chosen_resource))
@@ -1239,6 +1267,9 @@ def solve(
         if use_greedy:
             chosen_resource = hint_times[("batch", recipe_id, slot)][2]
         else:
+            in_batch = task_vars[(order_id, "Sintering")].get("in_batch")
+            if in_batch is not None and not cp_solver.Value(in_batch):
+                continue
             chosen_resource = next(
                 resource_id for resource_id, use in batch_resource[(recipe_id, slot)].items()
                 if cp_solver.Value(use)

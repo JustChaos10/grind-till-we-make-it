@@ -413,3 +413,60 @@ def test_cp_sat_lane_plans_validate_and_never_score_worse_than_dispatch(seed):
     validate_schedule_rows(result.operations, orders, list(parts.values()), [lane], grid=grid)
     assert ("continuous_lanes_modeled" in result.metrics) != ("continuous_note" in result.metrics)
     assert result.metrics["objective_value"] <= dispatch.metrics["objective_value"]
+
+
+def _mixed_furnace_factory(seed):
+    import random
+
+    rng = random.Random(seed)
+    resources, parts, specs, index = _small_factory()
+    template = replace(specs[index], current_stage="Sintering", priority=1)
+    base = parts[template.part_id]
+    lane, batch = eligible_resources(resources, base, "Sintering", plant=template.plant)[:2]
+    base.process_route = ["Sintering"]
+    base.cycle_times_mins["Sintering"] = rng.choice([60, 90, 120])
+    lane.capacity_units = rng.choice([6, 10])
+    lane.continuous_feed_mins = rng.choice([15, 30])
+    lane.recipe_compatibility = [base.sintering_recipe_id]
+    lane.setup_changeover_mins = 0
+    lane.blackout_windows = []
+    batch.capacity_units = rng.choice([10, 20])
+    batch.blackout_windows = [[start, start + 1] for start in rng.sample([2, 4, 6], rng.choice([0, 1]))]
+    orders = [
+        replace(template, id=f"o{i}", wo_number=f"o{i}", quantity=rng.choice([2, 3, 4]),
+                due_date_hours=rng.choice([2, 3, 5, 8]), priority=rng.choice([1, 3, 5]))
+        for i in range(rng.choice([4, 6, 8]))
+    ]
+    return orders, [lane, batch], parts
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 5, 9, 13, 21, 34])
+def test_cp_sat_chooses_between_batch_furnaces_and_lanes(seed):
+    orders, pool, parts = _mixed_furnace_factory(seed)
+    grid = PlanningGrid(5)
+    result = solve(orders, pool, parts, time_limit_seconds=1, grid=grid)
+    dispatch = _solve_scale_fallback(orders, pool, parts, time_limit_seconds=1, objective_profile="balanced",
+                                     grid=grid, continuous=True)
+    validate_schedule_rows(result.operations, orders, list(parts.values()), pool, grid=grid)
+    assert result.metrics["objective_value"] <= dispatch.metrics["objective_value"]
+    # The mixed choice no longer forces the whole run onto dispatch.
+    assert result.metrics["solver_status"] != "HEURISTIC_CONTINUOUS_FURNACE" or "continuous_note" in result.metrics
+
+
+def test_lots_left_out_of_a_batch_run_on_the_lane_and_empty_batches_do_not_run():
+    orders, (lane, batch), parts = _mixed_furnace_factory(3)
+    # A single small batch furnace forces some lots onto the lane.
+    batch.capacity_units = 4
+    orders = [replace(order, quantity=4, due_date_hours=2, priority=5) for order in orders]
+    result = solve(orders, [lane, batch], parts, time_limit_seconds=1, grid=PlanningGrid(5))
+    assert "continuous_lanes_modeled" in result.metrics
+    on_lane = [op for op in result.operations if op.resource_id == lane.id]
+    in_batch = [op for op in result.operations if op.resource_id == batch.id]
+    assert on_lane and in_batch
+    assert all(op.batch_id is None for op in on_lane) and all(op.batch_id for op in in_batch)
+    # Every batch that runs holds at least one lot, and its lots share its times.
+    by_batch = {}
+    for op in in_batch:
+        by_batch.setdefault(op.batch_id, set()).add((op.start_hour, op.end_hour))
+    assert all(len(times) == 1 for times in by_batch.values())
+    validate_schedule_rows(result.operations, orders, list(parts.values()), [lane, batch], grid=PlanningGrid(5))
