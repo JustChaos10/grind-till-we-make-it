@@ -103,13 +103,19 @@ def test_continuous_furnace_enforces_spacing_capacity_and_residence(scheduler):
     orders = [replace(template, id=f"lot-{i}", wo_number=f"lot-{i}") for i in range(3)]
 
     result = scheduler(orders, [resource], parts, grid=grid)
-    first, second, third = operations = sorted(result.operations, key=lambda op: op.start_hour)
+    # The three lots are identical, so label them in start order before tampering below.
+    first, second, third = operations = [
+        replace(op, work_order_id=order.id)
+        for op, order in zip(sorted(result.operations, key=lambda op: op.start_hour), orders, strict=True)
+    ]
     assert [op.start_hour for op in operations] == pytest.approx([0, 1 / 3, 1])
     assert all(op.batch_id is None for op in operations)
     assert result.metrics["furnace_batch_efficiency_pct"] == 0
     assert result.metrics["resource_busy_hours"][resource.id] == 2
     if scheduler is solve:
-        assert result.metrics["solver_status"] == "HEURISTIC_CONTINUOUS_FURNACE"
+        # CP-SAT models the lane directly and proves this small plan optimal.
+        assert result.metrics["solver_status"] == "OPTIMAL"
+        assert result.metrics["continuous_lanes_modeled"] == 1
         assert 0 < result.metrics["objective_lower_bound"] <= result.metrics["objective_value"]
 
     def validate(rows):
@@ -173,7 +179,9 @@ def test_continuous_recipe_change_drains_lane_and_fits_the_calendar(scheduler):
         validate([first, second, replace(third, start_hour=2.25, end_hour=3.25)])
 
 
-def test_continuous_dispatch_scores_a_recipe_grouped_candidate():
+def test_continuous_dispatch_scores_a_recipe_grouped_candidate(monkeypatch):
+    # The dispatch lane path, which large plants use; CP-SAT now covers small lanes directly.
+    monkeypatch.setattr("solver.CP_SAT_MODEL_UNIT_BUDGET", 0)
     resources, parts, specs, index = _small_factory()
     template = replace(specs[index], current_stage="Sintering", quantity=4, due_date_hours=20, priority=1)
     first_part = parts[template.part_id]
@@ -367,3 +375,41 @@ def test_held_furnace_plan_passes_the_independent_validator(blackouts):
             op.end_hour <= start or op.start_hour >= end
             for op in result.operations if op.stage == "Sintering"
         )
+
+
+@pytest.mark.parametrize("seed", [0, 3, 8, 11, 17, 23, 31, 42])
+def test_cp_sat_lane_plans_validate_and_never_score_worse_than_dispatch(seed):
+    import random
+
+    rng = random.Random(seed)
+    resources, parts, specs, index = _small_factory()
+    template = replace(specs[index], current_stage="Sintering", priority=1)
+    base = parts[template.part_id]
+    lane = eligible_resources(resources, base, "Sintering", plant=template.plant)[0]
+    recipes = ["R-A", "R-B", "R-C"][: rng.choice([1, 2, 3])]
+    pool = [base, *[part for part in parts.values() if part.id != base.id][:2]]
+    for position, part in enumerate(pool):
+        part.process_route = ["Sintering"]
+        part.cycle_times_mins["Sintering"] = rng.choice([30, 60, 60, 90])
+        part.alloy_family = base.alloy_family
+        part.sintering_recipe_id = recipes[position % len(recipes)]
+    lane.capacity_units = rng.choice([6, 10, 20])
+    lane.continuous_feed_mins = rng.choice([10, 20, 30])
+    lane.recipe_compatibility = sorted(set(recipes))
+    lane.setup_changeover_mins = 0 if len(recipes) == 1 else rng.choice([15, 30, 60])
+    lane.blackout_windows = [
+        [start, start + rng.choice([0.5, 1])] for start in sorted(rng.sample([1, 2, 3, 4, 5], rng.choice([0, 1, 2])))
+    ]
+    grid = PlanningGrid(5)
+    orders = [
+        replace(template, id=f"o{i}", wo_number=f"o{i}", part_id=rng.choice(pool).id,
+                quantity=rng.choice([2, 4, 5]), due_date_hours=rng.choice([2, 4, 6, 10]), priority=rng.choice([1, 3, 5]))
+        for i in range(rng.choice([3, 5, 8]))
+    ]
+
+    result = solve(orders, [lane], parts, time_limit_seconds=1, grid=grid)
+    dispatch = _solve_scale_fallback(orders, [lane], parts, time_limit_seconds=1, objective_profile="balanced",
+                                     grid=grid, continuous=True)
+    validate_schedule_rows(result.operations, orders, list(parts.values()), [lane], grid=grid)
+    assert ("continuous_lanes_modeled" in result.metrics) != ("continuous_note" in result.metrics)
+    assert result.metrics["objective_value"] <= dispatch.metrics["objective_value"]

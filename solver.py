@@ -95,7 +95,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
             order_nodes[(order_id, "Sintering")] = node
     for order in orders:
         for stage in routes[order.id]:
-            if stage == "Sintering":
+            if stage == "Sintering" and (order.id, stage) in order_nodes:
                 continue
             node = ("order", order.id, stage)
             order_nodes[(order.id, stage)] = node
@@ -606,6 +606,82 @@ def _solve_scale_fallback(
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
 
 
+MAX_LANE_LOTS = 60
+
+
+def continuous_lanes_need_dispatch(orders, resources, parts_by_id, pins=()) -> bool:
+    """True when eligible continuous lanes appear in a form the CP-SAT lane model does not cover.
+
+    CP-SAT models lanes for debinding and for sintering lots whose only qualified
+    sintering resources are lanes. Pins, locks on a lane, a sintering lot that may use
+    either a batch furnace or a lane, and lanes with more than MAX_LANE_LOTS candidate
+    lots stay with the dispatch heuristic.
+    """
+    lanes = {resource.id: resource for resource in resources
+             if resource.status == "ACTIVE" and continuous_feed(resource) is not None}
+    if not lanes:
+        return False
+    if pins:
+        return True
+    lots_per_lane: dict[str, int] = {}
+    for order in orders:
+        if order.status.upper() in UNSCHEDULABLE_ORDER_STATUSES:
+            continue
+        if order.locked_resource_id in lanes:
+            return True
+        part = parts_by_id[order.part_id]
+        route = route_for(order, part.requires_machining, getattr(part, "process_route", None))
+        for stage, plant in stage_plants(order.plant, route, order.stage_transfers).items():
+            candidates = eligible_resources(resources, part, stage, plant=plant, quantity=order.quantity)
+            lane_candidates = [resource for resource in candidates if resource.id in lanes]
+            if stage == "Sintering" and lane_candidates and len(lane_candidates) != len(candidates):
+                return True
+            for resource in lane_candidates:
+                lots_per_lane[resource.id] = lots_per_lane.get(resource.id, 0) + 1
+                if lots_per_lane[resource.id] > MAX_LANE_LOTS:
+                    return True
+    return False
+
+
+def _add_lane_constraints(model, resource, lots, grid: PlanningGrid) -> None:
+    """Constrain the optional lots assigned to one continuous lane.
+
+    Each lot is (use, start, end, duration, quantity, recipe). Pairwise rules are
+    stricter than the validator's consecutive checks, so every solution passes it.
+    """
+    cadence = max(1, grid.minutes_to_ticks(continuous_feed(resource)))
+    setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
+    name = _safe_name(resource.id)
+    model.AddNoOverlap([
+        model.NewOptionalFixedSizeIntervalVar(start, cadence, use, f"lane_feed_{name}_{index}")
+        for index, (use, start, _, _, _, _) in enumerate(lots)
+    ])
+    model.AddCumulative(
+        [model.NewOptionalIntervalVar(start, duration, end, use, f"lane_res_{name}_{index}")
+         for index, (use, start, end, duration, _, _) in enumerate(lots)],
+        [quantity for _, _, _, _, quantity, _ in lots],
+        resource.capacity_units,
+    )
+    blackouts = setup > 0 and bool(getattr(resource, "blackout_windows", None))
+    for i, (use_i, start_i, end_i, duration_i, _, recipe_i) in enumerate(lots):
+        for j in range(i + 1, len(lots)):
+            use_j, start_j, end_j, duration_j, _, recipe_j = lots[j]
+            gap = setup if recipe_i != recipe_j else 0
+            if duration_i == duration_j and gap == 0:
+                continue
+            first = model.NewBoolVar(f"lane_order_{name}_{i}_{j}")
+            model.Add(end_i + gap <= start_j).OnlyEnforceIf([first, use_i, use_j])
+            model.Add(end_j + gap <= start_i).OnlyEnforceIf([first.Not(), use_i, use_j])
+            if gap and blackouts:
+                # The later lot of a recipe change sets up outside blackouts.
+                for later, start, order in ((j, start_j, first), (i, start_i, first.Not())):
+                    active = model.NewBoolVar(f"lane_change_{name}_{i}_{j}_{later}")
+                    model.AddBoolOr([order.Not(), use_i.Not(), use_j.Not(), active])
+                    _add_blackout_constraints(
+                        model, start - setup, start, resource, active, f"lane_setup_{name}_{i}_{j}_{later}", grid,
+                    )
+
+
 def uses_continuous_furnace(orders, resources, parts_by_id) -> bool:
     lanes = [resource for resource in resources if resource.status == "ACTIVE" and continuous_feed(resource) is not None]
     if not lanes:
@@ -715,7 +791,11 @@ def solve(
         if any(not grid.includes_hour(hour) for hour in (pin.start_hour, pin.end_hour)):
             raise SchedulingError(f"Pinned hours must match the {grid.step_minutes}-minute planning grid")
     continuous = uses_continuous_furnace(orders, available, parts_by_id)
-    if continuous or pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id):
+    lanes_by_id = {resource.id: resource for resource in available if continuous_feed(resource) is not None}
+    if (
+        (continuous and continuous_lanes_need_dispatch(orders, available, parts_by_id, pinned_operations))
+        or pin_source_operations or exceeds_cp_sat_model_budget(orders, available, parts_by_id)
+    ):
         result = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
             grid=grid, pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
@@ -759,7 +839,13 @@ def solve(
             duration = duration_ticks(order, part, stage, grid)
             # Furnace orders share one batch end. Its common run time is
             # applied after recipe-compatible members are packed below.
-            if stage != "Sintering":
+            lane_sintering = stage == "Sintering" and continuous and any(
+                resource.id in lanes_by_id
+                for resource in eligible_resources(
+                    available, part, stage, plant=plants_by_order[order.id][stage], quantity=order.quantity,
+                )
+            )
+            if stage != "Sintering" or lane_sintering:
                 model.Add(end == start + duration)
             task_vars[(order.id, stage)] = {
                 "start": start,
@@ -767,6 +853,7 @@ def solve(
                 "duration": duration,
                 "assign": {},
                 "intervals": {},
+                "lane_sintering": lane_sintering,
             }
 
     if pins.keys() - task_vars.keys():
@@ -774,10 +861,12 @@ def solve(
 
     # Non-furnace stages use a compatible active discrete resource. Optional
     # intervals enforce exclusive use of each press, oven, CNC, or station.
+    # Continuous lanes collect their candidate lots for lane constraints instead.
+    lane_lots: dict[str, list] = {}
     for order in orders:
         part = parts_by_id[order.part_id]
         for stage, plant in plants_by_order[order.id].items():
-            if stage == "Sintering":
+            if stage == "Sintering" and not task_vars[(order.id, stage)]["lane_sintering"]:
                 continue
             task = task_vars[(order.id, stage)]
             candidates = eligible_resources(
@@ -809,7 +898,13 @@ def solve(
                 )
                 task["assign"][resource.id] = use
                 task["intervals"][resource.id] = interval
-                intervals_by_resource[resource.id].append(interval)
+                if resource.id in lanes_by_id:
+                    lane_lots.setdefault(resource.id, []).append((
+                        use, task["start"], task["end"], task["duration"], order.quantity,
+                        continuous_recipe(part, stage),
+                    ))
+                else:
+                    intervals_by_resource[resource.id].append(interval)
                 _add_blackout_constraints(model, task["start"], task["end"], resource, use, order.id, grid)
                 if stage == "Molding" and part.tool_id:
                     intervals_by_tool.setdefault(part.tool_id, []).append(interval)
@@ -828,6 +923,8 @@ def solve(
 
     for tool_id, tool_intervals in intervals_by_tool.items():
         model.AddNoOverlap(tool_intervals)
+    for resource_id, lots in lane_lots.items():
+        _add_lane_constraints(model, lanes_by_id[resource_id], lots, grid)
 
     # Consolidate recipe-compatible orders into capacity-safe batch groups.
     # The model still chooses the furnace and start time for every group; the
@@ -837,7 +934,7 @@ def solve(
     pinned_cycles_by_recipe: dict[str, dict[tuple[str, str, float, float], list[str]]] = {}
     recipe_by_cycle: dict[tuple[str, str, float, float], str] = {}
     for order in orders:
-        if "Sintering" in routes[order.id]:
+        if "Sintering" in routes[order.id] and not task_vars[(order.id, "Sintering")]["lane_sintering"]:
             part = parts_by_id[order.part_id]
             group = f"{part.sintering_recipe_id}@@{plants_by_order[order.id]['Sintering'] or ''}"
             sinter_ids_by_recipe.setdefault(group, []).append(order.id)
@@ -1079,7 +1176,7 @@ def solve(
             start, end, chosen_resource = hint_times[hint_order_nodes[(order.id, stage)]]
             model.AddHint(task["start"], start)
             model.AddHint(task["end"], end)
-            if stage != "Sintering":
+            if stage != "Sintering" or task["lane_sintering"]:
                 for resource_id, use in task["assign"].items():
                     model.AddHint(use, int(resource_id == chosen_resource))
     for key, batch in batch_records.items():
@@ -1157,7 +1254,7 @@ def solve(
             else:
                 start_tick = cp_solver.Value(task["start"])
                 end_tick = cp_solver.Value(task["end"])
-            if stage == "Sintering":
+            if stage == "Sintering" and order.id in chosen_batch:
                 recipe_id, slot, resource_id = chosen_batch[order.id]
                 batch_id = f"{_safe_name(recipe_id)}-{slot + 1:03d}"
             else:
@@ -1238,4 +1335,29 @@ def solve(
         achieved = metrics["objective_value"]
         metrics["objective_lower_bound"] = lower_bound
         metrics["optimality_gap_pct"] = 100 * max(0, achieved - lower_bound) / max(1, abs(achieved))
+    if lane_lots:
+        # Lanes are the newest part of the model: check the plan independently and
+        # use the proven dispatch lane logic if it ever disagrees.
+        from validator import ScheduleValidationError, validate_schedule_rows
+
+        fallback = _solve_scale_fallback(
+            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds,
+            objective_profile=objective_profile, grid=grid, calendar_coverage_hours=calendar_coverage_hours,
+            continuous=True,
+        )
+        fallback.metrics.update(search_mode="dispatch", reproducible=True, transport_constrained=False)
+        try:
+            validate_schedule_rows(all_ops, orders, list(parts_by_id.values()), available, grid=grid)
+        except ScheduleValidationError as exc:
+            fallback.metrics["continuous_note"] = (
+                f"The CP-SAT lane plan failed independent validation ({exc}); dispatch was used"
+            )
+            return fallback
+        # The lane model is stricter than the validator, so the dispatch lane plan can
+        # occasionally score better. Keep whichever plan scores better on the objective.
+        achieved = metrics["objective_value"]
+        if achieved is None or fallback.metrics["objective_value"] < achieved:
+            fallback.metrics["continuous_note"] = "The dispatch lane plan scored better than the CP-SAT lane model"
+            return fallback
+        metrics["continuous_lanes_modeled"] = len(lane_lots)
     return ScheduleResult("INDOFLOW_OPTIMIZED", all_ops, metrics, late_ids, completions, explanations)

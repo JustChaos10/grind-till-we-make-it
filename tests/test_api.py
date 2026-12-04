@@ -408,7 +408,8 @@ def test_continuous_furnace_import_schedule_pin_outage_and_replay(client, monkey
     response = client.post(optimize, json={'time_limit_seconds': 1})
     assert response.status_code == 200, response.text
     run = response.json()['comparison']['optimized']
-    assert run['solver_status'] == 'HEURISTIC_CONTINUOUS_FURNACE'
+    # CP-SAT models the lane directly; the dispatch lane path is covered in test_solver.py.
+    assert run['solver_status'] == 'OPTIMAL' and run['continuous_lanes_modeled'] == 1
     assert run['provenance']['continuous_furnace_resource_ids'] == ['continuous-lane']
     schedule = client.get(f"/api/schedules/{run['schedule_version_id']}").json()
     operations = sorted(schedule['operations'], key=lambda op: op['start_hour'])
