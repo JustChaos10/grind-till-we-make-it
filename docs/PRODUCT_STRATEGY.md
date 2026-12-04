@@ -174,7 +174,7 @@ Scores run from 1 to 5; higher is better. They are analytical judgments, not mar
 | 6 | Sub-minute planning, higher limits | Higher limits done: operators can raise the CP-SAT time cap and model budget, with a startup check on the request deadline. Sub-minute steps rejected: MIM times are recorded in minutes, and 1-minute steps exist. | Tune per customer | Solve-time blow-up, bounded by the deadline check |
 | 7 | Replay across runtime upgrades | Narrow fix done: saved scenarios use deterministic search and the fingerprint ignores comments and formatting. A code change still breaks verified replay. | Full runtime store later | Low for the demo |
 | 8 | Self-service workspaces and identity | Operator provisioning done (`provision_workspace.py`: generated credentials, validated by the gateway's own checks). Public sign-up is deliberately not offered. | Enterprise phase for SSO beyond IAP | Security surface; kept operator-only |
-| 9 | Vendor ERP/MES adapters, WIP from receipts | Missing | Needs a customer's systems | Writing to production systems |
+| 9 | Vendor ERP/MES adapters, WIP from receipts | WIP from receipts done: admin-confirmed updates from MES execution receipts, with refusals and audit. Vendor-specific adapters still need a customer's systems; IndoFlow never writes to them. | Adapters after discovery | Writing to production systems (not done) |
 | 10 | Stable Gantt selection | **Done** (`0f48983`) | — | — |
 
 ## 7. Build, improve, defer, reject

@@ -557,3 +557,66 @@ it('groups administration sections under a navigable heading hierarchy', () => {
   ).toBeTruthy()
   expect(screen.getByRole('heading', { level: 3, name: 'Quality inspections' })).toBeTruthy()
 })
+
+it('previews and confirms work-in-progress updates from execution receipts', async () => {
+  const request = vi.mocked(api)
+  const plan = {
+    dispatch_id: 7,
+    model_offset_hours: 0,
+    changes: [
+      {
+        wo_number: 'WO-1',
+        receipt_status: 'COMPLETED',
+        event_id: 'evt-9',
+        occurred_at: '2026-12-03T10:00:00+00:00',
+        before: {
+          status: 'QUEUED',
+          current_stage: 'Molding',
+          locked_resource_id: null,
+          locked_until_hour: 0,
+        },
+        after: {
+          status: 'QUEUED',
+          current_stage: 'Debinding',
+          locked_resource_id: null,
+          locked_until_hour: 0,
+        },
+      },
+    ],
+    unchanged: ['WO-3'],
+    skipped: [
+      {
+        wo_number: 'WO-2',
+        reason: 'The order is on quality hold; release it through quality first',
+      },
+    ],
+    preview_token: 'f'.repeat(64),
+    applied: false,
+  }
+  request
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce({ ...plan, applied: true, actor_id: 'alice' })
+  render(<Admin />)
+  const preview = screen.getByRole('button', { name: 'Preview work-in-progress update' })
+  const id = screen.getByLabelText('Release ID')
+  fireEvent.change(id, { target: { value: 'abc' } })
+  expect(preview).toBeDisabled()
+  fireEvent.change(id, { target: { value: '7' } })
+  fireEvent.click(preview)
+  expect(
+    await screen.findByText(
+      'WO-1: queued at Molding → queued at Debinding (receipt evt-9, completed)',
+    ),
+  ).toBeInTheDocument()
+  expect(
+    screen.getByText('WO-2: The order is on quality hold; release it through quality first'),
+  ).toBeInTheDocument()
+  expect(screen.getByText('Already current: WO-3.')).toBeInTheDocument()
+  expect(request.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ dispatch_id: 7 }))
+  fireEvent.click(screen.getByRole('button', { name: 'Apply work-in-progress update' }))
+  await screen.findByText('Applied by alice.')
+  expect(request.mock.calls[1]?.[1]?.body).toBe(
+    JSON.stringify({ dispatch_id: 7, preview_token: 'f'.repeat(64) }),
+  )
+  expect(screen.queryByRole('button', { name: 'Apply work-in-progress update' })).toBeNull()
+})

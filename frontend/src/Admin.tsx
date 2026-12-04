@@ -923,6 +923,125 @@ function QualityInspections() {
   )
 }
 
+type WipState = {
+  status: string
+  current_stage: string
+  locked_resource_id: string | null
+  locked_until_hour: number
+}
+
+type ExecutionWipPlan = {
+  dispatch_id: number
+  model_offset_hours: number
+  changes: {
+    wo_number: string
+    receipt_status: string
+    event_id: string
+    occurred_at: string
+    before: WipState
+    after: WipState
+  }[]
+  unchanged: string[]
+  skipped: { wo_number: string; reason: string }[]
+  preview_token: string
+  applied: boolean
+  actor_id?: string
+}
+
+function wipText(state: WipState) {
+  const lock = state.locked_resource_id
+    ? `, locked on ${state.locked_resource_id} until hour ${state.locked_until_hour}`
+    : ''
+  return `${state.status.toLowerCase().replace('_', ' ')} at ${state.current_stage}${lock}`
+}
+
+function ExecutionWip() {
+  const action = useAction<ExecutionWipPlan>()
+  const [dispatchId, setDispatchId] = useState('')
+  const [plan, setPlan] = useState<ExecutionWipPlan | null>(null)
+
+  async function submit(previewToken?: string) {
+    if (!previewToken) setPlan(null)
+    const response = await action.run(() =>
+      api<ExecutionWipPlan>(
+        '/api/admin/execution-wip',
+        jsonRequest('POST', { dispatch_id: Number(dispatchId), preview_token: previewToken }),
+      ),
+    )
+    if (response) setPlan(response)
+  }
+
+  const validId = /^[1-9][0-9]{0,9}$/.test(dispatchId.trim())
+  return (
+    <section aria-labelledby="execution-wip-heading">
+      <h3 id="execution-wip-heading">Update work in progress from execution receipts</h3>
+      <p>
+        Receipts from the MES do not change work orders on their own. Preview what they imply, then
+        confirm. Orders that cannot be updated safely are listed with the reason and left unchanged.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void submit()
+        }}
+      >
+        <label htmlFor="execution-wip-dispatch">Release ID</label>
+        <input
+          id="execution-wip-dispatch"
+          inputMode="numeric"
+          value={dispatchId}
+          onChange={(event) => {
+            setDispatchId(event.target.value)
+            setPlan(null)
+            action.clear()
+          }}
+          disabled={action.busy}
+          required
+        />
+        <button disabled={action.busy || !validId}>Preview work-in-progress update</button>
+      </form>
+      <Feedback busy={action.busy} error={action.error}>
+        {plan?.applied && plan.actor_id && <p>Applied by {plan.actor_id}.</p>}
+      </Feedback>
+      {plan && (
+        <>
+          <h4>Changes ({plan.changes.length})</h4>
+          {plan.changes.length ? (
+            <ul>
+              {plan.changes.map((change) => (
+                <li key={change.wo_number}>
+                  {change.wo_number}: {wipText(change.before)} → {wipText(change.after)} (receipt{' '}
+                  {change.event_id}, {change.receipt_status.toLowerCase().replace('_', ' ')})
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p>The receipts imply no work order changes.</p>
+          )}
+          {plan.skipped.length > 0 && (
+            <>
+              <h4>Left unchanged ({plan.skipped.length})</h4>
+              <ul>
+                {plan.skipped.map((item) => (
+                  <li key={item.wo_number}>
+                    {item.wo_number}: {item.reason}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+          {plan.unchanged.length > 0 && <p>Already current: {plan.unchanged.join(', ')}.</p>}
+          {!plan.applied && plan.changes.length > 0 && (
+            <button disabled={action.busy} onClick={() => void submit(plan.preview_token)}>
+              Apply work-in-progress update
+            </button>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 type LotSplitPlan = {
   kind?: 'in_process'
   source_order_number: string
@@ -1590,7 +1709,8 @@ const ADMIN_GROUPS = [
   {
     id: 'admin-floor',
     title: 'Shop floor and quality',
-    summary: 'Quality holds, lot splits, cross-plant routes and registered master data.',
+    summary:
+      'Quality holds, work in progress from receipts, lot splits, cross-plant routes and registered master data.',
   },
   {
     id: 'admin-history',
@@ -1663,6 +1783,7 @@ export default function Admin() {
       </AdminGroup>
       <AdminGroup id="admin-floor">
         <QualityInspections />
+        <ExecutionWip />
         <WorkOrderLotSplit />
         <WorkOrderTransfers />
         <MasterDataChange />

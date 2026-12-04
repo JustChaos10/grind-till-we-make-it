@@ -40,6 +40,7 @@ import factory_import  # noqa: F401 - register metadata before database initiali
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
 from exception_inbox import router as exception_inbox_router
+from execution_wip import apply_execution_wip, preview_execution_wip
 from factory_validation import FactoryDataError, validate_factory_data
 from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
@@ -1604,6 +1605,24 @@ async def update_master_data(
 
 class LotSplitRequest(ConfirmedWorkOrderRequest):
     in_process_quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
+class ExecutionWipRequest(StrictModel):
+    dispatch_id: int = Field(ge=1, le=2_147_483_647)
+    preview_token: str | None = Field(default=None, min_length=64, max_length=64, pattern=r"^[0-9a-f]{64}$")
+
+
+@app.post("/api/admin/execution-wip")
+async def update_wip_from_execution(
+    request: ExecutionWipRequest, actor_id: str | None = Depends(require_admin),
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if actor_id is None:
+        raise HTTPException(403, "A named administrator is required to update work in progress")
+    await factory_import.lock_factory(session, write=request.preview_token is not None)
+    if request.preview_token:
+        return await apply_execution_wip(session, request.dispatch_id, request.preview_token, actor_id)
+    return {**await preview_execution_wip(session, request.dispatch_id), "applied": False}
 
 
 @app.post("/api/admin/work-order-lot-split")
