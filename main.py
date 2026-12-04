@@ -13,7 +13,7 @@ import json
 import math
 import os
 import logging
-from collections import Counter
+from collections import Counter, defaultdict
 from itertools import islice
 from time import perf_counter
 import uuid
@@ -222,6 +222,28 @@ class BoardAlert(StrictModel):
     subject_id: str | None = None
 
 
+class RouteMapCell(StrictModel):
+    plant: str
+    stage: str
+    orders: int
+
+
+class RouteMapTransfer(StrictModel):
+    origin: str
+    destination: str
+    stage: str
+    orders: int
+
+
+class RouteMap(StrictModel):
+    """Open orders by plant and current stage, and the cross-plant moves still ahead of them."""
+    plants: list[str]
+    stages: list[str]
+    cells: list[RouteMapCell]
+    transfers: list[RouteMapTransfer]
+    unassigned_orders: int
+
+
 class FlowBoardResponse(StrictModel):
     total_wip_orders: int
     avg_wip_age_hours: float
@@ -229,6 +251,7 @@ class FlowBoardResponse(StrictModel):
     # Legacy text alerts, unchanged for existing clients; `alerts` carries the typed form.
     active_bottleneck_alerts: list[str]
     alerts: list[BoardAlert] = []
+    route_map: RouteMap | None = None
 
 
 class FreezeWindow(StrictModel):
@@ -1946,6 +1969,38 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
         queues=queues,
         active_bottleneck_alerts=alerts,
         alerts=typed_alerts,
+        route_map=await _route_map(session, open_orders, resources, [queue.stage for queue in queues]),
+    )
+
+
+async def _route_map(session, open_orders, resources, stage_order) -> RouteMap:
+    """Count open orders per plant and stage, and the transfers on each order's remaining route."""
+    parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
+    cells: dict[tuple[str, str], int] = defaultdict(int)
+    transfers: dict[tuple[str, str, str], int] = defaultdict(int)
+    unassigned = 0
+    for order in open_orders:
+        if not order.plant:
+            unassigned += 1
+            continue
+        cells[(order.plant, order.current_stage)] += 1
+        part = parts.get(order.part_id)
+        if part is None or not order.stage_transfers:
+            continue
+        route = list(part.process_route or default_route(part.requires_machining))
+        remaining = route[route.index(order.current_stage):] if order.current_stage in route else []
+        locations = stage_plants(order.plant, remaining, order.stage_transfers)
+        for previous, following in zip(remaining, remaining[1:]):
+            if locations[previous] != locations[following]:
+                transfers[(locations[previous], locations[following], following)] += 1
+    plants = sorted({resource.plant for resource in resources if resource.plant} | {plant for plant, _ in cells})
+    return RouteMap(
+        plants=plants,
+        stages=stage_order,
+        cells=[RouteMapCell(plant=plant, stage=stage, orders=count) for (plant, stage), count in sorted(cells.items())],
+        transfers=[RouteMapTransfer(origin=a, destination=b, stage=stage, orders=count)
+                   for (a, b, stage), count in sorted(transfers.items())],
+        unassigned_orders=unassigned,
     )
 
 

@@ -19,6 +19,16 @@ export type Board = {
   /** Legacy text alerts; prefer `alerts` when the API provides it. */
   active_bottleneck_alerts: string[]
   alerts?: BoardAlert[]
+  route_map?: RouteMap | null
+}
+
+/** Open orders by plant and current stage, and the cross-plant moves still ahead of them. */
+export type RouteMap = {
+  plants: string[]
+  stages: string[]
+  cells: { plant: string; stage: string; orders: number }[]
+  transfers: { origin: string; destination: string; stage: string; orders: number }[]
+  unassigned_orders: number
 }
 
 export type ExceptionKind =

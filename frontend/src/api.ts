@@ -283,7 +283,24 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
           record(alert) &&
           (alert.subject_id == null || string(alert.subject_id)),
       ),
-    )(value.alerts),
+    )(value.alerts) &&
+    optional(
+      (map) =>
+        record(map) &&
+        strings(map.plants) &&
+        strings(map.stages) &&
+        number(map.unassigned_orders) &&
+        list(
+          map.cells,
+          (cell) => fields(cell, ['plant', 'stage'], string) && fields(cell, ['orders'], number),
+        ) &&
+        list(
+          map.transfers,
+          (move) =>
+            fields(move, ['origin', 'destination', 'stage'], string) &&
+            fields(move, ['orders'], number),
+        ),
+    )(value.route_map),
   '/api/exceptions': (value) =>
     record(value) &&
     number(value.total) &&

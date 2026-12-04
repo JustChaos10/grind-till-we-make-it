@@ -28,6 +28,7 @@ import {
   type BrowserRole,
 } from './api'
 import { StageFlow } from './StageFlow'
+import { RouteMap } from './RouteMap'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { ExceptionInbox } from './ExceptionInbox'
@@ -1046,6 +1047,7 @@ function App() {
                   </section>
                 </div>
               )}
+              {board.route_map && <RouteMap map={board.route_map} />}
               <div className="bottom-grid">
                 <section className="panel capability-panel">
                   <div className="capability-icon">

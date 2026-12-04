@@ -92,7 +92,8 @@ def main():
                 page.get_by_role('button', name=re.compile('Load synthetic')).first.click()
                 expect(page.get_by_text('Synthetic demo data · compact profile')).to_be_visible(timeout=60000)
                 expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
-                page.screenshot(path=str(shots / '1-flow-board.png'))
+                expect(page.get_by_role('table', name='Open work orders by plant and current stage')).to_be_visible()
+                page.screenshot(path=str(shots / '1-flow-board.png'), full_page=True)
                 step('Flow Board shows the compact synthetic profile', started)
 
                 page.get_by_role('button', name='Schedule optimizer').click()

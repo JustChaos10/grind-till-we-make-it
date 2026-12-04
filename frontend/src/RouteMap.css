@@ -1,0 +1,97 @@
+.route-map-scroll {
+  overflow-x: auto;
+}
+
+.route-map-scroll:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.route-map-table {
+  width: 100%;
+  min-width: 520px;
+  border-collapse: separate;
+  border-spacing: 2px;
+  font-size: 0.875rem;
+}
+
+.route-map-table th {
+  color: var(--text-secondary);
+  font-weight: 600;
+  text-align: left;
+  padding: 0.5rem;
+}
+
+.route-map-table thead th:not(:first-child),
+.route-cell,
+.route-total {
+  text-align: center;
+}
+
+.route-cell,
+.route-total {
+  min-width: 3rem;
+  padding: 0.625rem 0.5rem;
+  border-radius: 4px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.route-total {
+  font-weight: 700;
+}
+
+/* One hue, light to dark; text stays in the ink token for contrast. */
+.route-cell.shade-0 {
+  background: var(--surface-soft);
+  color: var(--muted);
+}
+.route-cell.shade-1 {
+  background: #e7f5eb;
+}
+.route-cell.shade-2 {
+  background: #c9e9d3;
+}
+.route-cell.shade-3 {
+  background: #a3d8b4;
+}
+.route-cell.shade-4 {
+  background: #7cc694;
+}
+
+.route-map-note {
+  color: var(--text-secondary);
+  font-size: 0.875rem;
+  margin: 0.75rem 0 0;
+}
+
+.route-map-subheading {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin: 1.25rem 0 0.5rem;
+}
+
+.route-transfers {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.375rem;
+}
+
+.route-transfers li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+}
+
+.route-transfer-detail {
+  color: var(--text-secondary);
+}
+
+.route-map {
+  margin-top: 14px;
+}
