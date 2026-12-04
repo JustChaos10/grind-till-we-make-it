@@ -122,6 +122,17 @@ def main():
                 noise = scenario_summary.get_by_text('This scenario only removes capacity').count() > 0
                 page.screenshot(path=str(shots / '3-scenario.png'))
                 step(f'Scenario Lab replans around {args.outage_resource}', started)
+
+                with page.expect_response(lambda response: response.url.endswith('/api/exceptions')) as result:
+                    page.get_by_role('button', name='Needs decision').click()
+                inbox = result.value.json()
+                expect(page.get_by_role('heading', name='Needs decision', level=1)).to_be_visible()
+                if inbox['total']:
+                    expect(page.get_by_role('list', name='Exceptions needing a decision')).to_be_visible()
+                else:
+                    expect(page.get_by_text('Nothing needs a decision right now')).to_be_visible()
+                page.screenshot(path=str(shots / '4-needs-decision.png'), full_page=True)
+                step(f'Needs decision lists {inbox["total"]} exceptions', started)
                 browser.close()
 
             print('\nPresenter notes (read these numbers aloud; they come from this run):')
@@ -131,6 +142,8 @@ def main():
                           scenario['provenance']['scenario'])
             if noise:
                 print('  Note: the outage improved the model score; read the noise warning instead of a finding.')
+            kinds = ', '.join(f'{count} {kind}' for kind, count in sorted(inbox['counts_by_kind'].items()))
+            print(f'  Needs decision: {inbox["total"]} exceptions ({kinds or "none"})')
             print(f'\nScreenshots: {shots}')
         finally:
             for process in processes:
