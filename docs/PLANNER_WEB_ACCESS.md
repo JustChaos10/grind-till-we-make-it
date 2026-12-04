@@ -31,6 +31,16 @@ Each worker limits failed password checks to five per minute for each configured
 
 Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. Each workspace checks its own credentials and request origin. A workspace with browser administrators must also supply `admin_tokens` in its tenant record. Register those named tokens with its own backend. Each token must be unique across the gateway.
 
+To add a workspace without editing these files by hand, run the operator command `provision_workspace.py` on the gateway host:
+
+```powershell
+python provision_workspace.py --tenants-file D:\indoflow-secrets	enants.json --out-dir D:\indoflow-secrets `
+  --origin https://south.factory.example --database-url "postgresql+asyncpg://south@db/south" `
+  --user alex:admin --user sam:planner --user rita:reviewer
+```
+
+It generates the API, reviewer and administrator tokens and a long one-time password for each user, picks the next free private port from 8101, and runs the gateway's own startup checks on the result before writing anything. It then updates the tenants file atomically and writes `<host>.env` (settings for that workspace's `main:app`), `<host>.admins.json` and `<host>.credentials.json`. It never prints a secret, refuses to overwrite existing files, and refuses paths inside the repository. Add `--iap-audience` and give users as `name:role:subject` for Google IAP sign-in. Hand each person their credential through a secure channel, delete the credentials file, start the workspace API with its env file, and restart the gateway. The command is offline: it creates no database and contacts no service.
+
 To show **Switch workspace** on the planner dashboard, add `workspace_links` to the source workspace record. Map each approved local username to a list of distinct destination origins from this file. For example, `"workspace_links": {"alex": ["https://south.factory.example"]}` makes the South workspace available from Alex's current dashboard. Each destination applies its own sign-in and account role. Verify all workspace hostnames, approved accounts and database assignments through the intended ingress before granting users access.
 
 ## Managed sign-in
