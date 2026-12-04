@@ -34,7 +34,7 @@ Run a private `main:app` instance for each workspace. Give each instance its own
 To add a workspace without editing these files by hand, run the operator command `provision_workspace.py` on the gateway host:
 
 ```powershell
-python provision_workspace.py --tenants-file D:\indoflow-secrets	enants.json --out-dir D:\indoflow-secrets `
+python provision_workspace.py --tenants-file D:\indoflow-secrets\tenants.json --out-dir D:\indoflow-secrets `
   --origin https://south.factory.example --database-url "postgresql+asyncpg://south@db/south" `
   --user alex:admin --user sam:planner --user rita:reviewer
 ```
