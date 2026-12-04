@@ -166,7 +166,7 @@ Scores run from 1 to 5; higher is better. They are analytical judgments, not mar
 
 | # | Gap | Status on `ea5d811` | Timing | Risk of building early |
 |---|---|---|---|---|
-| 1 | In-progress lot split and genealogy | Missing (queued lots only) | Only when a customer needs it | Material balance and ERP genealogy errors |
+| 1 | In-progress lot split and genealogy | Done for locked, non-batch stages: the in-process lot keeps the lock, the rest becomes queued lots, quantities conserved, genealogy audited. Loaded batches are refused; no ERP write-back. | ERP genealogy sync needs a customer's system | Material balance; mitigated by conservation checks and refusals |
 | 2 | Joint plant + transport optimization | Missing; transport is checked against a fixed plan | After discovery | Very high complexity; unvalidated lanes |
 | 3 | Cross-plant quality release | Implemented (`fa6f904`); **gateway 404** | M1 fix only | None once routed |
 | 4 | Controlled master-data changes | Implemented for closed SKUs and resource moves (`ea5d811`); **gateway 404** | M1 fix only | Governance; keep the current limits |

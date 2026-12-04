@@ -1386,7 +1386,10 @@ async def _reconcile_erp_csv(
         if existing_order and existing_order.lot_split_superseded_at and not recorded_lots:
             errors.append("A replaced lot cannot be changed through ERP import")
         if not errors and recorded_lots:
-            if (split_requested != "true" and order_key not in replaced_sources) or status != "QUEUED":
+            unstarted_group = status == "QUEUED" or (
+                status == "IN_PROGRESS" and any(lot.status == "IN_PROGRESS" for lot in recorded_lots)
+            )
+            if (split_requested != "true" and order_key not in replaced_sources) or not unstarted_group:
                 errors.append("Use the generated lot numbers to change a split order")
             elif any(lot.part_id != (existing_part.id if existing_part else None) for lot in recorded_lots):
                 errors.append("Split order belongs to a different SKU")
@@ -1599,17 +1602,23 @@ async def update_master_data(
     return await change_master_data(session, request, actor_id)
 
 
+class LotSplitRequest(ConfirmedWorkOrderRequest):
+    in_process_quantity: int | None = Field(default=None, ge=1, le=2_147_483_647)
+
+
 @app.post("/api/admin/work-order-lot-split")
 async def split_work_order(
-    request: ConfirmedWorkOrderRequest, actor_id: str | None = Depends(require_admin),
+    request: LotSplitRequest, actor_id: str | None = Depends(require_admin),
     session: AsyncSession = Depends(get_session),
 ) -> dict:
     if actor_id is None:
         raise HTTPException(403, "A named administrator is required to split work orders")
     await factory_import.lock_factory(session, write=request.preview_token is not None)
     if request.preview_token:
-        return await apply_split(session, request.wo_number, request.preview_token, actor_id)
-    plan, _ = await preview_split(session, request.wo_number)
+        return await apply_split(
+            session, request.wo_number, request.preview_token, actor_id, request.in_process_quantity,
+        )
+    plan, _ = await preview_split(session, request.wo_number, request.in_process_quantity)
     return plan
 
 

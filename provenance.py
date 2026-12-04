@@ -26,10 +26,15 @@ router = APIRouter()
 REPLAY_SNAPSHOT_VERSION = 1
 
 
+def _jsonable(value):
+    # Replaced split lots keep the time they were superseded; None stays None so existing fingerprints hold.
+    return value.isoformat() if isinstance(value, datetime) else value
+
+
 def factory_snapshot_payload(resources, parts, orders):
     def records(items):
         return [
-            {column.key: getattr(item, column.key) for column in item.__table__.columns
+            {column.key: _jsonable(getattr(item, column.key)) for column in item.__table__.columns
              if column.key not in {'queue_entered_at', 'quality_hold_since'}
              and (column.key not in {'calendar_coverage', 'source_order_number', 'stage_transfers',
                                      'continuous_feed_mins', 'debinding_recipe_id'}

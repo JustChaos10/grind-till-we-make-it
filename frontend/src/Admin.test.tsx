@@ -388,6 +388,58 @@ it('applies only the current lot split preview and displays the administrator', 
   expect(screen.getByText('LOT-B (5 units)')).toBeInTheDocument()
 })
 
+it('asks for the in-process quantity before previewing an in-progress lot split', async () => {
+  const request = vi.mocked(api)
+  const asked = {
+    kind: 'in_process',
+    source_order_number: 'IP-1',
+    quantity: 105,
+    current_stage: 'Molding',
+    retained_lock: { resource_id: 'M-1', locked_until_hour: 6 },
+    requires_in_process_quantity: true,
+    in_process_quantity_max: 104,
+  }
+  const plan = {
+    ...asked,
+    requires_in_process_quantity: undefined,
+    in_process_quantity: 30,
+    in_process_lot: 'IP-1~a-001',
+    previous_lots: [{ wo_number: 'IP-1', quantity: 105 }],
+    replacement_lots: [
+      { wo_number: 'IP-1~a-001', quantity: 30, status: 'IN_PROGRESS', keeps_lock: true },
+      { wo_number: 'IP-1~a-002', quantity: 75, status: 'QUEUED', keeps_lock: false },
+    ],
+    preview_token: 'preview-ip',
+  }
+  request
+    .mockResolvedValueOnce(asked)
+    .mockResolvedValueOnce(plan)
+    .mockResolvedValueOnce({ ...plan, actor_id: 'named-admin' })
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Source work order number'), { target: { value: 'IP-1' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Preview lot split' }))
+  const quantity = await screen.findByLabelText('In-process quantity')
+  expect(screen.getByText(/in progress at Molding on M-1 until hour 6/)).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Apply lot split' })).toBeNull()
+  const preview = screen.getByRole('button', { name: 'Preview lot split' })
+  fireEvent.change(quantity, { target: { value: '105' } })
+  expect(preview).toBeDisabled()
+  fireEvent.change(quantity, { target: { value: '30' } })
+  fireEvent.click(preview)
+  expect(
+    await screen.findByText('IP-1~a-001 (30 units) - in process, keeps the lock on M-1'),
+  ).toBeInTheDocument()
+  expect(screen.getByText('IP-1~a-002 (75 units) - queued')).toBeInTheDocument()
+  expect(request.mock.calls[1]?.[1]?.body).toBe(
+    JSON.stringify({ wo_number: 'IP-1', in_process_quantity: 30 }),
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Apply lot split' }))
+  await screen.findByText('Applied by named-admin.')
+  expect(request.mock.calls[2]?.[1]?.body).toBe(
+    JSON.stringify({ wo_number: 'IP-1', preview_token: 'preview-ip', in_process_quantity: 30 }),
+  )
+})
+
 it('previews and confirms the current queued order transfer', async () => {
   const request = vi.mocked(api)
   const route = {

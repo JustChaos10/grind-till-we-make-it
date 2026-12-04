@@ -924,33 +924,61 @@ function QualityInspections() {
 }
 
 type LotSplitPlan = {
+  kind?: 'in_process'
   source_order_number: string
   quantity: number
-  previous_lots: { wo_number: string; quantity: number }[]
-  replacement_lots: { wo_number: string; quantity: number }[]
-  preview_token: string
+  current_stage?: string
+  retained_lock?: { resource_id: string; locked_until_hour: number }
+  requires_in_process_quantity?: boolean
+  in_process_quantity_max?: number
+  in_process_lot?: string
+  previous_lots?: { wo_number: string; quantity: number }[]
+  replacement_lots?: {
+    wo_number: string
+    quantity: number
+    status?: string
+    keeps_lock?: boolean
+  }[]
+  preview_token?: string
   actor_id?: string
 }
 
 function WorkOrderLotSplit() {
   const action = useAction<LotSplitPlan>()
   const [number, setNumber] = useState('')
+  const [inProcess, setInProcess] = useState('')
   const [plan, setPlan] = useState<LotSplitPlan | null>(null)
+  const inProgress = plan?.kind === 'in_process'
 
   async function submit(previewToken?: string) {
-    if (!previewToken) setPlan(null)
+    if (!previewToken) {
+      setPlan((current) =>
+        inProgress && current
+          ? { ...current, replacement_lots: undefined, preview_token: undefined }
+          : null,
+      )
+    }
+    const quantity = inProgress ? Number(inProcess) : undefined
     const response = await action.run(() =>
       api<LotSplitPlan>(
         '/api/admin/work-order-lot-split',
-        jsonRequest('POST', { wo_number: number.trim(), preview_token: previewToken }),
+        jsonRequest('POST', {
+          wo_number: number.trim(),
+          preview_token: previewToken,
+          ...(quantity === undefined ? {} : { in_process_quantity: quantity }),
+        }),
       ),
     )
     if (response) setPlan(response)
   }
 
+  const max = plan?.in_process_quantity_max ?? 0
+  const quantity = Number(inProcess)
+  const quantityValid = Number.isInteger(quantity) && quantity >= 1 && quantity <= max
+  const lots = plan?.replacement_lots
   return (
     <section aria-labelledby="lot-split-heading">
-      <h3 id="lot-split-heading">Split queued work orders</h3>
+      <h3 id="lot-split-heading">Split work orders into lots</h3>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -963,6 +991,7 @@ function WorkOrderLotSplit() {
           value={number}
           onChange={(event) => {
             setNumber(event.target.value)
+            setInProcess('')
             setPlan(null)
             action.clear()
           }}
@@ -970,26 +999,64 @@ function WorkOrderLotSplit() {
           disabled={action.busy}
           required
         />
-        <button disabled={action.busy || !number.trim()}>Preview lot split</button>
+        {inProgress && (
+          <>
+            <p>
+              {plan.source_order_number} is in progress at {plan.current_stage} on{' '}
+              {plan.retained_lock?.resource_id} until hour {plan.retained_lock?.locked_until_hour}.
+              The in-process lot keeps that lock. The remaining units become queued lots at the same
+              stage.
+            </p>
+            <label htmlFor="lot-split-in-process">In-process quantity</label>
+            <input
+              id="lot-split-in-process"
+              type="number"
+              inputMode="numeric"
+              min={1}
+              max={max}
+              step={1}
+              value={inProcess}
+              onChange={(event) => {
+                setInProcess(event.target.value)
+                setPlan((current) =>
+                  current
+                    ? { ...current, replacement_lots: undefined, preview_token: undefined }
+                    : current,
+                )
+                action.clear()
+              }}
+              disabled={action.busy}
+              required
+            />
+          </>
+        )}
+        <button disabled={action.busy || !number.trim() || (inProgress && !quantityValid)}>
+          Preview lot split
+        </button>
       </form>
       <Feedback busy={action.busy} error={action.error}>
         {plan?.actor_id && <p>Applied by {plan.actor_id}.</p>}
       </Feedback>
-      {plan && (
+      {plan && lots && (
         <>
           <p>
-            {plan.source_order_number} has {plan.quantity} units in {plan.previous_lots.length}{' '}
-            current lots.
+            {plan.source_order_number} has {plan.quantity} units in{' '}
+            {plan.previous_lots?.length ?? 0} current{' '}
+            {plan.previous_lots?.length === 1 ? 'lot' : 'lots'}.
           </p>
           <h3>Replacement lots</h3>
           <ul>
-            {plan.replacement_lots.map((lot) => (
+            {lots.map((lot) => (
               <li key={lot.wo_number}>
                 {lot.wo_number} ({lot.quantity} units)
+                {inProgress &&
+                  (lot.keeps_lock
+                    ? ` - in process, keeps the lock on ${plan.retained_lock?.resource_id}`
+                    : ' - queued')}
               </li>
             ))}
           </ul>
-          {!plan.actor_id && (
+          {!plan.actor_id && plan.preview_token && (
             <button disabled={action.busy} onClick={() => void submit(plan.preview_token)}>
               Apply lot split
             </button>
