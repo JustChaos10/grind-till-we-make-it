@@ -46,10 +46,11 @@ For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEG
 
 | Time | Screen | What to show and say |
 | --- | --- | --- |
-| 0:00–0:45 | Flow Board | "This is a synthetic MIM plant." Point at the synthetic badge. Read the open orders, which include quality holds, and where work is queued. Queue depth shows where work waits. It is not proof of a bottleneck. |
-| 0:45–2:15 | Optimizer, Decision Summary | Run the comparison. Read the verdict line, which states both lateness measures. On the compact profile it is mixed: more late orders, fewer priority-weighted late hours. Say: "The solver minimizes priority-weighted lateness; that is a choice the planner can change." Read the method note: CP-SAT found a feasible plan but did not prove it optimal. Point to furnace batch fill (about 14% to 67% on this profile) as the MIM-specific gain, and say it is a modeled load ratio, not utilization. Select one moved operation in the timeline, then press Escape. |
-| 2:15–3:30 | Scenario Lab | Take one furnace out (F-1 on this profile). Read the verdict and the orders that become late. "The model replans around the outage, and the source orders are untouched." If you take out a machine whose removal *improves* the model score, the summary flags it as solver search noise. Read that note aloud rather than skipping it. |
-| 3:30–4:15 | Trust | Expand "Independent checks passed" and read three rule families with their counts: furnace batches, work-in-progress locks, held and cancelled orders. "These are feasibility checks, not a quality score. An infeasible plan cannot be saved. Release needs a named administrator." |
+| 0:00–0:40 | Flow Board | "This is a synthetic MIM plant." Point at the synthetic badge. Read the open orders, which include quality holds, and where work is queued; the route map shows the same orders by plant. Queue depth shows where work waits. It is not proof of a bottleneck. |
+| 0:40–1:50 | Optimizer, Decision Summary | Run the comparison. Read the verdict line, which states both lateness measures. On the compact profile it is mixed: more late orders, fewer priority-weighted late hours. Press **Compare objectives** and point at the table: "The planner chooses the trade-off; here is what each objective gives." Read the method note: feasible, not proven optimal. Point to furnace batch fill (about 14% to 67%) as the MIM-specific gain, a modeled load ratio, not utilization. |
+| 1:50–3:00 | Scenario Lab, Quote a new order | "A customer asks for 20 parts at top priority by hour 72. Can we take it?" Quote it. Read the planned finish, whether it is on time, and the existing orders it pushes later, especially those that become late. "Nothing is saved. This is the conversation a planner and sales have today by gut feel." Read the search-noise note if it appears. |
+| 3:00–3:40 | Scenario Lab, outage | Take one furnace out (F-1) and read the orders that become late. "The model replans around the outage, and the source orders are untouched." |
+| 3:40–4:15 | Trust and approval | On the optimizer, expand "Independent checks passed" and read two rule families. Record a planner decision with a reason. "Every decision is kept with the plan and who made it. Release to the floor needs a named administrator." |
 | 4:15–5:00 | Ask | "Is this a decision your planners still struggle with? Could I spend thirty minutes with the person who makes it?" If asked what a review would need, hand over the [data request](DATA_REQUEST.md). |
 
 ## Script B — fallback if the Decision Summary is unavailable
@@ -70,8 +71,9 @@ See the red-team list in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md#11-red-team-a
 | --- | --- |
 | "Is the data real?" | No. It demonstrates the engine, not business impact. |
 | "Is it optimal?" | Only when the method says CP-SAT OPTIMAL. Otherwise it is feasible and checked, with the reported gap. |
-| "Continuous furnaces?" | Modeled, including feed spacing, residence time and recipe changes on sintering lanes. Not validated against your equipment. Those runs use the dispatch method. |
-| "All plants together?" | Transfers and transport feasibility are checked. Joint plant and transport optimization is not built. |
+| "Continuous furnaces?" | Modeled, including feed spacing, residence time and recipe changes. The exact solver plans them where a line is the only option, checks every such plan independently, and never returns one worse than the dispatch method. Not validated against your equipment. |
+| "All plants together?" | With fleet and dock capacity configured, the exact solver plans cross-plant trips together with manufacturing, and an independent check verifies every plan. Lanes and handling times must be validated with your logistics team. |
+| "Can it tell sales what to promise?" | It quotes a planned finish and shows which orders a new one would delay. A planner confirms any promise; nothing is committed automatically. |
 
 ## Five-minute practice with public orders
 

@@ -215,6 +215,15 @@ Scores run from 1 to 5; higher is better. They are analytical judgments, not mar
 
 If AI is reconsidered later, it must summarize only API-returned, verified metrics, label inference, and never change constraints, gates or approvals.
 
+**Added after the roadmap (decision support, no customer data needed):**
+- Order quote: planned finish of a prospective order and the existing orders it delays (`POST /api/schedule/promise`).
+- Objective comparison: one plan per solver objective, side by side.
+- Planner decision log: accepted, rejected or needs changes, with reason and signed-in name.
+- Change from the last released plan, in the Decision Summary.
+- Plan versus actual from MES execution receipts.
+
+Still waiting for customer data: feedstock and powder lot constraints, tooling and maintenance planning beyond calendars and shared molds, vendor ERP/MES connectors.
+
 ## 8. Roadmap
 
 Implementation milestones follow the approved plan. Each one is tested, reviewed and approved before the next begins. Effort ranges are estimates, not commitments.

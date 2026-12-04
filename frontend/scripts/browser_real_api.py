@@ -1315,11 +1315,16 @@ def main():
                            ('POST', '/api/schedule/optimize'), ('POST', '/api/schedule/simulate')}
                 if args.synthetic:
                     allowed.add(('POST', '/api/seed?only_safe=true&profile=compact'))
+                # The optimizer reads the decision log of the plan it shows.
+                decision_list = re.compile(r'/api/schedules/[A-Za-z0-9_-]+/decisions')
+
+                def permitted(method, path):
+                    return (method, path) in allowed or (method == 'GET' and decision_list.fullmatch(path))
 
                 def route_api(route):
                     req = route.request
                     path = '/' + req.url.split('/', 3)[3]
-                    if (req.method, path) not in allowed:
+                    if not permitted(req.method, path):
                         seen.append((req.method, path, None))
                         route.abort()
                         return
@@ -1381,7 +1386,7 @@ def main():
                     check_public_scenario_retry(page, public_orders)
                     check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)
                     check_public_work_order_lookup(page, public_orders, allowed)
-                assert all((method, path) in allowed for method, path, _ in seen), 'Unexpected API request.'
+                assert all(permitted(method, path) for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true&profile=compact' for _, path, _ in seen) == 1
                 browser.close()

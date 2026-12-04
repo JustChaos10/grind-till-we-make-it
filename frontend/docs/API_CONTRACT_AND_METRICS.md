@@ -37,6 +37,10 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |
+| `POST /api/schedule/promise` | `sku_code`, `quantity`, `priority`, `requested_due_hours`, optional `plant`, `objective_profile`, `time_limit_seconds` | Planned finish of a prospective order and the existing orders it delays | Saves nothing. See [Planning tools](#planning-tools) |
+| `POST /api/schedule/objectives` | Optional `time_limit_seconds` | Metrics of one plan per objective plus the FIFO reference | Saves nothing |
+| `GET`/`POST /api/schedules/{id}/decisions` | `decision` (`accepted`, `rejected`, `needs_changes`) and `reason` (3–500 characters) | The plan's recorded decisions | Planners record; reviewers read |
+| `GET /api/admin/execution-adherence` | `dispatch_id` | Planned versus recorded start and finish per released operation | Named administrators |
 | `GET /api/exceptions` | None | Up to 200 exceptions that need a planner's decision, `total`, `counts_by_kind`, `dataset_type` | Read-only; planners and reviewers. See [Exception inbox](#exception-inbox) |
 | `POST /api/schedule/replay` | Saved scenario ID, optional `source` and `time_limit_seconds` | A fresh scenario comparison and the source scenario | Defaults to the original factory inputs when recorded |
 | `POST /api/seed?only_safe=true&profile=compact` | no body; `profile` is `standard` (default) or `compact` | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode; the browser loads `compact` |
@@ -410,6 +414,14 @@ response reports the number of scored candidates and reserved operations in
 
 - `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.
 - `GET /api/schedules/{schedule_id}/operations.csv` downloads the selected run’s operations. The export includes the run ID, creation timestamp, mode, saved input fingerprint and time origin when available, and modeled operation hours and wait times. Both routes require planner access.
+
+### Planning tools
+
+- **Order quote** (`POST /api/schedule/promise`): adds a prospective order for a registered SKU at its first route stage and solves the current work with and without it, using deterministic search. The response gives `planned_completion_hours`, `on_time`, `late_by_hours`, and for existing orders the late count and priority-weighted late hours before and after, plus up to ten orders that finish later (`delayed`, with `becomes_late`). An order larger than the furnace or vessel capacity is quoted as lots (`lots`), like an ERP split, and finishes with its last lot. The quote stays at one plant: only plants where every route stage has a qualified active resource are accepted, and without `plant` the API uses the single such plant or asks for a choice. `search_noise_possible` is true unless both solves were proven optimal. Both plans pass the independent validator. Nothing is saved.
+- **Objective comparison** (`POST /api/schedule/objectives`): solves once per objective profile and returns each plan's metrics, solver status, objective value and plan fingerprint, with `distinct_plans` and the FIFO reference metrics. Nothing is saved.
+- **Plan decisions** (`/api/schedules/{id}/decisions`): a planner records `accepted`, `rejected` or `needs_changes` with a reason on a proposed or scenario plan. The actor is the gateway sign-in name, forwarded in `X-IndoFlow-User` (the gateway strips any client-supplied value); direct API callers are recorded as `api-client`. Releasing a plan remains a named administrator's step.
+- **Change from the last release** (`comparison.release_change` on optimize): when a schedule has been released, the proposed plan is compared with it operation by operation, after converting the release's planning origin to the current model clock: unchanged, retimed (by at least one planning step), reassigned to another resource, added, and no longer planned, with the ten largest moves.
+- **Plan versus actual** (`GET /api/admin/execution-adherence`): for each operation of a release, the planned start and finish against the MES receipts, with counts of operations started and completed within one planning step of plan and of operations past their planned start without a receipt.
 
 ### Exception inbox
 

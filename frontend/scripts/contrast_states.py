@@ -20,6 +20,9 @@ assignments = [node for node in tree.body if isinstance(node, ast.Assign)
 fixtures = {}
 exec(compile(ast.Module(body=assignments, type_ignores=[]), '<fixtures>', 'exec'), fixtures)
 responses = fixtures['responses']
+
+# The optimizer loads the decision log of the plan it shows.
+responses['/api/schedules/test-1/decisions'] = {'schedule_version_id': 'test-1', 'decisions': []}
 empty_responses = {
     **responses,
     '/api/flow-board': dict(

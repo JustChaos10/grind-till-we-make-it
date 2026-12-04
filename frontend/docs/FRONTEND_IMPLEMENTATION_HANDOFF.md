@@ -41,6 +41,7 @@
     - Dispatch can hold a new furnace run for up to 8 hours to fill a batch; it wins only when it improves the objective (it does not on the standard seed).
     - The reported CP-SAT objective is the score of the returned plan; optimize flags a proposed plan that scores worse than FIFO on its own objective.
   - Planner screens: **Needs decision** inbox (`GET /api/exceptions`) and a **Route map** of open orders by plant and stage on the Flow Board.
+  - Planning tools: **Quote a new order** in Scenario Lab, **Compare objectives** and **Planner decision** on the optimizer, change from the last released plan in the Decision Summary, and **Plan versus actual** in admin. See API_CONTRACT_AND_METRICS.md, Planning tools.
 - **Architectural decisions:**
   - The validation receipt lives in provenance, not metrics, so result fingerprints are unchanged.
   - The seed profile is recorded in the marker batch ID (`demo-<profile>-<uuid>`), so no migration was needed.
@@ -49,8 +50,8 @@
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
 - **Tests (all passing on the branch head):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (285 tests) and `ruff check .`.
-  - Frontend (in `frontend/`): `npx vitest run` (140 tests), `npm run lint`, `npm run build`.
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (291 tests) and `ruff check .`.
+  - Frontend (in `frontend/`): `npx vitest run` (149 tests), `npm run lint`, `npm run build`.
   - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.

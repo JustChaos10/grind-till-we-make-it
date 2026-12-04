@@ -108,7 +108,33 @@ def main():
                 page.screenshot(path=str(shots / '2-optimizer.png'))
                 step('Optimizer shows the Decision Summary and passed checks', started)
 
+                with page.expect_response(lambda response: response.url.endswith('/api/schedule/objectives')) as result:
+                    page.get_by_role('button', name='Compare objectives').click()
+                objectives = result.value.json()
+                expect(page.get_by_role('table', name='Plan metrics for the FIFO reference and each solver objective')
+                       ).to_be_visible(timeout=60000)
+                page.get_by_role('radio', name='Accept for release review').check()
+                page.get_by_label('Reason').fill('Preflight check: trade-off reviewed with the planner')
+                page.get_by_role('button', name='Record decision').click()
+                expect(page.get_by_role('list', name='Recorded decisions')).to_contain_text('Preflight check')
+                page.screenshot(path=str(shots / '2b-objectives-and-decision.png'), full_page=True)
+                step('Objectives compared and a planner decision recorded', started)
+
                 page.get_by_role('button', name='Scenario lab').click()
+                sku = page.locator('#order-promise-skus option').first.get_attribute('value')
+                page.get_by_label('SKU', exact=True).fill(sku)
+                page.get_by_label('Quantity', exact=True).fill('20')
+                page.get_by_label('Priority', exact=True).select_option('5')
+                page.get_by_label('Requested due (model hours)').fill('72')
+                with page.expect_response(lambda response: response.url.endswith('/api/schedule/promise')) as result:
+                    page.get_by_role('button', name='Quote order').click()
+                if result.value.status != 200:
+                    raise SystemExit(f'Order quote failed for {sku}: {result.value.text()}')
+                quote = result.value.json()
+                expect(page.get_by_text('Planned to finish at hour')).to_be_visible(timeout=60000)
+                page.screenshot(path=str(shots / '3a-order-quote.png'), full_page=True)
+                step(f'Order quote for 20 x {sku} at priority 5', started)
+
                 machine = page.get_by_label('Machine unavailable', exact=True)
                 options = machine.locator('option').all_text_contents()
                 label = next((text for text in options if text.startswith(args.outage_resource)), None)
@@ -143,6 +169,13 @@ def main():
                           scenario['provenance']['scenario'])
             if noise:
                 print('  Note: the outage improved the model score; read the noise warning instead of a finding.')
+            quoted = quote['existing_orders']
+            print(f"  Order quote: 20 x {quote['sku_code']} due hour 72 -> planned hour "
+                  f"{quote['planned_completion_hours']:.1f} ({'on time' if quote['on_time'] else 'late'}); "
+                  f"existing late orders {quoted['late_before']} -> {quoted['late_after']}, "
+                  f"{quoted['delayed_count']} orders finish later")
+            print(f"  Objectives: {objectives['distinct_plans']} distinct plans; late orders " + ', '.join(
+                f"{option['profile']} {option['metrics']['late_orders']}" for option in objectives['options']))
             kinds = ', '.join(f'{count} {kind}' for kind, count in sorted(inbox['counts_by_kind'].items()))
             print(f'  Needs decision: {inbox["total"]} exceptions ({kinds or "none"})')
             print(f'\nScreenshots: {shots}')

@@ -28,6 +28,9 @@ responses = {'/api/flow-board': board, '/api/catalog': catalog,
              '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
              '/api/schedule/optimize': optimize}
 
+# The optimizer loads the decision log of the plan it shows.
+responses['/api/schedules/test-1/decisions'] = {'schedule_version_id': 'test-1', 'decisions': []}
+
 
 def tab_to(page, target, limit=80):
     """Reach a visible control through the actual sequential focus order."""
