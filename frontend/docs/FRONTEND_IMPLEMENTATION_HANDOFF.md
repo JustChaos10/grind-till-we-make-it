@@ -2,7 +2,7 @@
 
 ## Takeover status (Claude Code, 2026-12-03)
 
-- **Branch:** `feat/frontend-experience`, commits on top of `ea5d811` (`git log ea5d811..HEAD`), pushed to `origin/feat/frontend-experience` with the owner's approval. CI runs on the branch. `render.yaml` has no branch field, so Render deploys the branch set in its dashboard; check it before merging to `main`. Three regenerated screenshots in `frontend/docs/screenshots/real-api-*.png` and `frontend/test-output.txt` predate the takeover and are left uncommitted pending a decision.
+- **Branch:** `feat/frontend-experience`, commits on top of `ea5d811` (`git log ea5d811..HEAD`), pushed to `origin/feat/frontend-experience` with the owner's approval. CI runs on the branch. `render.yaml` has no branch field, so Render deploys the branch set in its dashboard; check it before merging to `main`. The `real-api-*.png` screenshots were regenerated from the current UI. `frontend/test-output.txt` is an old, untracked Codex test log left in place.
 - **Objective:** a credible founder demo on clearly labelled synthetic data, positioned as a MIM-aware planning and decision-support layer. See [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md).
 - **Completed:**
   - Correctness and safety:
@@ -30,6 +30,17 @@
   - Accessibility: timeline bar names start with their visible label (WCAG 2.5.3). An axe 4.14.1 WCAG 2.2 AA scan of board, optimizer, scenario and admin at 1440 and 390 px leaves only timeline `target-size`, which the operation list covers.
   - Founder ask: [DATA_REQUEST.md](../../docs/DATA_REQUEST.md) lists the files and fields for an offline historical review.
   - An independent review of these commits found no critical or high issues. Its two valid findings were fixed: stale timeline pin requests, and a startup warning when reviewers run without a reviewer token.
+  - Roadmap gaps (see the table in PRODUCT_STRATEGY.md section 6):
+    - **Replay (gap 7, narrow):** saved scenarios solve with deterministic CP-SAT search and record whether they are reproducible; the runtime fingerprint ignores comments, docstrings and formatting.
+    - **Limits (gap 6):** `INDOFLOW_MAX_SOLVER_SECONDS` and `INDOFLOW_CP_SAT_MODEL_BUDGET`, with a startup check on the request deadline.
+    - **Transport (gap 2):** CP-SAT plans cross-plant trips against fleet and dock capacity; optimize also runs the independent transport check and the Decision Summary reports it.
+    - **Continuous lines (gap 5):** CP-SAT plans continuous debinding lines, and sintering lots whose only option is a line, with an in-solver validator check and a never-worse-than-dispatch guard.
+    - **Lot splits (gap 1):** an administrator can split a locked, in-progress order at a non-batch stage, with genealogy.
+    - **WIP from receipts (gap 9):** an administrator previews and confirms work-order updates implied by MES execution receipts.
+    - **Workspaces (gap 8):** `provision_workspace.py` generates and validates a new workspace's credentials and config offline.
+    - Dispatch can hold a new furnace run for up to 8 hours to fill a batch; it wins only when it improves the objective (it does not on the standard seed).
+    - The reported CP-SAT objective is the score of the returned plan; optimize flags a proposed plan that scores worse than FIFO on its own objective.
+  - Planner screens: **Needs decision** inbox (`GET /api/exceptions`) and a **Route map** of open orders by plant and stage on the Flow Board.
 - **Architectural decisions:**
   - The validation receipt lives in provenance, not metrics, so result fingerprints are unchanged.
   - The seed profile is recorded in the marker batch ID (`demo-<profile>-<uuid>`), so no migration was needed.
@@ -38,20 +49,22 @@
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
 - **Tests (all passing on the branch head):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (214 tests) and `ruff check .`.
-  - Frontend (in `frontend/`): `npx vitest run` (120 tests), `npm run lint`, `npm run build`.
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (285 tests) and `ruff check .`.
+  - Frontend (in `frontend/`): `npx vitest run` (140 tests), `npm run lint`, `npm run build`.
   - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
-  - Editing `main.py`, `solver.py` or `validator.py` invalidates verified replay of runs saved before the edit.
-  - CP-SAT runs with 4 workers and a wall-clock limit, so exact replay of a non-optimal run can fail spuriously.
-  - CP-SAT gives feasible, not optimal, results within its 1.8 s search (gap 80–95% on the compact profile).
-  - Dispatch never holds a furnace idle to fill a batch.
-  - Transport capacity is checked only at release.
+  - A code change to the scheduling modules still invalidates verified replay of earlier runs; a versioned runtime store (full gap 7) is not built. Archive replay bundles with the matching source revision instead.
+  - Unsaved runs use wall-clock parallel search and are not reproducible; saved scenarios are, unless they hit the wall-clock safety stop.
+  - CP-SAT gives feasible, not optimal, results within its default 1.8 s search (gap 80–95% on the compact profile).
+  - Dispatch-sized plans keep fixed transfer times; joint transport planning is CP-SAT only.
+  - Sintering lots that could use either a batch furnace or a continuous line, pins and locks on lines stay on dispatch.
+  - Vendor-specific ERP/MES adapters need a customer's systems; IndoFlow never writes to them.
 - **Open decisions:**
-  - Replay determinism: either single-worker, deterministic-time solving for verifiable runs (changes plan quality), or a versioned runtime store (gap #7).
-  - The pre-takeover screenshots.
+  - Whether to build the full versioned runtime store (gap 7).
+  - Which branch Render deploys, before anything merges to `main`.
+  - Whether to delete the old `frontend/test-output.txt` log.
 - **Next action:** run the preflight, then rehearse Script A in [CEO_DEMO.md](../../docs/CEO_DEMO.md) aloud with a timer. Customer-dependent gaps wait for the founder conversation.
 
 ## Current state (Codex history)
