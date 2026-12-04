@@ -50,7 +50,7 @@
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
 - **Tests (all passing on the branch head):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (291 tests) and `ruff check .`.
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (306 tests) and `ruff check .`.
   - Frontend (in `frontend/`): `npx vitest run` (149 tests), `npm run lint`, `npm run build`.
   - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
