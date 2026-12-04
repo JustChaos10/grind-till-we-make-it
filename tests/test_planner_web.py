@@ -241,7 +241,7 @@ def test_route_allowlist_and_csrf(web):
     assert web.get("/api/catalog").json() == {"ok": True}
     assert web.get("/api/catalog").headers["x-request-id"] == "backend-request-1"
     for path in ["/api/work-orders?offset=0&limit=50", "/api/schedules", "/api/schedules/test-id",
-                 "/api/provenance/metrics", "/api/factory/metadata", "/api/import/freshness",
+                 "/api/provenance/metrics", "/api/factory/metadata", "/api/import/freshness", "/api/exceptions",
                  "/api/stage-queue-history?work_order_id=test-id", "/api/resource-utilization?resource_id=test-id"]:
         assert web.get(path).status_code == 200
         assert web.post(path, json={}).status_code == 404
@@ -274,6 +274,8 @@ def test_reviewer_scope_and_role_header(web):
     assert catalog.status_code == 200
     assert catalog.headers["X-IndoFlow-Access"] == "reviewer"
     assert web.get("/api/schedules/test-id/operations.csv", auth=reviewer).status_code == 200
+    assert web.get("/api/exceptions", auth=reviewer).status_code == 200
+    assert web.post("/api/exceptions", auth=reviewer, json={}, headers={"Origin": "https://planner.test"}).status_code in {403, 404}
     assert web.get("/api/catalog", auth=("test-planner", "test-secret")).headers["X-IndoFlow-Access"] == "planner"
     for endpoint in ("optimize", "simulate", "replay"):
         response = web.post(f"/api/schedule/{endpoint}", auth=reviewer, json={},

@@ -253,6 +253,14 @@ const impact = (value: unknown) =>
   typeof value.late_before === 'boolean' &&
   typeof value.late_scenario === 'boolean'
 
+const exceptionKinds = [
+  'resource_down',
+  'quality_hold',
+  'late_risk',
+  'stale_data',
+  'transfer_awaiting_receipt',
+]
+
 const responseValidators: Record<string, (value: unknown) => boolean> = {
   '/api/flow-board': (value) =>
     record(value) &&
@@ -276,6 +284,26 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
           (alert.subject_id == null || string(alert.subject_id)),
       ),
     )(value.alerts),
+  '/api/exceptions': (value) =>
+    record(value) &&
+    number(value.total) &&
+    string(value.dataset_type) &&
+    string(value.generated_at) &&
+    record(value.counts_by_kind) &&
+    Object.values(value.counts_by_kind).every(number) &&
+    list(
+      value.items,
+      (item) =>
+        fields(item, ['id', 'title', 'detail'], string) &&
+        record(item) &&
+        typeof item.kind === 'string' &&
+        exceptionKinds.includes(item.kind) &&
+        typeof item.severity === 'string' &&
+        ['high', 'medium', 'low'].includes(item.severity) &&
+        (item.subject_id == null || string(item.subject_id)) &&
+        (item.age_hours == null || number(item.age_hours)) &&
+        fields(item.action, ['label', 'target'], string),
+    ),
   '/api/catalog': (value) =>
     record(value) &&
     list(value.resources, (resource) =>

@@ -21,6 +21,29 @@ export type Board = {
   alerts?: BoardAlert[]
 }
 
+export type ExceptionKind =
+  'resource_down' | 'quality_hold' | 'late_risk' | 'stale_data' | 'transfer_awaiting_receipt'
+
+export type ExceptionItem = {
+  id: string
+  kind: ExceptionKind
+  severity: 'high' | 'medium' | 'low'
+  title: string
+  detail: string
+  subject_id: string | null
+  /** Hours the condition is known to have lasted; null when the records give no start time. */
+  age_hours: number | null
+  action: { label: string; target: string }
+}
+
+export type ExceptionsResponse = {
+  items: ExceptionItem[]
+  total: number
+  counts_by_kind: Partial<Record<ExceptionKind, number>>
+  dataset_type: string
+  generated_at: string
+}
+
 export type Resource = {
   id: string
   name: string

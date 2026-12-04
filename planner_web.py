@@ -40,6 +40,7 @@ PLANNER_ROUTES = {
     ("GET", "/api/published-schedules"),
     ("GET", "/api/provenance/metrics"),
     ("GET", "/api/flow-board"),
+    ("GET", "/api/exceptions"),
     ("GET", "/api/import/freshness"),
     ("POST", "/api/schedule/optimize"),
     ("POST", "/api/schedule/simulate"),

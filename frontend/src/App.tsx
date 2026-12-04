@@ -14,6 +14,7 @@ import {
   RefreshCw,
   ShieldCheck,
   GitBranch,
+  ListChecks,
   X,
   Zap,
 } from 'lucide-react'
@@ -29,6 +30,7 @@ import {
 import { StageFlow } from './StageFlow'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
+import { ExceptionInbox } from './ExceptionInbox'
 import { compareSchedules, scheduleFingerprint } from './decisionSummaryData'
 import { OrderRow, OutageRow } from './ScenarioChanges'
 import {
@@ -83,7 +85,7 @@ const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = 
   mixed: 'Synthetic and imported data',
   import_activity: 'API data with recorded imports',
 }
-type Page = 'board' | 'optimizer' | 'scenario'
+type Page = 'board' | 'inbox' | 'optimizer' | 'scenario'
 // The founder demo uses the compact synthetic profile, sized for the exact CP-SAT model.
 const DEMO_SEED_PATH = '/api/seed?only_safe=true&profile=compact'
 const MAX_OPERATION_PINS = 100
@@ -92,7 +94,13 @@ const FACTORY_READ_TIMEOUT_MS = 20_000
 
 const pageFromHash = (): Page => {
   const hash = window.location.hash
-  return hash === '#optimizer' ? 'optimizer' : hash === '#scenario' ? 'scenario' : 'board'
+  return hash === '#optimizer'
+    ? 'optimizer'
+    : hash === '#scenario'
+      ? 'scenario'
+      : hash === '#inbox'
+        ? 'inbox'
+        : 'board'
 }
 
 function App() {
@@ -688,7 +696,13 @@ function App() {
   }
 
   const activePageLabel =
-    page === 'board' ? 'Flow board' : page === 'optimizer' ? 'Schedule optimizer' : 'Scenario lab'
+    page === 'board'
+      ? 'Flow board'
+      : page === 'inbox'
+        ? 'Needs decision'
+        : page === 'optimizer'
+          ? 'Schedule optimizer'
+          : 'Scenario lab'
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -716,6 +730,14 @@ function App() {
           >
             <Layers3 size={17} />
             <span>Flow board</span>
+          </button>
+          <button
+            className={page === 'inbox' ? 'nav-item selected' : 'nav-item'}
+            aria-current={page === 'inbox' ? 'page' : undefined}
+            onClick={() => navigateTo('inbox')}
+          >
+            <ListChecks size={17} />
+            <span>Needs decision</span>
           </button>
           <button
             className={page === 'optimizer' ? 'nav-item selected' : 'nav-item'}
@@ -844,14 +866,18 @@ function App() {
                   ? 'Schedule optimizer'
                   : page === 'scenario'
                     ? 'Scenario lab'
-                    : 'Connect to the IndoFlow API'}
+                    : page === 'inbox'
+                      ? 'Needs decision'
+                      : 'Connect to the IndoFlow API'}
               </h1>
               <p className="welcome-copy">
                 {page === 'optimizer'
                   ? 'Connect to the IndoFlow API and load factory data to generate a proposed schedule.'
                   : page === 'scenario'
                     ? 'Connect to the IndoFlow API and load factory data to explore operational what-if scenarios.'
-                    : 'Connect to the IndoFlow API to view work orders and resource availability.'}
+                    : page === 'inbox'
+                      ? 'Connect to the IndoFlow API to see the exceptions that need a decision.'
+                      : 'Connect to the IndoFlow API to view work orders and resource availability.'}
               </p>
               <div className="welcome-actions">
                 {demoSeedEnabled && (
@@ -1051,6 +1077,14 @@ function App() {
                 </div>
               </div>
             </>
+          )}
+
+          {board && page === 'inbox' && (
+            <ExceptionInbox
+              headingRef={destinationHeading}
+              refreshToken={lastUpdated}
+              canOpenAdmin={access === null || access === 'admin'}
+            />
           )}
 
           {board && page === 'optimizer' && (

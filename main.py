@@ -39,6 +39,7 @@ from domain import (
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
+from exception_inbox import router as exception_inbox_router
 from factory_validation import FactoryDataError, validate_factory_data
 from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
@@ -659,6 +660,7 @@ async def record_schedule_execution(
 app.include_router(provenance_router, dependencies=[Depends(require_api_access)])
 app.include_router(published_schedule_router, dependencies=[Depends(require_api_access)])
 app.include_router(stage_queue_router, dependencies=[Depends(require_api_access)])
+app.include_router(exception_inbox_router, dependencies=[Depends(require_api_access)])
 app.include_router(resource_utilization_router, dependencies=[Depends(require_api_access)])
 
 

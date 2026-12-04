@@ -37,6 +37,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 | `GET /api/provenance/metrics` | none | Metric definition version, formulas, population and reference time | Describes model-relative hours |
 | `POST /api/schedule/optimize` | JSON `time_limit_seconds` and optional `Idempotency-Key` header | Comparison, timelines, late-order explanations and run provenance | Persists both schedule versions together |
 | `POST /api/schedule/simulate` | JSON scenario | Scenario metrics, due-impact list, scenario timeline | Saves the paired results when the request supplies a name and retry key |
+| `GET /api/exceptions` | None | Up to 200 exceptions that need a planner's decision, `total`, `counts_by_kind`, `dataset_type` | Read-only; planners and reviewers. See [Exception inbox](#exception-inbox) |
 | `POST /api/schedule/replay` | Saved scenario ID, optional `source` and `time_limit_seconds` | A fresh scenario comparison and the source scenario | Defaults to the original factory inputs when recorded |
 | `POST /api/seed?only_safe=true&profile=compact` | no body; `profile` is `standard` (default) or `compact` | Replaces factory and schedule rows after a transactional safety check | Available from explicitly enabled local demo mode; the browser loads `compact` |
 | `POST /api/import/erp-csv` | CSV as `text/csv` body | imported/rejected counts and row-level reasons | Admin auth; not safe as direct browser production upload |
@@ -409,6 +410,10 @@ response reports the number of scored candidates and reserved operations in
 
 - `GET /api/schedules/{schedule_id}/compare?reference_id=…` compares order coverage across two saved runs. It accepts `offset` and `limit`. A completion delta subtracts the reference completion from the selected completion. The API supplies the delta for orders with the same stage counts when both runs have the same verified input fingerprint and model-relative time origin.
 - `GET /api/schedules/{schedule_id}/operations.csv` downloads the selected run’s operations. The export includes the run ID, creation timestamp, mode, saved input fingerprint and time origin when available, and modeled operation hours and wait times. Both routes require planner access.
+
+### Exception inbox
+
+`GET /api/exceptions` lists conditions that need a human decision, built only from stored records: resources marked `DOWN` (high), orders on `QUALITY_HOLD` (high when past due, otherwise medium), approved cross-plant quality transfers without a receipt (high when past due, otherwise medium), open orders past due on the model clock (`due_date_hours < 0`, high) or flagged `LATE_RISK` (medium for priority 4-5, otherwise low), and shift calendars whose coverage has ended (medium). Import age is not judged, because a receipt time does not establish the age of the source data. Items sort by severity, then by known age (oldest first), and each carries an action link to an existing screen. The rules live in `exception_inbox.py`. The endpoint never writes and never decides; the **Needs decision** screen labels severity as a rule, not a prediction, and shows administrator-only actions as such to other roles.
 
 ## G. Metrics: precise definitions and recommended copy
 
