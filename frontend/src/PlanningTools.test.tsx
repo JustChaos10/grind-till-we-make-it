@@ -1,0 +1,192 @@
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, expect, it, vi } from 'vitest'
+import { api } from './api'
+import { ObjectiveCompare } from './ObjectiveCompare'
+import { OrderPromise } from './OrderPromise'
+import { PlanDecisions } from './PlanDecisions'
+import type { ObjectiveComparisonResponse, OrderPromiseResponse } from './types'
+
+vi.mock('./api', async (original) => ({
+  ...(await original<typeof import('./api')>()),
+  api: vi.fn(),
+}))
+
+afterEach(() => {
+  cleanup()
+  vi.resetAllMocks()
+})
+
+const quote: OrderPromiseResponse = {
+  sku_code: 'SKU-1',
+  quantity: 20,
+  priority: 5,
+  plant: 'Plant-A',
+  lots: [12, 8],
+  planned_completion_hours: 52.5,
+  requested_due_hours: 48,
+  on_time: false,
+  late_by_hours: 4.5,
+  existing_orders: {
+    late_before: 12,
+    late_after: 14,
+    newly_late: 2,
+    weighted_lateness_before: 1224,
+    weighted_lateness_after: 1310,
+    delayed_count: 1,
+    delayed: [
+      {
+        work_order_id: 'w7',
+        wo_number: 'WO-7',
+        priority: 3,
+        due_date_hours: 40,
+        before_completion_hours: 38,
+        after_completion_hours: 44,
+        delay_hours: 6,
+        becomes_late: true,
+      },
+    ],
+  },
+  method: 'FEASIBLE',
+  search_noise_possible: true,
+  validation_passed: true,
+  dataset_type: 'synthetic',
+}
+
+it('quotes a prospective order and lists the orders it delays', async () => {
+  vi.mocked(api).mockResolvedValue(quote)
+  render(<OrderPromise skus={['SKU-1', 'SKU-2']} plants={['Plant-A', 'Plant-B']} />)
+  const button = screen.getByRole('button', { name: 'Quote order' })
+  expect(button).toBeDisabled()
+  fireEvent.change(screen.getByLabelText('SKU'), { target: { value: 'SKU-1' } })
+  fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '20' } })
+  fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '5' } })
+  fireEvent.change(screen.getByLabelText('Requested due (model hours)'), {
+    target: { value: '48' },
+  })
+  fireEvent.change(screen.getByLabelText('Starting plant'), { target: { value: 'Plant-A' } })
+  fireEvent.click(button)
+  expect(
+    await screen.findByText('Planned to finish at hour 52.5, 4.5 h after the requested hour 48.'),
+  ).toBeInTheDocument()
+  expect(vi.mocked(api).mock.calls[0]?.[1]?.body).toBe(
+    JSON.stringify({
+      sku_code: 'SKU-1',
+      quantity: 20,
+      priority: 5,
+      requested_due_hours: 48,
+      plant: 'Plant-A',
+    }),
+  )
+  expect(screen.getByText('12 → 14 (2 newly late)')).toBeInTheDocument()
+  expect(screen.getByText(/planned as 2 lots of 12, 8 parts/)).toBeInTheDocument()
+  const delayed = screen.getByRole('table', {
+    name: 'Existing orders that finish later with the quoted order',
+  })
+  expect(within(delayed).getByRole('row', { name: /WO-7/ })).toHaveTextContent('6 h · becomes late')
+  expect(screen.getByText(/not proven optimal/)).toBeInTheDocument()
+  expect(screen.getByText(/synthetic demo data/)).toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Quote order' })).toBeEnabled()
+})
+
+it('reports a quote the factory cannot plan', async () => {
+  vi.mocked(api).mockRejectedValue(new Error('IndoFlow cannot plan this order: no furnace'))
+  render(<OrderPromise skus={['SKU-1']} plants={['Plant-A']} />)
+  fireEvent.change(screen.getByLabelText('SKU'), { target: { value: 'SKU-1' } })
+  fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '5' } })
+  fireEvent.change(screen.getByLabelText('Requested due (model hours)'), {
+    target: { value: '10' },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Quote order' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent('no furnace')
+  // With the automatic plant, the request leaves the choice to the API.
+  expect(vi.mocked(api).mock.calls[0]?.[1]?.body).toBe(
+    JSON.stringify({ sku_code: 'SKU-1', quantity: 5, priority: 3, requested_due_hours: 10 }),
+  )
+})
+
+const objectives: ObjectiveComparisonResponse = {
+  reference: { late_orders: 12, weighted_tardiness_hours: 1400 },
+  options: [
+    {
+      profile: 'balanced',
+      metrics: { late_orders: 15, weighted_tardiness_hours: 1224 },
+      solver_status: 'FEASIBLE',
+      objective_value: 1,
+      plan_fingerprint: 'a',
+    },
+    {
+      profile: 'due_dates',
+      metrics: { late_orders: 13, weighted_tardiness_hours: 1190 },
+      solver_status: 'FEASIBLE',
+      objective_value: 2,
+      plan_fingerprint: 'b',
+    },
+    {
+      profile: 'earlier_completion',
+      metrics: { late_orders: 16, weighted_tardiness_hours: 1300 },
+      solver_status: 'OPTIMAL',
+      objective_value: 3,
+      plan_fingerprint: 'b',
+    },
+  ],
+  distinct_plans: 2,
+}
+
+it('compares the solver objectives side by side', async () => {
+  vi.mocked(api).mockResolvedValue(objectives)
+  render(<ObjectiveCompare disabled={false} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Compare objectives' }))
+  const table = await screen.findByRole('table', {
+    name: 'Plan metrics for the FIFO reference and each solver objective',
+  })
+  expect(
+    within(table)
+      .getAllByRole('columnheader')
+      .map((cell) => cell.textContent),
+  ).toEqual([
+    'Measure',
+    'FIFO reference',
+    'Balanced',
+    'Prioritize due dates',
+    'Prioritize earlier completion',
+  ])
+  expect(within(table).getByRole('row', { name: /Late orders/ })).toHaveTextContent('12151316')
+  expect(within(table).getByRole('row', { name: /Schedule span/ })).toHaveTextContent('————')
+  expect(screen.getByText(/produced 2 different plans/)).toBeInTheDocument()
+})
+
+it('lists recorded decisions and records a new one with its reason', async () => {
+  const existing = {
+    id: 1,
+    schedule_version_id: 'plan-1',
+    decision: 'needs_changes',
+    reason: 'Hold CNC-3',
+    actor: 'alex',
+    decided_at: '2026-12-03T10:00:00Z',
+  }
+  vi.mocked(api)
+    .mockResolvedValueOnce({ decisions: [existing] })
+    .mockResolvedValueOnce({ ...existing, id: 2, decision: 'accepted', reason: 'Looks right' })
+  render(<PlanDecisions scheduleId="plan-1" canDecide />)
+  expect(await screen.findByText('Hold CNC-3')).toBeInTheDocument()
+  const record = screen.getByRole('button', { name: 'Record decision' })
+  expect(record).toBeDisabled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Accept for release review' }))
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Looks right' } })
+  fireEvent.click(record)
+  expect(await screen.findByText('Looks right')).toBeInTheDocument()
+  expect(vi.mocked(api).mock.calls[1]?.[0]).toBe('/api/schedules/plan-1/decisions')
+  expect(vi.mocked(api).mock.calls[1]?.[1]?.body).toBe(
+    JSON.stringify({ decision: 'accepted', reason: 'Looks right' }),
+  )
+  expect(
+    within(screen.getByRole('list', { name: 'Recorded decisions' })).getAllByRole('listitem'),
+  ).toHaveLength(2)
+})
+
+it('shows decisions read-only to reviewers', async () => {
+  vi.mocked(api).mockResolvedValue({ decisions: [] })
+  render(<PlanDecisions scheduleId="plan-1" canDecide={false} />)
+  expect(await screen.findByText('No decision recorded for this plan yet.')).toBeInTheDocument()
+  expect(screen.queryByRole('button', { name: 'Record decision' })).toBeNull()
+})

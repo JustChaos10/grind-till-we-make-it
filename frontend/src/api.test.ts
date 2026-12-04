@@ -95,3 +95,82 @@ it('reports a successful response containing invalid JSON', async () => {
     'The API response contains invalid data for /api/catalog',
   )
 })
+
+const releaseChange = {
+  dispatch_id: 3,
+  released_at: '2026-12-03T14:00:00+00:00',
+  compared: 10,
+  unchanged: 7,
+  retimed: 2,
+  reassigned: 1,
+  added: 0,
+  no_longer_planned: 1,
+  largest_moves: [
+    {
+      wo_number: 'WO-1',
+      stage: 'Molding',
+      released_resource_id: 'M-1',
+      proposed_resource_id: 'M-2',
+      start_shift_hours: 1.5,
+    },
+  ],
+}
+
+it('accepts a release change and rejects a malformed one', async () => {
+  const good = {
+    ...optimize,
+    comparison: { ...optimize.comparison, release_change: releaseChange },
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(good)))
+  await expect(api('/api/schedule/optimize')).resolves.toEqual(good)
+  const bad = {
+    ...optimize,
+    comparison: { ...optimize.comparison, release_change: { ...releaseChange, unchanged: '7' } },
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(bad)))
+  await expect(api('/api/schedule/optimize')).rejects.toThrow('invalid data')
+})
+
+it('validates order quotes and objective comparisons', async () => {
+  const quote = {
+    sku_code: 'S',
+    plant: 'Plant-A',
+    lots: [1],
+    dataset_type: 'synthetic',
+    quantity: 1,
+    priority: 3,
+    planned_completion_hours: 10,
+    requested_due_hours: 12,
+    late_by_hours: 0,
+    on_time: true,
+    search_noise_possible: false,
+    validation_passed: true,
+    method: 'OPTIMAL',
+    existing_orders: {
+      late_before: 0,
+      late_after: 0,
+      newly_late: 0,
+      weighted_lateness_before: 0,
+      weighted_lateness_after: 0,
+      delayed_count: 0,
+      delayed: [],
+    },
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(quote)))
+  await expect(api('/api/schedule/promise')).resolves.toEqual(quote)
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json({ ...quote, on_time: 'yes' })))
+  await expect(api('/api/schedule/promise')).rejects.toThrow('invalid data')
+
+  const objectives = {
+    reference: { late_orders: 1 },
+    options: [{ profile: 'balanced', plan_fingerprint: 'x', metrics: { late_orders: null } }],
+    distinct_plans: 1,
+  }
+  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json(objectives)))
+  await expect(api('/api/schedule/objectives')).resolves.toEqual(objectives)
+  vi.stubGlobal(
+    'fetch',
+    vi.fn().mockResolvedValue(Response.json({ ...objectives, reference: { late_orders: '1' } })),
+  )
+  await expect(api('/api/schedule/objectives')).rejects.toThrow('invalid data')
+})

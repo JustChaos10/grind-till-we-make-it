@@ -149,3 +149,26 @@
   margin: 0.25rem 0 0;
   color: var(--text-secondary);
 }
+
+.admin-table {
+  overflow-x: auto;
+}
+
+.admin-table:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.admin-table table {
+  width: 100%;
+  min-width: 560px;
+  border-collapse: collapse;
+  font-size: 0.875rem;
+}
+
+.admin-table th,
+.admin-table td {
+  text-align: left;
+  padding: 0.5rem;
+  border-bottom: 1px solid var(--line);
+}

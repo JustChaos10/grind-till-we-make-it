@@ -261,4 +261,31 @@ describe('DecisionSummary', () => {
       'Fleet and dock capacity checked: 1 trip fits. The solver planned the trips together with manufacturing.',
     )
   })
+
+  it('compares the proposed plan with the last released plan', () => {
+    render(
+      <DecisionSummary
+        kind="optimization"
+        before={metrics()}
+        after={metrics()}
+        beforeLabel="FIFO reference"
+        afterLabel="Proposed"
+        provenance={provenance}
+        releaseChange={{
+          dispatch_id: 3,
+          released_at: '2026-12-03T14:00:00Z',
+          compared: 10,
+          unchanged: 7,
+          retimed: 2,
+          reassigned: 1,
+          added: 4,
+          no_longer_planned: 5,
+          largest_moves: [],
+        }}
+      />,
+    )
+    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
+      '7 of 10 shared operations keep their machine and time; 2 move in time and 1 move to another machine. 4 operations are new and 5 from the release are no longer planned',
+    )
+  })
 })

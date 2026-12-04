@@ -598,7 +598,7 @@ it('previews and confirms work-in-progress updates from execution receipts', asy
     .mockResolvedValueOnce({ ...plan, applied: true, actor_id: 'alice' })
   render(<Admin />)
   const preview = screen.getByRole('button', { name: 'Preview work-in-progress update' })
-  const id = screen.getByLabelText('Release ID')
+  const id = screen.getByLabelText('Release ID', { selector: '#execution-wip-dispatch' })
   fireEvent.change(id, { target: { value: 'abc' } })
   expect(preview).toBeDisabled()
   fireEvent.change(id, { target: { value: '7' } })
@@ -619,4 +619,49 @@ it('previews and confirms work-in-progress updates from execution receipts', asy
     JSON.stringify({ dispatch_id: 7, preview_token: 'f'.repeat(64) }),
   )
   expect(screen.queryByRole('button', { name: 'Apply work-in-progress update' })).toBeNull()
+})
+
+it('reports plan versus actual for a release', async () => {
+  vi.mocked(api).mockResolvedValueOnce({
+    dispatch_id: 4,
+    released_at: '2026-12-03T14:00:00Z',
+    tolerance_minutes: 15,
+    counts: {
+      operations: 3,
+      not_started: 1,
+      in_progress: 1,
+      completed: 1,
+      canceled: 0,
+      started_on_time: 1,
+      completed_on_time: 0,
+      overdue_to_start: 1,
+    },
+    operations: [
+      {
+        operation_id: 'op-1',
+        wo_number: 'WO-1',
+        stage: 'Molding',
+        resource_id: 'M-1',
+        state: 'completed',
+        planned_start: '2026-12-03T14:00:00Z',
+        start_delay_minutes: 5,
+        end_delay_minutes: 40,
+      },
+    ],
+    total_operations: 3,
+  })
+  render(<Admin />)
+  const check = screen.getByRole('button', { name: 'Check plan versus actual' })
+  const id = screen.getByLabelText('Release ID', { selector: '#adherence-dispatch' })
+  fireEvent.change(id, { target: { value: '4' } })
+  fireEvent.click(check)
+  expect(
+    await screen.findByText(
+      /3 operations: 1 completed \(0 on time\), 1 in progress, 1 not started/,
+    ),
+  ).toBeInTheDocument()
+  expect(vi.mocked(api).mock.calls[0]?.[0]).toBe('/api/admin/execution-adherence?dispatch_id=4')
+  const row = screen.getByRole('row', { name: /WO-1/ })
+  expect(row).toHaveTextContent('5 min late')
+  expect(row).toHaveTextContent('40 min late')
 })

@@ -12,6 +12,7 @@ import io
 import json
 import math
 import os
+import re
 import logging
 from collections import Counter, defaultdict
 from itertools import islice
@@ -19,7 +20,7 @@ from time import perf_counter
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import Depends, FastAPI, Header, HTTPException, Path, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -33,7 +34,8 @@ from database import SessionLocal, get_session, init_db
 from domain import (
     ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
     TERMINAL_ORDER_STATUSES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
-    PlanningGrid, continuous_feed, continuous_recipe_allowed, default_route, factory_code, is_site_stage,
+    PlanningGrid, continuous_feed, continuous_recipe_allowed, default_route, eligible_resources, factory_code,
+    is_site_stage,
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -41,14 +43,16 @@ from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync
 from erp_lots import split_lots
 from exception_inbox import router as exception_inbox_router
 from execution_wip import apply_execution_wip, preview_execution_wip
+from planning_insights import adherence, objective_option, promise_summary, release_change
 from factory_validation import FactoryDataError, validate_factory_data
 from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
-    FactoryMasterChange, FactorySnapshot, Part, QualityInspection, QualityRelease, Resource,
+    FactoryMasterChange, FactorySnapshot, Part, PlanDecision, QualityInspection, QualityRelease, Resource,
     ScheduleDispatch, ScheduleExecutionEvent,
     ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
+from observed_time import in_utc
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
 from replay_verification import REPLAY_VERIFICATION_VERSION, schedule_result_fingerprint, solver_runtime
@@ -310,6 +314,25 @@ class ScenarioRequest(StrictModel):
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
     objective_profile: ObjectiveProfile = "balanced"
     save_name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)] | None = None
+
+
+class OrderPromiseRequest(StrictModel):
+    sku_code: str = Field(min_length=1, max_length=40)
+    quantity: int = Field(ge=1, le=1_000_000)
+    priority: int = Field(ge=1, le=5)
+    requested_due_hours: float = Field(gt=0, le=MAX_PLANNING_HOURS)
+    plant: str | None = Field(default=None, min_length=1, max_length=32)
+    objective_profile: ObjectiveProfile = "balanced"
+    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+
+
+class ObjectiveComparisonRequest(StrictModel):
+    time_limit_seconds: float = Field(default=5.0, ge=0.1, le=60.0)
+
+
+class PlanDecisionRequest(StrictModel):
+    decision: Literal["accepted", "rejected", "needs_changes"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)]
 
 
 class ScenarioReplayRequest(StrictModel):
@@ -2380,6 +2403,16 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     transport = await _transport_comparison(optimized_result, resources, work_orders, grid, calendar_coverage)
     if transport is not None:
         comparison["transport"] = transport
+    released = await session.scalar(select(ScheduleDispatch).order_by(ScheduleDispatch.id.desc()).limit(1))
+    if released is not None:
+        comparison["release_change"] = {
+            "dispatch_id": released.id,
+            "released_at": utc_timestamp(released.released_at),
+            **release_change(
+                released.manifest["operations"], optimized_result.operations,
+                _origin_offset_hours(calendar_coverage, released.planning_origin), grid.ticks_to_hours(1),
+            ),
+        }
     return {
         "comparison": comparison,
         "gantt": {
@@ -2418,6 +2451,181 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
     if check["status"] == "infeasible":
         return {"status": "over_capacity", "detail": check["detail"], "trips": len(trips)}
     return {"status": "not_checked", "detail": check["detail"], "trips": len(trips)}
+
+
+def _origin_offset_hours(calendar_coverage, release_origin) -> float:
+    """Hours from a release's planning origin to the current model hour zero (0 without a calendar)."""
+    if not calendar_coverage or not calendar_coverage.get("model_hour_zero"):
+        return 0.0
+    current = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
+    return (current - in_utc(release_origin)).total_seconds() / 3600
+
+
+PROMISE_ORDER_ID = "order-promise-quote"
+
+
+@app.post("/api/schedule/promise", dependencies=[Depends(require_schedule_write)])
+async def promise_order(request: OrderPromiseRequest, session: AsyncSession = Depends(get_session)) -> dict:
+    """Quote a prospective order: its planned finish and the existing orders it would delay. Saves nothing."""
+    async with request_deadline(session):
+        await factory_import.lock_factory(session)
+        grid = configured_planning_grid()
+        resources, parts, work_orders = await _load_factory(session)
+        part = next((item for item in parts if item.sku_code.casefold() == request.sku_code.casefold()), None)
+        if part is None:
+            raise HTTPException(404, f"SKU {request.sku_code} is not registered")
+        route = list(part.process_route or default_route(part.requires_machining))
+        active = [resource for resource in resources if resource.status == "ACTIVE"]
+        # Quotes stay at one plant: offer plants where every stage on the route is qualified.
+        route_plants = sorted(
+            candidate for candidate in {resource.plant for resource in active if resource.plant}
+            if all(eligible_resources(active, part, stage, plant=candidate) for stage in route)
+        )
+        if not route_plants:
+            raise HTTPException(422, f"No single plant has qualified resources for every stage of {part.sku_code}")
+        plant = request.plant or (route_plants[0] if len(route_plants) == 1 else None)
+        if plant is None:
+            raise HTTPException(422, f"Choose the plant for {part.sku_code}: " + ", ".join(route_plants))
+        if plant not in route_plants:
+            raise HTTPException(
+                422, f"{part.sku_code} cannot run its whole route at {plant}. Plants that can: " + ", ".join(route_plants),
+            )
+        specs = _order_specs(work_orders)
+        # An order larger than the furnace or vessel capacity is quoted as lots, as ERP import splits it.
+        try:
+            lots = split_lots("QUOTE", request.quantity, part, stage_plants(plant, route, None), resources)
+        except ValueError as exc:
+            raise HTTPException(422, f"IndoFlow cannot plan this order: {exc}") from exc
+        quotes = [
+            OrderSpec(
+                id=f"{PROMISE_ORDER_ID}-{index + 1}", wo_number=f"QUOTE-{index + 1}", part_id=part.id,
+                quantity=size, due_date_hours=request.requested_due_hours, priority=request.priority,
+                current_stage=route[0], wip_age_hours=0.0, plant=plant,
+            )
+            for index, size in enumerate([size for _, size in lots] or [request.quantity])
+        ]
+        calendar_coverage = next((item.calendar_coverage for item in resources if item.calendar_coverage), None)
+        part_map = {item.id: item for item in parts}
+        solve_options = {
+            "time_limit_seconds": request.time_limit_seconds, "objective_profile": request.objective_profile,
+            "grid": grid, "deterministic": True, **_transport_inputs(calendar_coverage),
+        }
+        try:
+            reference, quoted = await solve_pool.run(lambda: (
+                run_solver(specs, resources, part_map, **solve_options),
+                run_solver([*specs, *quotes], resources, part_map, **solve_options),
+            ))
+        except (SchedulingError, ValueError) as exc:
+            raise HTTPException(422, f"IndoFlow cannot plan this order: {exc}") from exc
+        _validate_generated_schedule(reference, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
+        validation = _validate_generated_schedule(
+            quoted, [*specs, *quotes], parts, resources, grid=grid, calendar_coverage=calendar_coverage,
+        )
+        return {
+            "sku_code": part.sku_code, "quantity": request.quantity, "priority": request.priority,
+            "plant": plant, "objective_profile": request.objective_profile,
+            "lots": [quote.quantity for quote in quotes],
+            **promise_summary(reference, quoted, specs, quotes, grid.ticks_to_hours(1)),
+            "validation_passed": bool(validation.get("passed")),
+            "dataset_type": (await factory_import.dataset_metadata(session))["dataset_type"],
+        }
+
+
+@app.post("/api/schedule/objectives", dependencies=[Depends(require_schedule_write)])
+async def compare_objectives(
+    request: ObjectiveComparisonRequest, session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Solve the current inputs once per objective and compare the plans. Saves nothing."""
+    async with request_deadline(session):
+        await factory_import.lock_factory(session)
+        grid = configured_planning_grid()
+        resources, parts, work_orders = await _load_factory(session)
+        specs = _order_specs(work_orders)
+        part_map = {item.id: item for item in parts}
+        calendar_coverage = next((item.calendar_coverage for item in resources if item.calendar_coverage), None)
+        transport = _transport_inputs(calendar_coverage)
+        try:
+            results = await solve_pool.run(lambda: [
+                (profile, run_solver(
+                    specs, resources, part_map, time_limit_seconds=request.time_limit_seconds,
+                    objective_profile=profile, grid=grid, **transport,
+                ))
+                for profile in OBJECTIVE_WEIGHTS
+            ])
+            reference = await solve_pool.run(lambda: run_baseline(specs, resources, part_map, grid=grid))
+        except (SchedulingError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        for _, result in results:
+            _validate_generated_schedule(result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage)
+        options = [objective_option(profile, result) for profile, result in results]
+        return {
+            "reference": objective_option("fifo_reference", reference)["metrics"],
+            "options": options,
+            "distinct_plans": len({option["plan_fingerprint"] for option in options}),
+        }
+
+
+def _decision_view(row: PlanDecision) -> dict:
+    return {
+        "id": row.id, "schedule_version_id": row.schedule_version_id, "decision": row.decision,
+        "reason": row.reason, "actor": row.actor, "decided_at": utc_timestamp(row.decided_at),
+    }
+
+
+@app.get("/api/schedules/{schedule_id}/decisions", dependencies=[Depends(require_api_access)])
+async def list_plan_decisions(
+    schedule_id: Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")],
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    if await session.get(ScheduleVersion, schedule_id) is None:
+        raise HTTPException(404, "Schedule not found")
+    rows = (await session.scalars(select(PlanDecision).where(
+        PlanDecision.schedule_version_id == schedule_id,
+    ).order_by(PlanDecision.id))).all()
+    return {"schedule_version_id": schedule_id, "decisions": [_decision_view(row) for row in rows]}
+
+
+@app.post("/api/schedules/{schedule_id}/decisions", status_code=201, dependencies=[Depends(require_schedule_write)])
+async def record_plan_decision(
+    request: PlanDecisionRequest,
+    schedule_id: Annotated[str, Path(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_-]+$")],
+    session: AsyncSession = Depends(get_session),
+    user: Annotated[str | None, Header(alias="X-IndoFlow-User")] = None,
+) -> dict:
+    """Record a planner's decision and reason. The gateway supplies the signed-in name."""
+    version = await session.get(ScheduleVersion, schedule_id)
+    if version is None:
+        raise HTTPException(404, "Schedule not found")
+    if version.mode not in ("INDOFLOW_OPTIMIZED", "SCENARIO"):
+        raise HTTPException(409, "Record decisions on a proposed or scenario plan, not the FIFO reference")
+    actor = user if user and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}", user) else "api-client"
+    row = PlanDecision(
+        schedule_version_id=schedule_id, decision=request.decision, reason=request.reason, actor=actor,
+        decided_at=datetime.now(timezone.utc),
+    )
+    session.add(row)
+    await session.commit()
+    return _decision_view(row)
+
+
+@app.get("/api/admin/execution-adherence")
+async def execution_adherence(
+    dispatch_id: Annotated[int, Query(ge=1, le=2_147_483_647)],
+    session: AsyncSession = Depends(get_session),
+    actor: str | None = Depends(require_admin),
+) -> dict:
+    """Planned versus recorded start and finish for each operation of a release."""
+    release = await session.get(ScheduleDispatch, dispatch_id)
+    if release is None:
+        raise HTTPException(404, "Released schedule not found")
+    events = (await session.scalars(select(ScheduleExecutionEvent).where(
+        ScheduleExecutionEvent.dispatch_id == release.id,
+    ))).all()
+    grid = configured_planning_grid()
+    return {
+        "dispatch_id": release.id, "released_at": utc_timestamp(release.released_at),
+        **adherence(release, events, datetime.now(timezone.utc), grid.step_minutes),
+    }
 
 
 def _transport_inputs(calendar_coverage) -> dict:

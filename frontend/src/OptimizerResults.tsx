@@ -6,6 +6,7 @@ import { DecisionSummary } from './DecisionSummary'
 import { crossPlantOrders, type ChangeSummary } from './decisionSummaryData'
 import { Gantt } from './Gantt'
 import { CompareCard } from './MetricCards'
+import { PlanDecisions } from './PlanDecisions'
 import { PlanningClock } from './PlanningClock'
 import type {
   ObjectiveProfile,
@@ -32,6 +33,7 @@ export function OptimizerResults({
   focusWorkOrderRequest,
   onFocusWorkOrder,
   pinAction,
+  canDecide = false,
 }: {
   optimization: OptimizeResponse
   optimizationFailed: boolean
@@ -47,6 +49,8 @@ export function OptimizerResults({
   focusWorkOrderRequest?: { order: string; sequence: number }
   onFocusWorkOrder: (workOrderNumber: string) => void
   pinAction: ComponentProps<typeof Gantt>['pinAction']
+  /** Planners can record decisions; reviewers and administrators only read them. */
+  canDecide?: boolean
 }) {
   return (
     <>
@@ -87,8 +91,15 @@ export function OptimizerResults({
         sameAsProfiles={sameObjectivePlans}
         crossPlant={crossPlantOrders(optimization.gantt.optimized)}
         objective={optimization.comparison.objective}
+        releaseChange={optimization.comparison.release_change}
         transport={optimization.comparison.transport}
       />
+      {optimization.comparison.optimized.schedule_version_id && (
+        <PlanDecisions
+          scheduleId={optimization.comparison.optimized.schedule_version_id}
+          canDecide={canDecide}
+        />
+      )}
       <details className="optimizer-metadata">
         <summary>Saved model versions</summary>
         <p>

@@ -1427,6 +1427,123 @@ type TransportResult = {
 
 const modelHour = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
 
+type AdherenceReport = {
+  dispatch_id: number
+  released_at: string
+  tolerance_minutes: number
+  counts: {
+    operations: number
+    not_started: number
+    in_progress: number
+    completed: number
+    canceled: number
+    started_on_time: number
+    completed_on_time: number
+    overdue_to_start: number
+  }
+  operations: {
+    operation_id: string
+    wo_number: string
+    stage: string
+    resource_id: string
+    state: string
+    planned_start: string
+    start_delay_minutes: number | null
+    end_delay_minutes: number | null
+  }[]
+  total_operations: number
+}
+
+function delayText(minutes: number | null) {
+  if (minutes == null) return '—'
+  if (minutes === 0) return 'on plan'
+  return `${Math.abs(minutes)} min ${minutes > 0 ? 'late' : 'early'}`
+}
+
+function ExecutionAdherence() {
+  const action = useAction<AdherenceReport>()
+  const [dispatchId, setDispatchId] = useState('')
+  const validId = /^[1-9][0-9]{0,9}$/.test(dispatchId.trim())
+  const report = action.result
+  return (
+    <section aria-labelledby="adherence-heading">
+      <h3 id="adherence-heading">Plan versus actual</h3>
+      <p>
+        Compares each released operation's planned start and finish with the execution receipts the
+        MES recorded. Delays within one planning step count as on time.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          void action.run(() =>
+            api<AdherenceReport>(
+              `/api/admin/execution-adherence?dispatch_id=${encodeURIComponent(dispatchId.trim())}`,
+            ),
+          )
+        }}
+      >
+        <label htmlFor="adherence-dispatch">Release ID</label>
+        <input
+          id="adherence-dispatch"
+          inputMode="numeric"
+          value={dispatchId}
+          onChange={(event) => {
+            setDispatchId(event.target.value)
+            action.clear()
+          }}
+          disabled={action.busy}
+          required
+        />
+        <button disabled={action.busy || !validId}>Check plan versus actual</button>
+      </form>
+      <Feedback busy={action.busy} error={action.error}>
+        {null}
+      </Feedback>
+      {report && (
+        <>
+          <p>
+            {report.counts.operations} operations: {report.counts.completed} completed (
+            {report.counts.completed_on_time} on time), {report.counts.in_progress} in progress,{' '}
+            {report.counts.not_started} not started ({report.counts.overdue_to_start} past their
+            planned start), {report.counts.canceled} canceled. {report.counts.started_on_time}{' '}
+            started on time.
+          </p>
+          <div className="admin-table" role="region" aria-label="Operation adherence" tabIndex={0}>
+            <table>
+              <caption className="sr-only">Planned versus recorded execution by operation</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Order</th>
+                  <th scope="col">Stage</th>
+                  <th scope="col">Resource</th>
+                  <th scope="col">State</th>
+                  <th scope="col">Start</th>
+                  <th scope="col">Finish</th>
+                </tr>
+              </thead>
+              <tbody>
+                {report.operations.slice(0, 50).map((row) => (
+                  <tr key={row.operation_id}>
+                    <th scope="row">{row.wo_number}</th>
+                    <td>{row.stage}</td>
+                    <td>{row.resource_id}</td>
+                    <td>{row.state.replace('_', ' ')}</td>
+                    <td>{delayText(row.start_delay_minutes)}</td>
+                    <td>{delayText(row.end_delay_minutes)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          {report.total_operations > 50 && (
+            <p>Showing the 50 operations furthest behind plan of {report.total_operations}.</p>
+          )}
+        </>
+      )}
+    </section>
+  )
+}
+
 function TransportPreview() {
   const action = useAction<TransportResult>()
   const [schedule, setSchedule] = useState('')
@@ -1704,7 +1821,8 @@ const ADMIN_GROUPS = [
   {
     id: 'admin-release',
     title: 'Release and verification',
-    summary: 'Check transport capacity, release a plan to ERP or MES, export replays.',
+    summary:
+      'Check transport capacity, release a plan to ERP or MES, compare plan with actual, export replays.',
   },
   {
     id: 'admin-floor',
@@ -1766,6 +1884,7 @@ export default function Admin() {
       <AdminGroup id="admin-release">
         <TransportPreview />
         <ScheduleDispatch />
+        <ExecutionAdherence />
         <section className="admin-card" aria-labelledby="replay-export-heading">
           <h3 id="replay-export-heading">Export scenario replay</h3>
           <p>

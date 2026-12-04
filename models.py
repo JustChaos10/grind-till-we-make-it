@@ -216,6 +216,22 @@ class ScheduleLifecycleEvent(Base):
     retention_cutoff: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class PlanDecision(Base):
+    """A planner's recorded decision about a proposed plan, with the reason."""
+    __tablename__ = "plan_decisions"
+    __table_args__ = (
+        CheckConstraint("decision IN ('accepted', 'rejected', 'needs_changes')", name="ck_plan_decision_kind"),
+        Index("ix_plan_decision_schedule", "schedule_version_id", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    schedule_version_id: Mapped[str] = mapped_column(ForeignKey("schedule_versions.id", ondelete="RESTRICT"))
+    decision: Mapped[str] = mapped_column(String(16))
+    reason: Mapped[str] = mapped_column(String(500))
+    actor: Mapped[str] = mapped_column(String(64))
+    decided_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class ScheduledOperation(Base):
     __tablename__ = "scheduled_operations"
     __table_args__ = (

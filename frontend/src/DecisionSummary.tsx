@@ -11,7 +11,13 @@ import {
   type Direction,
   type TradeoffRow,
 } from './decisionSummaryData'
-import type { Metrics, ObjectiveComparison, SolverProvenance, TransportCheck } from './types'
+import type {
+  Metrics,
+  ObjectiveComparison,
+  ReleaseChange,
+  SolverProvenance,
+  TransportCheck,
+} from './types'
 import './DecisionSummary.css'
 
 const directionText: Record<Direction, string> = {
@@ -65,6 +71,7 @@ export function DecisionSummary({
   crossPlant = 0,
   objective,
   transport,
+  releaseChange,
 }: {
   kind: 'optimization' | 'scenario'
   before: Metrics
@@ -83,6 +90,8 @@ export function DecisionSummary({
   objective?: ObjectiveComparison
   /** Fleet and dock check of the proposed plan, when the API ran one. */
   transport?: TransportCheck
+  /** Difference from the plan last released to the floor, when there is one. */
+  releaseChange?: ReleaseChange
 }) {
   const rows = tradeoffRows(before, after)
   const method = methodNote(provenance)
@@ -138,6 +147,24 @@ export function DecisionSummary({
               scores {objective.reference_value.toLocaleString('en-US')} (lower is better). Pinned
               operations or the solver time limit can cause this. Find out why before using this
               plan.
+            </span>
+          </div>
+        </div>
+      )}
+      {releaseChange && (
+        <div className="decision-note" role="note">
+          <Info size={16} aria-hidden="true" />
+          <div>
+            <b>
+              Compared with the plan released on{' '}
+              {new Date(releaseChange.released_at).toLocaleString()}
+            </b>
+            <span>
+              {releaseChange.unchanged} of {releaseChange.compared} shared operations keep their
+              machine and time; {releaseChange.retimed} move in time and {releaseChange.reassigned}{' '}
+              move to another machine. {releaseChange.added} operations are new and{' '}
+              {releaseChange.no_longer_planned} from the release are no longer planned (finished,
+              cancelled or replanned).
             </span>
           </div>
         </div>

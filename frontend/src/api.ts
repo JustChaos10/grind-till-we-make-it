@@ -216,6 +216,25 @@ const transportCheck = (value: unknown) =>
   number(value.trips) &&
   Number.isInteger(value.trips) &&
   value.trips >= 0
+const releaseChange = (value: unknown) =>
+  record(value) &&
+  fields(
+    value,
+    ['dispatch_id', 'compared', 'unchanged', 'retimed', 'reassigned', 'added', 'no_longer_planned'],
+    number,
+  ) &&
+  string(value.released_at) &&
+  list(
+    value.largest_moves,
+    (move) =>
+      fields(
+        move,
+        ['wo_number', 'stage', 'released_resource_id', 'proposed_resource_id'],
+        string,
+      ) && fields(move, ['start_shift_hours'], number),
+  )
+const compareMetrics = (value: unknown) =>
+  record(value) && Object.values(value).every((item) => item == null || number(item))
 const operation = (value: unknown) =>
   record(value) &&
   fields(
@@ -340,8 +359,65 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     delta(value.comparison.delta) &&
     optional(objectiveComparison)(value.comparison.objective) &&
     optional(transportCheck)(value.comparison.transport) &&
+    optional(releaseChange)(value.comparison.release_change) &&
     paired(value.gantt, operation) &&
     paired(value.why_late, lateOrder),
+  '/api/schedule/promise': (value) =>
+    record(value) &&
+    fields(value, ['sku_code', 'plant', 'dataset_type'], string) &&
+    fields(
+      value,
+      ['quantity', 'priority', 'planned_completion_hours', 'requested_due_hours', 'late_by_hours'],
+      number,
+    ) &&
+    fields(
+      value,
+      ['on_time', 'search_noise_possible', 'validation_passed'],
+      (item) => typeof item === 'boolean',
+    ) &&
+    list(value.lots, number) &&
+    record(value.existing_orders) &&
+    fields(
+      value.existing_orders,
+      [
+        'late_before',
+        'late_after',
+        'newly_late',
+        'weighted_lateness_before',
+        'weighted_lateness_after',
+        'delayed_count',
+      ],
+      number,
+    ) &&
+    list(
+      value.existing_orders.delayed,
+      (row) =>
+        fields(row, ['work_order_id', 'wo_number'], string) &&
+        fields(
+          row,
+          [
+            'priority',
+            'due_date_hours',
+            'before_completion_hours',
+            'after_completion_hours',
+            'delay_hours',
+          ],
+          number,
+        ) &&
+        record(row) &&
+        typeof row.becomes_late === 'boolean',
+    ),
+  '/api/schedule/objectives': (value) =>
+    record(value) &&
+    compareMetrics(value.reference) &&
+    number(value.distinct_plans) &&
+    list(
+      value.options,
+      (option) =>
+        fields(option, ['profile', 'plan_fingerprint'], string) &&
+        record(option) &&
+        compareMetrics(option.metrics),
+    ),
   '/api/schedule/simulate': (value) =>
     record(value) &&
     (value.saved_scenario === undefined ||

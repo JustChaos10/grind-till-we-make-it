@@ -186,6 +186,93 @@ export type TransportCheck = {
   trips: number
 }
 
+/** How a proposed plan differs from the plan last released to the floor. */
+export type ReleaseChange = {
+  dispatch_id: number
+  released_at: string
+  compared: number
+  unchanged: number
+  retimed: number
+  reassigned: number
+  added: number
+  no_longer_planned: number
+  largest_moves: {
+    wo_number: string
+    stage: string
+    released_resource_id: string
+    proposed_resource_id: string
+    start_shift_hours: number
+  }[]
+}
+
+export type CompareMetrics = Partial<
+  Record<
+    | 'late_orders'
+    | 'weighted_tardiness_hours'
+    | 'makespan_hours'
+    | 'avg_wip_age_hours'
+    | 'throughput'
+    | 'furnace_batch_efficiency_pct',
+    number | null
+  >
+>
+
+export type ObjectiveComparisonResponse = {
+  reference: CompareMetrics
+  options: {
+    profile: string
+    metrics: CompareMetrics
+    solver_status: string | null
+    objective_value: number | null
+    plan_fingerprint: string
+  }[]
+  distinct_plans: number
+}
+
+export type OrderPromiseResponse = {
+  sku_code: string
+  quantity: number
+  priority: number
+  plant: string
+  /** Lot sizes when the order exceeds furnace or vessel capacity; one entry otherwise. */
+  lots: number[]
+  planned_completion_hours: number
+  requested_due_hours: number
+  on_time: boolean
+  late_by_hours: number
+  existing_orders: {
+    late_before: number
+    late_after: number
+    newly_late: number
+    weighted_lateness_before: number
+    weighted_lateness_after: number
+    delayed_count: number
+    delayed: {
+      work_order_id: string
+      wo_number: string
+      priority: number
+      due_date_hours: number
+      before_completion_hours: number
+      after_completion_hours: number
+      delay_hours: number
+      becomes_late: boolean
+    }[]
+  }
+  method: string | null
+  search_noise_possible: boolean
+  validation_passed: boolean
+  dataset_type: string
+}
+
+export type PlanDecision = {
+  id: number
+  schedule_version_id: string
+  decision: 'accepted' | 'rejected' | 'needs_changes'
+  reason: string
+  actor: string
+  decided_at: string
+}
+
 export type OptimizeResponse = {
   comparison: {
     baseline: SavedMetrics
@@ -198,6 +285,7 @@ export type OptimizeResponse = {
     }
     objective?: ObjectiveComparison
     transport?: TransportCheck
+    release_change?: ReleaseChange
   }
   gantt: { baseline: ScheduledOperation[]; optimized: ScheduledOperation[] }
   why_late: { baseline: LateOrder[]; optimized: LateOrder[] }

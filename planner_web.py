@@ -44,6 +44,8 @@ PLANNER_ROUTES = {
     ("GET", "/api/import/freshness"),
     ("POST", "/api/schedule/optimize"),
     ("POST", "/api/schedule/simulate"),
+    ("POST", "/api/schedule/promise"),
+    ("POST", "/api/schedule/objectives"),
     ("POST", "/api/schedule/replay"),
 }
 
@@ -61,6 +63,7 @@ ADMIN_ROUTES = {
     ("POST", "/api/admin/quality/transfer-receipts"),
     ("POST", "/api/admin/master-data-change"),
     ("POST", "/api/admin/execution-wip"),
+    ("GET", "/api/admin/execution-adherence"),
     ("GET", "/api/admin/schedule-retention"),
     ("POST", "/api/admin/schedule-retention"),
     ("POST", "/api/admin/schedule-expiration"),
@@ -317,10 +320,11 @@ class PlannerWeb:
         if path.startswith("/api/"):
             detail_pattern = ADMIN_DETAIL_ROUTES.get(method)
             admin_route = (method, path) in ADMIN_ROUTES or bool(detail_pattern and detail_pattern.fullmatch(path))
-            schedule_detail = method == "GET" and re.fullmatch(
-                r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}(?:/compare|/operations\.csv)?|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
+            schedule_detail = (method == "GET" and re.fullmatch(
+                r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}(?:/compare|/operations\.csv|/decisions)?"
+                r"|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
                 path,
-            )
+            )) or (method == "POST" and re.fullmatch(r"/api/schedules/[A-Za-z0-9_-]{1,128}/decisions", path))
             if admin_route and role != "admin":
                 return await reject(404, "Planner endpoint not found")
             if not admin_route and (method, path) not in PLANNER_ROUTES and not schedule_detail:
@@ -337,7 +341,9 @@ class PlannerWeb:
             forwarded = dict(scope)
             forwarded["headers"] = [
                 (key, value) for key, value in scope["headers"]
-                if key.lower() not in {b"authorization", b"cookie", b"x-indoflow-access", IAP_HEADER.encode()}
+                if key.lower() not in {
+                    b"authorization", b"cookie", b"x-indoflow-access", b"x-indoflow-user", IAP_HEADER.encode(),
+                }
                 and not key.lower().startswith(b"x-goog-authenticated-user-")
             ]
             if admin_route:
@@ -347,6 +353,8 @@ class PlannerWeb:
             else:
                 token = self.token
             forwarded["headers"].append((b"authorization", f"Bearer {token}".encode()))
+            # The signed-in name, set only here, labels planner decisions in the API.
+            forwarded["headers"].append((b"x-indoflow-user", username.encode()))
 
             async def send_catalog(message):
                 if message["type"] == "http.response.start":

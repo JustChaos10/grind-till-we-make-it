@@ -29,6 +29,8 @@ import {
 } from './api'
 import { StageFlow } from './StageFlow'
 import { RouteMap } from './RouteMap'
+import { OrderPromise } from './OrderPromise'
+import { ObjectiveCompare } from './ObjectiveCompare'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { ExceptionInbox } from './ExceptionInbox'
@@ -1118,6 +1120,7 @@ function App() {
                 onChange={setOptimizationProfile}
                 disabled={readOnly || busy !== null || optimizationFailed || orders.length === 0}
               />
+              {!readOnly && <ObjectiveCompare disabled={busy !== null || orders.length === 0} />}
               {operationPins.length > 0 && (
                 <div className="panel" aria-label="Operation pins">
                   <h2>Operation pins</h2>
@@ -1248,6 +1251,7 @@ function App() {
               ) : (
                 <OptimizerResults
                   optimization={optimization}
+                  canDecide={!readOnly}
                   optimizationFailed={optimizationFailed}
                   optimizationSnapshotStale={optimizationSnapshotStale}
                   optimizationProfile={optimizationProfile}
@@ -1303,6 +1307,14 @@ function App() {
                   <ShieldCheck size={14} /> Does not change factory data
                 </span>
               </div>
+              <OrderPromise
+                skus={[...new Set(orders.map((order) => order.sku_code))].sort()}
+                plants={[
+                  ...new Set(
+                    resources.flatMap((resource) => (resource.plant ? [resource.plant] : [])),
+                  ),
+                ].sort()}
+              />
               <div className="scenario-layout">
                 <section className="panel scenario-controls">
                   <div className="panel-heading">
