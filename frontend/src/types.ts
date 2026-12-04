@@ -79,6 +79,8 @@ export type ScheduledOperation = {
 }
 
 export type Metrics = {
+  /** True when CP-SAT planned cross-plant trips against fleet and dock capacity. */
+  transport_constrained?: boolean
   late_orders: number
   avg_wip_age_hours: number
   throughput: number

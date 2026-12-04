@@ -16,6 +16,7 @@ from domain import (
     continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
+from transport_capacity import TransferLeg, add_joint_transfers
 
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
 CP_SAT_MODEL_UNIT_BUDGET = 30_000
@@ -690,6 +691,8 @@ def solve(
     calendar_coverage_hours: float | None = None,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID,
     deterministic: bool = False,
+    transport=None,
+    transport_origin=None,
 ) -> ScheduleResult:
     """Solve one schedule. Sintering lots and their furnace assignments are
     decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
@@ -721,6 +724,7 @@ def solve(
         # Dispatch never reads the clock, so the same inputs give the same plan.
         result.metrics["search_mode"] = "dispatch"
         result.metrics["reproducible"] = True
+        result.metrics["transport_constrained"] = False
         return result
     horizon_ticks = MAX_PLANNING_HOURS * grid.ticks_per_hour
     model = cp_model.CpModel()
@@ -962,6 +966,31 @@ def solve(
                 >= task_vars[(order.id, previous)]["end"] + transfer_ticks(order, following, grid)
             )
 
+    # With fleet and dock capacity configured, each cross-plant move is a trip
+    # that must hold a vehicle and dock slots between its two stages.
+    joint_trips = 0
+    transport_note = None
+    if transport is not None:
+        legs = []
+        for order in orders:
+            route = routes[order.id]
+            plants = plants_by_order[order.id]
+            for previous, following in zip(route, route[1:]):
+                transfer = (order.stage_transfers or {}).get(following)
+                if not transfer or plants[previous] == plants[following]:
+                    continue
+                legs.append(TransferLeg(
+                    order.wo_number, following, plants[previous] or "", plants[following] or "",
+                    grid.hours_to_ticks(transfer["hours"]),
+                    transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
+                    task_vars[(order.id, previous)]["end"], task_vars[(order.id, following)]["start"],
+                ))
+        if legs:
+            try:
+                joint_trips = add_joint_transfers(model, legs, transport, grid, transport_origin, horizon_ticks)
+            except ValueError as exc:
+                transport_note = str(exc)
+
     # Resource exclusivity and transition setup. Circuits encode immediate
     # predecessor/successor setup gaps on each discrete resource.
     setup_circuits = {}
@@ -1186,6 +1215,12 @@ def solve(
     metrics["solver_time_limit_seconds"] = effective_time_limit
     metrics["solver_wall_time_seconds"] = round(cp_solver.WallTime(), 3)
     metrics["search_mode"] = "deterministic" if deterministic else "parallel_time_limit"
+    # The greedy fallback ignores transport, so only a CP-SAT solution honours it.
+    metrics["transport_constrained"] = bool(joint_trips) and not use_greedy
+    if metrics["transport_constrained"]:
+        metrics["transport_trips_modeled"] = joint_trips
+    if transport_note:
+        metrics["transport_note"] = transport_note
     # Reproducible only when the search ended on proof or on its work limit,
     # never on the wall clock.
     metrics["reproducible"] = deterministic and (

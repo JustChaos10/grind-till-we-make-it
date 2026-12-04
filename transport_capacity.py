@@ -185,6 +185,81 @@ def add_transport_capacity(model, intervals, slots, closures, origin, grid, hori
     model.add_cumulative(intervals + unavailable, [1] * len(intervals) + [slots] * len(unavailable), slots)
 
 
+@dataclass(frozen=True)
+class TransferLeg:
+    """One cross-plant move inside a manufacturing model, between two stage variables."""
+    order_number: str
+    stage: str
+    origin: str
+    destination: str
+    transit: int
+    loading_minutes: int
+    unloading_minutes: int
+    previous_end: object
+    next_start: object
+
+
+def add_joint_transfers(model, legs: list[TransferLeg], capacity: TransportCapacity, grid: PlanningGrid,
+                        origin: datetime | None, horizon: int) -> int:
+    """Add each transfer as a trip that holds a vehicle and dock slots between its two stages.
+
+    Uses the same lane, dock, fleet and closure rules as ``plan_capacity``, so a plan
+    the manufacturing model returns also passes the release-time check. Raises
+    ValueError when a lane is not configured or closures lack a model hour zero.
+    """
+    missing = sorted({(leg.origin, leg.destination) for leg in legs
+                      if (leg.origin.casefold(), leg.destination.casefold()) not in capacity.lanes})
+    if missing:
+        raise ValueError("Configure transport capacity for " + ", ".join(f"{a} to {b}" for a, b in missing))
+    if len(legs) > MAX_TRIPS:
+        raise ValueError(f"Joint transport planning supports up to {MAX_TRIPS} transfers")
+    if origin is not None:
+        if origin.utcoffset() is None:
+            raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
+        origin = origin.astimezone(timezone.utc)
+    # Check every leg before adding anything, so a refusal leaves the model untouched.
+    for leg in legs:
+        lane_key = (leg.origin.casefold(), leg.destination.casefold())
+        lane = capacity.lanes[lane_key]
+        pool = capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else lane
+        if origin is None and (pool.closures or any(capacity.docks[key].closures for key in lane_key)):
+            raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
+    dock_intervals = defaultdict(list)
+    vehicle_intervals = defaultdict(list)
+    vehicle_pools = {}
+    for index, leg in enumerate(legs):
+        lane_key = (leg.origin.casefold(), leg.destination.casefold())
+        lane = capacity.lanes[lane_key]
+        fleet = capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else None
+        pool = fleet or lane
+        positioning = grid.minutes_to_ticks(lane.positioning_minutes or 0)
+        returning = grid.minutes_to_ticks(lane.return_minutes or 0)
+        loading = grid.minutes_to_ticks(max(lane.loading_minutes, leg.loading_minutes))
+        unloading = grid.minutes_to_ticks(max(lane.unloading_minutes, leg.unloading_minutes))
+        duration = loading + leg.transit + unloading
+        start = model.new_int_var(positioning, horizon, f"trip_{index}")
+        model.add(start >= leg.previous_end)
+        model.add(start + duration <= leg.next_start)
+        vehicle_key = ("shared", fleet.name.casefold()) if fleet else ("dedicated", *lane_key)
+        vehicle_pools[vehicle_key] = pool
+        vehicle_intervals[vehicle_key].append(model.new_fixed_size_interval_var(
+            start - positioning, positioning + duration + returning, f"trip_vehicle_{index}",
+        ))
+        dock_intervals[lane_key[0]].append(model.new_fixed_size_interval_var(start, loading, f"trip_pickup_{index}"))
+        dock_intervals[lane_key[1]].append(model.new_fixed_size_interval_var(
+            start + loading + leg.transit, unloading, f"trip_delivery_{index}",
+        ))
+    closure_horizon = horizon + max((grid.minutes_to_ticks(lane.return_minutes or 0)
+                                     for lane in capacity.lanes.values()), default=0)
+    for key, intervals in dock_intervals.items():
+        dock = capacity.docks[key]
+        add_transport_capacity(model, intervals, dock.slots, dock.closures, origin, grid, closure_horizon)
+    for key, intervals in vehicle_intervals.items():
+        pool = vehicle_pools[key]
+        add_transport_capacity(model, intervals, pool.vehicles, pool.closures, origin, grid, closure_horizon)
+    return len(legs)
+
+
 def plan_capacity(
     trips: list[Trip], capacity: TransportCapacity, grid: PlanningGrid, origin: datetime | None = None,
 ) -> dict:

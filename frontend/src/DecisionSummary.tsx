@@ -171,7 +171,7 @@ export function DecisionSummary({
             </b>
             <span>
               {transport?.status === 'feasible'
-                ? `Fleet and dock capacity checked: ${transport.trips} trip${transport.trips === 1 ? ' fits' : 's fit'}. An administrator still confirms capacity when releasing the plan.`
+                ? `Fleet and dock capacity checked: ${transport.trips} trip${transport.trips === 1 ? ' fits' : 's fit'}.${after.transport_constrained ? ' The solver planned the trips together with manufacturing.' : ''} An administrator still confirms capacity when releasing the plan.`
                 : transport?.status === 'over_capacity'
                   ? `Fleet and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
                   : transport?.status === 'not_checked'

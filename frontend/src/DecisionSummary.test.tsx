@@ -206,6 +206,7 @@ describe('DecisionSummary', () => {
     const { rerender } = render(summary({ status: 'feasible', detail: null, trips: 2 }))
     let note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
     expect(note).toHaveTextContent('Fleet and dock capacity checked: 2 trips fit')
+    expect(note).not.toHaveTextContent('planned the trips together')
     expect(note).not.toHaveTextContent(caveat)
     expect(note).not.toHaveClass('caution')
 
@@ -241,5 +242,23 @@ describe('DecisionSummary', () => {
     expect(note).not.toHaveTextContent('capacity checked')
     rerender(summary())
     expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(caveat)
+  })
+
+  it('says when the solver planned cross-plant trips with manufacturing', () => {
+    render(
+      <DecisionSummary
+        kind="optimization"
+        before={metrics()}
+        after={metrics({ transport_constrained: true })}
+        beforeLabel="FIFO reference"
+        afterLabel="Proposed"
+        provenance={provenance}
+        crossPlant={1}
+        transport={{ status: 'feasible', detail: null, trips: 1 }}
+      />,
+    )
+    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
+      'Fleet and dock capacity checked: 1 trip fits. The solver planned the trips together with manufacturing.',
+    )
   })
 })

@@ -2272,7 +2272,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                 run_solver, specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
                 pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
-                grid=grid,
+                grid=grid, **_transport_inputs(calendar_coverage),
             ),
         )
 
@@ -2363,6 +2363,17 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
     if check["status"] == "infeasible":
         return {"status": "over_capacity", "detail": check["detail"], "trips": len(trips)}
     return {"status": "not_checked", "detail": check["detail"], "trips": len(trips)}
+
+
+def _transport_inputs(calendar_coverage) -> dict:
+    """Fleet and dock capacity for joint planning, with the model hour zero its closures need."""
+    capacity = configured_transport_capacity()
+    if capacity is None:
+        return {}
+    origin = None
+    if calendar_coverage and calendar_coverage.get("model_hour_zero"):
+        origin = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
+    return {"transport": capacity, "transport_origin": origin}
 
 
 def _objective_comparison(specs, baseline_result, optimized_result, profile: ObjectiveProfile, grid) -> dict:
@@ -2699,6 +2710,7 @@ async def _simulate_run(
             changes.update(order_overrides[order.id].model_dump(exclude={"work_order_id"}, exclude_none=True))
         scenario_specs.append(replace(order, **changes))
     part_map = {part.id: part for part in parts}
+    transport_inputs = _transport_inputs(calendar_coverage)
     # Saved scenarios can be verified later, so they use deterministic search.
     # Version 1 records came from time-limited parallel search and replay that way.
     deterministic = request.save_name is not None or (
@@ -2709,14 +2721,14 @@ async def _simulate_run(
             _timed_schedule(
                 run_solver, original_specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
-                grid=grid, deterministic=deterministic,
+                grid=grid, deterministic=deterministic, **transport_inputs,
             ),
             _timed_schedule(
                 run_solver, scenario_specs, scenario_resources, part_map,
                 down_resource_ids=set(request.down_resource_ids),
                 time_limit_seconds=request.time_limit_seconds,
                 objective_profile=request.objective_profile,
-                grid=grid, deterministic=deterministic,
+                grid=grid, deterministic=deterministic, **transport_inputs,
             ),
         ))
     except (SchedulingError, ValueError) as exc:
