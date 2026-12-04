@@ -185,6 +185,93 @@ def add_transport_capacity(model, intervals, slots, closures, origin, grid, hori
     model.add_cumulative(intervals + unavailable, [1] * len(intervals) + [slots] * len(unavailable), slots)
 
 
+class TransportLedger:
+    """Book trips one at a time, each at its earliest feasible start.
+
+    Uses the same rules as ``plan_capacity``: a trip holds a vehicle from positioning
+    to return, a dock slot at the origin while loading and one at the destination while
+    unloading, and closures block a pool or dock completely. A plan built through the
+    ledger therefore passes the independent capacity check.
+    """
+
+    def __init__(self, capacity: TransportCapacity, grid: PlanningGrid, origin: datetime | None, horizon: int):
+        if origin is not None:
+            if origin.utcoffset() is None:
+                raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
+            origin = origin.astimezone(timezone.utc)
+        self.capacity, self.grid, self.origin, self.horizon = capacity, grid, origin, horizon
+        self.busy: dict[tuple, list[tuple[int, int]]] = defaultdict(list)
+        self.trips = 0
+
+    def check(self, origin_plant: str, destination_plant: str) -> None:
+        """Raise ValueError when a move cannot be booked, before any trip is placed."""
+        lane_key = (origin_plant.casefold(), destination_plant.casefold())
+        lane = self.capacity.lanes.get(lane_key)
+        if lane is None:
+            raise ValueError(f"Configure transport capacity for {origin_plant} to {destination_plant}")
+        pool = self.capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else lane
+        if self.origin is None and (pool.closures or any(self.capacity.docks[key].closures for key in lane_key)):
+            raise ValueError("Transport closures need a saved, time-zone-aware model hour zero")
+
+    def _closed(self, closures) -> list[tuple[int, int]]:
+        return closure_ticks(closures, self.origin, self.grid, self.horizon)
+
+    @staticmethod
+    def _fits(busy, closed, start: int, end: int, limit: int) -> bool:
+        if any(a < end and b > start for a, b in closed):
+            return False
+        overlapping = [(a, b) for a, b in busy if a < end and b > start]
+        if len(overlapping) < limit:
+            return True
+        events = sorted([(max(a, start), 1) for a, _ in overlapping] + [(min(b, end), -1) for _, b in overlapping],
+                        key=lambda item: (item[0], item[1]))
+        load = 0
+        for _, change in events:
+            load += change
+            if load >= limit:
+                return False
+        return True
+
+    def reserve(self, origin_plant: str, destination_plant: str, ready: int, transit: int,
+                loading_minutes: int = 0, unloading_minutes: int = 0) -> int:
+        """Book the earliest trip leaving at or after ``ready``; return when unloading ends."""
+        self.check(origin_plant, destination_plant)
+        lane_key = (origin_plant.casefold(), destination_plant.casefold())
+        lane = self.capacity.lanes[lane_key]
+        fleet = self.capacity.fleets[lane.fleet.casefold()] if lane.fleet is not None else None
+        pool = fleet or lane
+        vehicle_key = ("vehicles", fleet.name.casefold()) if fleet else ("vehicles", *lane_key)
+        pickup_key, delivery_key = ("dock", lane_key[0]), ("dock", lane_key[1])
+        positioning = self.grid.minutes_to_ticks(lane.positioning_minutes or 0)
+        returning = self.grid.minutes_to_ticks(lane.return_minutes or 0)
+        loading = self.grid.minutes_to_ticks(max(lane.loading_minutes, loading_minutes))
+        unloading = self.grid.minutes_to_ticks(max(lane.unloading_minutes, unloading_minutes))
+        duration = loading + transit + unloading
+        closed = {
+            vehicle_key: self._closed(pool.closures),
+            pickup_key: self._closed(self.capacity.docks[lane_key[0]].closures),
+            delivery_key: self._closed(self.capacity.docks[lane_key[1]].closures),
+        }
+        earliest = max(ready, positioning)
+        # The earliest feasible start is the ready time or the moment some booking or closure ends.
+        offsets = {vehicle_key: positioning, pickup_key: 0, delivery_key: -(loading + transit)}
+        candidates = {earliest}
+        for key, offset in offsets.items():
+            candidates.update(end + offset for _, end in self.busy[key] + closed[key])
+        for start in sorted(candidate for candidate in candidates if candidate >= earliest):
+            windows = (
+                (vehicle_key, start - positioning, start + duration + returning, pool.vehicles),
+                (pickup_key, start, start + loading, self.capacity.docks[lane_key[0]].slots),
+                (delivery_key, start + loading + transit, start + duration, self.capacity.docks[lane_key[1]].slots),
+            )
+            if all(self._fits(self.busy[key], closed[key], a, b, limit) for key, a, b, limit in windows):
+                for key, a, b, _ in windows:
+                    self.busy[key].append((a, b))
+                self.trips += 1
+                return start + duration
+        raise ValueError(f"No transport slot from {origin_plant} to {destination_plant} within the planning horizon")
+
+
 @dataclass(frozen=True)
 class TransferLeg:
     """One cross-plant move inside a manufacturing model, between two stage variables."""

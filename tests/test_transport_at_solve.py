@@ -54,14 +54,21 @@ def test_optimize_reports_feasible_transport_without_touching_metrics(cross_plan
     assert 'transport' not in comparison['baseline']
 
 
-def test_optimize_reports_over_capacity_when_handling_cannot_fit_the_window(cross_plant_factory, monkeypatch):
+def test_dispatch_plans_around_long_handling_so_the_check_passes(cross_plant_factory, monkeypatch):
+    # The 150-order seed uses dispatch. Before transport-aware dispatch this plan failed the
+    # check ("too little time"); dispatch now books the trip and delays the next stage.
     config = capacity_config()
     config['lanes'][0].update(loading_minutes=720, unloading_minutes=720)
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(config))
-    transport = optimize(cross_plant_factory)['transport']
-    assert transport['status'] == 'over_capacity'
-    assert transport['trips'] == 1
-    assert 'too little time' in transport['detail']
+    response = cross_plant_factory.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
+    assert response.status_code == 200, response.text
+    comparison = response.json()['comparison']
+    assert comparison['optimized']['solver_status'] == 'HEURISTIC_SCALE_FALLBACK'
+    assert comparison['optimized']['transport_constrained'] is True
+    assert comparison['optimized']['transport_trips_modeled'] == 1
+    assert comparison['transport'] == {'status': 'feasible', 'detail': None, 'trips': 1}
+    route = {op['stage']: op for op in response.json()['gantt']['optimized'] if op['wo_number'] == 'ROUTE-WO'}
+    assert route['Sintering']['start_hour'] - route['Debinding']['end_hour'] >= 26
 
 
 def test_optimize_does_not_check_closures_without_a_model_hour_zero(cross_plant_factory, monkeypatch):

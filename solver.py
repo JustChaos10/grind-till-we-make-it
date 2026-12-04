@@ -16,7 +16,7 @@ from domain import (
     continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics
-from transport_capacity import TransferLeg, add_joint_transfers
+from transport_capacity import TransferLeg, TransportLedger, add_joint_transfers
 
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
 CP_SAT_MODEL_UNIT_BUDGET = 30_000
@@ -202,6 +202,7 @@ def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, ba
 
 def _dispatch_orders(
     ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=(), hold_ticks: int = 0,
+    ledger: TransportLedger | None = None,
 ):
     """Dispatch lots in ranked order.
 
@@ -271,13 +272,24 @@ def _dispatch_orders(
         if hold_ticks > 0:
             unplaced_lots.get(part.sintering_recipe_id, {}).pop(order.id, None)
         ready = 0
-        for stage, duration, plant in durations[order.id]:
+        previous_plant = None
+        for position, (stage, duration, plant) in enumerate(durations[order.id]):
             retained_op = retained_by_operation.get((order.id, stage))
             if retained_op is not None:
                 operations.append(retained_op)
                 ready = grid.hours_to_ticks(retained_op.end_hour)
+                previous_plant = plant
                 continue
-            ready += transfer_ticks(order, stage, grid)
+            transfer = (order.stage_transfers or {}).get(stage)
+            if ledger is not None and position > 0 and transfer and previous_plant != plant:
+                # Book the move on the fleet and docks; the stage waits for the delivery.
+                ready = ledger.reserve(
+                    previous_plant or "", plant or "", ready, grid.hours_to_ticks(transfer["hours"]),
+                    transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
+                )
+            else:
+                ready += transfer_ticks(order, stage, grid)
+            previous_plant = plant
             candidates = eligible_resources(
                 available, part, stage, plant=plant, quantity=order.quantity
             )
@@ -474,7 +486,7 @@ FURNACE_HOLD_ORDER_LIMIT = 600
 def _solve_scale_fallback(
     orders, available, parts_by_id, *, time_limit_seconds: float, objective_profile: ObjectiveProfile,
     grid: PlanningGrid = DEFAULT_PLANNING_GRID, pins=(), source=(), calendar_coverage_hours: float | None = None,
-    continuous=False,
+    continuous=False, transport=None, transport_origin=None,
 ) -> ScheduleResult:
     """Score bounded dispatch candidates with the same objective as CP-SAT."""
     started = time.perf_counter()
@@ -533,14 +545,46 @@ def _solve_scale_fallback(
         )
     attempted = set()
     evaluated = int(bool(pins))
+    # With fleet and dock capacity configured, every pass books its cross-plant moves.
+    transport_note = None
+    make_ledger = None
+    moves = {
+        (durations[order.id][index - 1][2], plant)
+        for order in orders for index, (stage, _, plant) in enumerate(durations[order.id])
+        if index and (order.stage_transfers or {}).get(stage) and durations[order.id][index - 1][2] != plant
+    }
+    if transport is not None and moves:
+        horizon = MAX_PLANNING_HOURS * grid.ticks_per_hour
+        if pins:
+            transport_note = "Pinned dispatch plans keep fixed transfer times"
+        else:
+            try:
+                probe = TransportLedger(transport, grid, transport_origin, horizon)
+                for origin_plant, destination_plant in sorted(moves, key=str):
+                    probe.check(origin_plant or "", destination_plant or "")
+                def make_ledger():
+                    return TransportLedger(transport, grid, transport_origin, horizon)
+            except ValueError as exc:
+                transport_note = str(exc)
+    best_trips = 0
     for policy, ranked, hold_ticks in variants:
         fingerprint = (tuple(order.id for order in ranked), hold_ticks)
         if fingerprint in attempted:
             continue
         attempted.add(fingerprint)
-        operations, completed = _dispatch_orders(
-            ranked, available, parts_by_id, durations, grid, retained, hold_ticks=hold_ticks,
-        )
+        ledger = make_ledger() if make_ledger else None
+        try:
+            operations, completed = _dispatch_orders(
+                ranked, available, parts_by_id, durations, grid, retained, hold_ticks=hold_ticks, ledger=ledger,
+            )
+        except ValueError as exc:
+            if ledger is None:
+                raise
+            transport_note = str(exc)
+            ledger = None
+            operations, completed = _dispatch_orders(
+                ranked, available, parts_by_id, durations, grid, retained, hold_ticks=hold_ticks,
+            )
         if (
             pins and calendar_coverage_hours is not None
             and grid.ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours
@@ -550,6 +594,7 @@ def _solve_scale_fallback(
         evaluated += 1
         if best is None or score < best[0]:
             best = (score, operations, policy)
+            best_trips = ledger.trips if ledger is not None else 0
     assert best is not None
     score, operations, policy = best
     if pins:
@@ -601,6 +646,11 @@ def _solve_scale_fallback(
     metrics["objective_profile"] = objective_profile
     metrics["dispatch_policy"] = policy
     metrics["dispatch_candidates"] = evaluated
+    metrics["transport_constrained"] = best_trips > 0
+    if best_trips:
+        metrics["transport_trips_modeled"] = best_trips
+    if transport_note:
+        metrics["transport_note"] = transport_note
     if pins:
         metrics["dispatch_retained_operations"] = len(retained)
     return ScheduleResult("INDOFLOW_OPTIMIZED", operations, metrics, late_ids, completions, explanations)
@@ -796,12 +846,11 @@ def solve(
         result = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
             grid=grid, pins=pinned_operations, source=pin_source_operations, calendar_coverage_hours=calendar_coverage_hours,
-            continuous=continuous,
+            continuous=continuous, transport=transport, transport_origin=transport_origin,
         )
         # Dispatch never reads the clock, so the same inputs give the same plan.
         result.metrics["search_mode"] = "dispatch"
         result.metrics["reproducible"] = True
-        result.metrics["transport_constrained"] = False
         return result
     horizon_ticks = MAX_PLANNING_HOURS * grid.ticks_per_hour
     model = cp_model.CpModel()
@@ -1374,9 +1423,9 @@ def solve(
         fallback = _solve_scale_fallback(
             orders, available, parts_by_id, time_limit_seconds=time_limit_seconds,
             objective_profile=objective_profile, grid=grid, calendar_coverage_hours=calendar_coverage_hours,
-            continuous=True,
+            continuous=True, transport=transport, transport_origin=transport_origin,
         )
-        fallback.metrics.update(search_mode="dispatch", reproducible=True, transport_constrained=False)
+        fallback.metrics.update(search_mode="dispatch", reproducible=True)
         try:
             validate_schedule_rows(all_ops, orders, list(parts_by_id.values()), available, grid=grid)
         except ScheduleValidationError as exc:
