@@ -6,6 +6,7 @@ import {
   ArrowRight,
   ArrowUpRight,
   Boxes,
+  CalendarClock,
   Check,
   ChevronDown,
   CircleHelp,
@@ -39,6 +40,27 @@ type WorkOrder = {
   status: string
   due_date_hours: number
   priority: number
+}
+type PartOption = { sku_code: string; name: string; segment: string }
+type PromiseResult = {
+  estimate_only: boolean
+  not_a_customer_quote: boolean
+  limitations: string[]
+  request: {
+    sku_code: string
+    plant: string
+    quantity: number
+    requested_due_hours: number
+    priority: number
+  }
+  estimate: {
+    completion_hours: number
+    hours_late: number
+    meets_requested_due: boolean
+    displaced_existing_order_count: number
+    displaced_existing_orders: { work_order_id: string; wo_number: string; additional_lateness_hours: number }[]
+    operations: Operation[]
+  }
 }
 type Operation = {
   work_order_id: string
@@ -102,7 +124,7 @@ type Simulation = {
   gantt: Operation[]
   why_late: LateOrder[]
 }
-type Page = 'board' | 'optimizer' | 'scenario'
+type Page = 'board' | 'optimizer' | 'scenario' | 'promise'
 
 const stages = ['Molding', 'Debinding', 'Sintering', 'CNC Machining', 'Finishing']
 const stageShort: Record<string, string> = {
@@ -145,25 +167,35 @@ function App() {
   const [board, setBoard] = useState<Board | null>(null)
   const [resources, setResources] = useState<Resource[]>([])
   const [orders, setOrders] = useState<WorkOrder[]>([])
+  const [parts, setParts] = useState<PartOption[]>([])
   const [optimization, setOptimization] = useState<Optimization | null>(null)
   const [simulation, setSimulation] = useState<Simulation | null>(null)
-  const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | null>(null)
+  const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | 'promise' | null>(null)
   const [error, setError] = useState('')
   const [downId, setDownId] = useState('')
   const [rushId, setRushId] = useState('')
   const [demand, setDemand] = useState(20)
   const [scheduleTab, setScheduleTab] = useState<'optimized' | 'baseline'>('optimized')
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+  const [promiseSku, setPromiseSku] = useState('')
+  const [promisePlant, setPromisePlant] = useState('')
+  const [promiseQuantity, setPromiseQuantity] = useState(10)
+  const [promiseDue, setPromiseDue] = useState(120)
+  const [promisePriority, setPromisePriority] = useState(3)
+  const [promiseResult, setPromiseResult] = useState<PromiseResult | null>(null)
 
   const refresh = useCallback(async () => {
     try {
       const [b, catalog] = await Promise.all([
         api<Board>('/api/flow-board'),
-        api<{ resources: Resource[]; work_orders: WorkOrder[] }>('/api/catalog'),
+        api<{ resources: Resource[]; work_orders: WorkOrder[]; parts: PartOption[] }>('/api/catalog'),
       ])
       setBoard(b)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
+      setParts(catalog.parts)
+      setPromiseSku((current) => current || catalog.parts[0]?.sku_code || '')
+      setPromisePlant((current) => current || catalog.resources.find((item) => item.status === 'ACTIVE')?.plant || '')
       setLastUpdated(new Date())
       setError('')
     } catch (e) {
@@ -254,8 +286,31 @@ function App() {
     }
   }
 
+  async function runPromiseCheck() {
+    setBusy('promise')
+    setError('')
+    try {
+      setPromiseResult(await api<PromiseResult>('/api/schedule/promise', {
+        method: 'POST',
+        body: JSON.stringify({
+          sku_code: promiseSku,
+          plant: promisePlant,
+          quantity: promiseQuantity,
+          due_date_hours: promiseDue,
+          priority: promisePriority,
+          time_limit_seconds: 1,
+        }),
+      }))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Order capacity check failed.')
+      setPromiseResult(null)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const activePageLabel =
-    page === 'board' ? 'Flow board' : page === 'optimizer' ? 'Schedule optimizer' : 'Scenario lab'
+    page === 'board' ? 'Flow board' : page === 'optimizer' ? 'Schedule optimizer' : page === 'scenario' ? 'Scenario lab' : 'Order promise'
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -299,6 +354,13 @@ function App() {
             <Sparkles size={17} />
             <span>Scenario lab</span>
             <span className="beta">WHAT IF</span>
+          </button>
+          <button
+            className={page === 'promise' ? 'nav-item selected' : 'nav-item'}
+            onClick={() => setPage('promise')}
+          >
+            <CalendarClock size={17} />
+            <span>Order promise</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -963,6 +1025,104 @@ function App() {
                   Select a different resource or clear the field to compare another disruption.
                 </div>
               )}
+            </>
+          )}
+          {board && page === 'promise' && (
+            <>
+              <div className="page-heading">
+                <div>
+                  <p className="eyebrow">CAPACITY CHECK <span>Â·</span> PROSPECTIVE MIM ORDER</p>
+                  <h1>Can this order fit?</h1>
+                  <p className="heading-sub">
+                    Test a new lot against current factory load before discussing a delivery target.
+                  </p>
+                </div>
+                <span className="read-only-tag"><ShieldCheck size={14} /> No order is created</span>
+              </div>
+              <div className="scenario-layout">
+                <form className="panel scenario-controls" onSubmit={(event) => { event.preventDefault(); void runPromiseCheck() }}>
+                  <div className="panel-heading">
+                    <div><h2>Prospective order</h2><p>Uses registered part and plant data</p></div>
+                    <span className="control-tag">INPUT</span>
+                  </div>
+                  <label className="field-label" htmlFor="promise-sku">Part / SKU</label>
+                  <div className="select-wrap">
+                    <Boxes size={16} />
+                    <select id="promise-sku" required value={promiseSku} onChange={(event) => setPromiseSku(event.target.value)}>
+                      {parts.map((part) => <option key={part.sku_code} value={part.sku_code}>{part.sku_code} Â· {part.name}</option>)}
+                    </select>
+                    <ChevronDown size={15} />
+                  </div>
+                  <label className="field-label" htmlFor="promise-plant">Plant</label>
+                  <div className="select-wrap">
+                    <Factory size={16} />
+                    <select id="promise-plant" required value={promisePlant} onChange={(event) => setPromisePlant(event.target.value)}>
+                      {[...new Set(activeResources.map((resource) => resource.plant))].sort().map((plant) => <option key={plant} value={plant}>{plant}</option>)}
+                    </select>
+                    <ChevronDown size={15} />
+                  </div>
+                  <div className="promise-fields">
+                    <div>
+                      <label className="field-label" htmlFor="promise-quantity">Lot quantity</label>
+                      <input id="promise-quantity" type="number" min="1" max="1000000" required value={promiseQuantity} onChange={(event) => setPromiseQuantity(Number(event.target.value))} />
+                    </div>
+                    <div>
+                      <label className="field-label" htmlFor="promise-due">Requested due (model hours)</label>
+                      <input id="promise-due" type="number" min="0" max="100000" step="0.25" required value={promiseDue} onChange={(event) => setPromiseDue(Number(event.target.value))} />
+                    </div>
+                  </div>
+                  <label className="field-label" htmlFor="promise-priority">Planning priority</label>
+                  <div className="select-wrap">
+                    <Gauge size={16} />
+                    <select id="promise-priority" value={promisePriority} onChange={(event) => setPromisePriority(Number(event.target.value))}>
+                      <option value={1}>1 Â· Standard</option><option value={3}>3 Â· Elevated</option><option value={5}>5 Â· Urgent</option>
+                    </select>
+                    <ChevronDown size={15} />
+                  </div>
+                  <button className="primary-button run-scenario" type="submit" disabled={busy !== null || !parts.length}>
+                    <CalendarClock size={15} />
+                    {busy === 'promise' ? 'Checking capacityâ€¦' : 'Check order impact'}
+                    <ArrowRight size={15} />
+                  </button>
+                </form>
+                <section className="scenario-results">
+                  {promiseResult ? (
+                    <>
+                      <div className="scenario-result-top">
+                        <div><p className="eyebrow">CAPACITY ESTIMATE</p><h2>{promiseResult.estimate.meets_requested_due ? 'Target appears feasible' : 'Target is at risk'}</h2></div>
+                        <span className="result-time">PLANNING ONLY</span>
+                      </div>
+                      <div className="promise-summary panel">
+                        <div><small>Estimated completion</small><b>{fmt(promiseResult.estimate.completion_hours)}h</b></div>
+                        <div><small>Requested due</small><b>{fmt(promiseResult.request.requested_due_hours)}h</b></div>
+                        <div><small>Orders pushed later</small><b>{fmt(promiseResult.estimate.displaced_existing_order_count, 0)}</b></div>
+                      </div>
+                      <section className="panel impact-panel">
+                        <div className="panel-heading"><div><h2>Existing order impact</h2><p>Work orders with increased projected lateness</p></div></div>
+                        {promiseResult.estimate.displaced_existing_orders.length ? (
+                          <div className="impact-list">
+                            {promiseResult.estimate.displaced_existing_orders.slice(0, 12).map((order) => <div className="impact-row" key={order.work_order_id}><span className="impact-dot late" /><b>{order.wo_number}</b><span>Later by</span><small>+{fmt(order.additional_lateness_hours)}h</small></div>)}
+                          </div>
+                        ) : <div className="empty-alert"><span><Check size={18} /></span><div><b>No increased lateness projected</b><small>This scenario did not push a current order later than its existing due target.</small></div></div>}
+                      </section>
+                      <section className="panel impact-panel">
+                        <div className="panel-heading"><div><h2>Proposed stage plan</h2><p>{promiseResult.request.quantity} units Â· {promiseResult.request.plant}</p></div></div>
+                        <div className="impact-list">
+                          {promiseResult.estimate.operations.map((operation) => <div className="impact-row" key={`${operation.stage}-${operation.resource_id}`}><span className="impact-dot ok" /><b>{stageShort[operation.stage] ?? operation.stage}</b><span>{operation.resource_name}</span><small>{fmt(operation.start_hour)}â€“{fmt(operation.end_hour)}h</small></div>)}
+                        </div>
+                      </section>
+                      <div className="promise-limits"><AlertTriangle size={15} /><div><b>Not a customer quote or delivery promise</b><small>{promiseResult.limitations[0]} A planner must review the estimate before discussing a commitment.</small></div></div>
+                    </>
+                  ) : (
+                    <div className="scenario-placeholder panel">
+                      <span className="placeholder-orbit"><CalendarClock size={23} /></span>
+                      <h2>Check a new lot against today’s load.</h2>
+                      <p>IndoFlow will run the registered route with existing work in progress, then show the estimated finish and any orders that could slip.</p>
+                      <div className="placeholder-steps"><span><b>01</b> Choose a registered MIM part</span><span><b>02</b> Enter quantity and target</span><span><b>03</b> Review the impact before quoting</span></div>
+                    </div>
+                  )}
+                </section>
+              </div>
             </>
           )}
           <footer className="page-footer">

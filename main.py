@@ -81,6 +81,15 @@ class OptimizeRequest(StrictModel):
     time_limit_seconds: float = Field(default=5.0, ge=0.1, le=5.0)
 
 
+class PromiseRequest(StrictModel):
+    sku_code: str = Field(min_length=1, max_length=40)
+    plant: str = Field(min_length=1, max_length=32)
+    quantity: int = Field(ge=1, le=1_000_000)
+    due_date_hours: float = Field(allow_inf_nan=False, ge=0, le=100_000)
+    priority: int = Field(default=3, ge=1, le=5)
+    time_limit_seconds: float = Field(default=1.0, ge=0.1, le=5.0)
+
+
 class ScenarioRequest(StrictModel):
     down_resource_ids: list[str] = Field(default_factory=list)
     rush_order_ids: list[str] = Field(default_factory=list)
@@ -457,6 +466,11 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
     orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
     return {
+        "parts": [{
+            "sku_code": part.sku_code,
+            "name": part.name,
+            "segment": part.segment,
+        } for part in sorted(parts.values(), key=lambda item: item.sku_code)],
         "resources": [{
             "id": resource.id,
             "name": resource.name,
@@ -627,6 +641,122 @@ async def optimize(
         "why_late": {
             "baseline": _why_late(baseline_result, work_orders),
             "optimized": _why_late(optimized_result, work_orders),
+        },
+    }
+
+
+@app.post("/api/schedule/promise", dependencies=[Depends(require_api_access)])
+async def promise_order(
+    request: PromiseRequest,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Check a prospective order against current capacity without saving it."""
+    resources, parts, work_orders = await _load_factory(session)
+    requested_sku = request.sku_code.strip().casefold()
+    part = next((item for item in parts if item.sku_code.casefold() == requested_sku), None)
+    if part is None:
+        raise HTTPException(status_code=422, detail=f"Unknown sku_code '{request.sku_code.strip()}'. Use a registered part from GET /api/catalog.")
+
+    plant = request.plant.strip()
+    if not any(resource.plant == plant and resource.status == "ACTIVE" for resource in resources):
+        raise HTTPException(status_code=422, detail=f"Unknown or inactive plant '{plant}'.")
+
+    quote_id = f"quote-{uuid.uuid4().hex}"
+    try:
+        route = tuple(part.process_route) if part.process_route else tuple(
+            stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
+        )
+        if not route:
+            raise ValueError("The registered part has no manufacturing route")
+        proposed = OrderSpec(
+            id=quote_id,
+            wo_number=quote_id,
+            part_id=part.id,
+            quantity=request.quantity,
+            due_date_hours=request.due_date_hours,
+            priority=request.priority,
+            current_stage=route[0],
+            wip_age_hours=0.0,
+            status="QUEUED",
+            plant=plant,
+        )
+        part_map = {item.id: item for item in parts}
+        existing_specs = _order_specs(work_orders)
+        reference = await asyncio.to_thread(
+            run_solver, existing_specs, resources, part_map,
+            time_limit_seconds=request.time_limit_seconds,
+        )
+        with_proposed = await asyncio.to_thread(
+            run_solver, [*existing_specs, proposed], resources, part_map,
+            time_limit_seconds=request.time_limit_seconds,
+        )
+    except (SchedulingError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    _validate_generated_schedule(reference, existing_specs, parts, resources)
+    _validate_generated_schedule(with_proposed, [*existing_specs, proposed], parts, resources)
+
+    completion = with_proposed.completion_hours.get(quote_id)
+    if completion is None:
+        raise HTTPException(status_code=500, detail="The capacity check did not produce a completion estimate")
+    reference_completion = reference.completion_hours
+    scenario_completion = with_proposed.completion_hours
+    displaced = []
+    for order in existing_specs:
+        before = reference_completion.get(order.id)
+        after = scenario_completion.get(order.id)
+        if before is None or after is None:
+            continue
+        late_before = max(0.0, before - order.due_date_hours)
+        late_after = max(0.0, after - order.due_date_hours)
+        if late_after > late_before + 0.01:
+            displaced.append({
+                "work_order_id": order.id,
+                "wo_number": order.wo_number,
+                "additional_lateness_hours": round(late_after - late_before, 2),
+            })
+
+    operations = [
+        operation for operation in _timeline(with_proposed, [*work_orders, WorkOrder(
+            id=quote_id,
+            wo_number=quote_id,
+            part_id=part.id,
+            plant=plant,
+            quantity=request.quantity,
+            due_date_hours=request.due_date_hours,
+            priority=request.priority,
+            current_stage=route[0],
+            status="QUEUED",
+            wip_age_hours=0.0,
+        )], parts, resources)
+        if operation["work_order_id"] == quote_id
+    ]
+    return {
+        "estimate_only": True,
+        "not_a_customer_quote": True,
+        "basis": "Current registered part routings, resource capacity, and active work orders",
+        "limitations": [
+            "No price, material availability, inspection plan, certification, shipping, or calendar-date lead time is modeled.",
+            "This is a planning estimate only; a planner must review it before making a delivery commitment.",
+        ],
+        "request": {
+            "sku_code": part.sku_code,
+            "plant": plant,
+            "quantity": request.quantity,
+            "requested_due_hours": request.due_date_hours,
+            "priority": request.priority,
+        },
+        "estimate": {
+            "completion_hours": completion,
+            "hours_late": round(max(0.0, completion - request.due_date_hours), 2),
+            "meets_requested_due": completion <= request.due_date_hours,
+            "displaced_existing_order_count": len(displaced),
+            "displaced_existing_orders": displaced,
+            "operations": operations,
+        },
+        "solver": {
+            "existing_status": reference.metrics.get("solver_status", "UNKNOWN"),
+            "with_proposed_status": with_proposed.metrics.get("solver_status", "UNKNOWN"),
         },
     }
 

@@ -58,6 +58,7 @@ curl.exe -X POST http://127.0.0.1:8000/api/seed
 - `GET /health` checks database readiness; `GET /health/live` checks process liveness.
 - `GET /api/flow-board` returns current WIP queues.
 - `POST /api/schedule/optimize` compares baseline and optimized schedules and persists both runs.
+- `POST /api/schedule/promise` checks a prospective order against current capacity without creating a work order or persisting a schedule.
 - `POST /api/schedule/simulate` evaluates a downtime, rush-order, or demand scenario without persisting it.
 - `POST /api/import/erp-csv` imports valid work orders from a `text/csv` request body and reports rejected rows with row numbers and reasons.
 
@@ -70,6 +71,8 @@ curl.exe -X POST http://127.0.0.1:8000/api/schedule/optimize `
 ```
 
 The simulation endpoint accepts `down_resource_ids`, `rush_order_ids`, `demand_spike_pct`, and `time_limit_seconds`. Use IDs returned by the API.
+
+The order-promise endpoint accepts a registered `sku_code`, `plant`, `quantity`, requested `due_date_hours`, optional `priority`, and solver time limit. It schedules the existing order book both with and without the prospective order, then reports the estimated completion hour, whether that target is met, the prospect's stage plan, and existing orders whose lateness increases. This is an internal capacity-planning estimate: the API does not model price, material availability, inspection/certification requirements, shipping, or calendar dates, and it does not create or persist an order. Do not present it as a customer delivery commitment.
 
 Production CSV imports use the administrator bearer token. Missing recipe IDs are inferred from the normalized alloy family; invalid rows are logged and isolated from valid rows. Files must have unique headers and explicit `plant` and `segment` values, and are limited to 5 MiB and 10,000 rows. Supported columns include `wo_number`, `sku_code`, `plant`, `part_name`, `segment`, `alloy_family`, `sintering_recipe_id`, `quantity`, `due_date_hours`, `priority`, `current_stage`, `process_route`, `molding_cycle_mins`, `debinding_cycle_mins`, `sintering_cycle_mins`, `cnc_machining_cycle_mins`, `finishing_cycle_mins`, `wip_age_hours`, `requires_machining`, and `tool_id`. New SKUs must include valid positive cycle times for every stage in their route; existing SKUs use the registered part master and reject conflicting supplied values. `process_route` is optional and uses `>` between ordered stage names, such as `Molding > Debinding > Sintering > Finishing`.
 

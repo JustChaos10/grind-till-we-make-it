@@ -101,6 +101,56 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     assert after_versions == before_versions
 
 
+def test_prospective_order_promise_checks_capacity_without_persisting(client, monkeypatch):
+    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
+    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
+    assert client.post("/api/seed").status_code == 200
+    database_path = client.app.state.database_path
+    with sqlite3.connect(database_path) as connection:
+        work_order_count = connection.execute("SELECT COUNT(*) FROM work_orders").fetchone()[0]
+        schedule_version_count = connection.execute("SELECT COUNT(*) FROM schedule_versions").fetchone()[0]
+        sku, plant = connection.execute(
+            "SELECT p.sku_code, w.plant FROM work_orders w JOIN parts p ON p.id = w.part_id LIMIT 1"
+        ).fetchone()
+
+    response = client.post("/api/schedule/promise", json={
+        "sku_code": sku.lower(),
+        "plant": plant,
+        "quantity": 10,
+        "due_date_hours": 120,
+        "priority": 3,
+        "time_limit_seconds": 0.1,
+    })
+
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["estimate_only"] is True
+    assert result["not_a_customer_quote"] is True
+    assert result["estimate"]["completion_hours"] > 0
+    assert result["estimate"]["meets_requested_due"] == (
+        result["estimate"]["completion_hours"] <= 120
+    )
+    assert result["estimate"]["operations"]
+    assert "price" in result["limitations"][0]
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM work_orders").fetchone()[0] == work_order_count
+        assert connection.execute("SELECT COUNT(*) FROM schedule_versions").fetchone()[0] == schedule_version_count
+
+
+def test_prospective_order_promise_rejects_unknown_part_and_plant(client):
+    assert client.post("/api/seed").status_code == 200
+    base_request = {
+        "sku_code": "UNKNOWN-SKU",
+        "plant": "HOSKOTE",
+        "quantity": 10,
+        "due_date_hours": 120,
+    }
+    assert client.post("/api/schedule/promise", json=base_request).status_code == 422
+    base_request["sku_code"] = client.get("/api/catalog").json()["work_orders"][0]["sku_code"]
+    base_request["plant"] = "UNREGISTERED"
+    assert client.post("/api/schedule/promise", json=base_request).status_code == 422
+
+
 def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypatch):
     monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
