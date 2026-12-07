@@ -6,6 +6,7 @@ import { SavedScheduleComparison } from './SavedScheduleComparison'
 import { LocalOperationTime, PlanningClock } from './PlanningClock'
 import { StageQueueHistory } from './StageQueueHistory'
 import { ResourceUtilization } from './ResourceUtilization'
+import { FactoryReadiness } from './FactoryReadiness'
 import type { InputProvenance, Resource, ScenarioModifiers, SolverProvenance } from './types'
 
 const MAX_OPERATION_PINS = 100
@@ -242,6 +243,7 @@ export function DataDetails({
     <section className="panel data-details" aria-label="Data details">
       <h2>Data details</h2>
       <p>Inspect recorded orders, stored schedule outputs, and metric definitions.</p>
+      <FactoryReadiness />
       <div className="scenario-actions">
         <button
           className="secondary-button"

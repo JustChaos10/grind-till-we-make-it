@@ -87,6 +87,26 @@ python scripts/run_public_benchmarks.py `
 
 The checked-in [`latest-report.json`](benchmarks/latest-report.json) records one reproducible run, including each source checksum, observed counts, assumptions, solver status, business metrics and independent validation receipt. In that run, the plastic injection on-time profile tied FIFO at 12 late orders; the due-date profile had fewer weighted late hours but one more late order. The textile fallback reduced weighted tardiness versus FIFO but increased late jobs from 82 to 87. All reported schedules passed independent validation. These mixed results are useful trade-off evidence, not an across-the-board improvement claim or evidence of Indo MIM performance. Check solver status (`OPTIMAL` versus a feasible/fallback result) before treating any plan as proven best.
 
+The generated [`scale-stress-report.json`](benchmarks/scale-stress-report.json) runs synthetic multi-SKU, multi-alloy workloads at 100, 300 and 1,000 orders across 45 resources. It reports wall time, all objective profiles, FIFO deltas and an independent validator receipt for each result. In this run, the 1,000-order solve used a heuristic fallback in about one second per objective. The on-time profile cut late orders from FIFO's 947 to 913; the balanced profile cut weighted tardiness by about 825,000 hours but had 53 more late orders. The scenario generator and solver search are deterministic and contain overdue plus future-due work; this is solver stress evidence, not production evidence. Re-run it with `python scripts/run_scale_benchmarks.py --orders 100,300,1000 --output benchmarks/scale-stress-report.json`.
+
+### Factory readiness and local shadow review
+
+**Data details → Factory data readiness** checks the loaded snapshot without changing it. It reports blockers and missing coverage for active machines, calendars, physical mold IDs, and the record source. A `ready` status means only that these checks found no current gaps; it does not mean the model is calibrated or that outcomes match the floor. The same report is available at `GET /api/factory/readiness`.
+
+After the plant has recorded execution receipts against a released schedule, create an offline report from a local SQLite copy:
+
+```powershell
+python scripts/export_shadow_replay.py `
+  --database C:\data\indoflow.db `
+  --dispatch-id 42 `
+  --output C:\data\shadow-review.json `
+  --redact-orders
+```
+
+The script opens SQLite in read-only mode, makes no network requests, and writes only the chosen JSON report. It compares released operation times with MES execution receipts already stored in that local database. It does not replay an alternative plan against historical inputs; use saved schedule replay for solver reproducibility. Keep the database and generated report under the factory's own access controls.
+
+After optimization, **Download CEO planning review** creates a Markdown summary of FIFO-versus-proposed modeled KPIs, solver status, validation receipt, and late-order explanations. It is disabled if the loaded factory snapshot has changed since the schedule was produced. The report labels projections and requires planner approval before release.
+
 ## API
 
 - `GET /health` checks database readiness; `GET /health/live` checks process liveness.

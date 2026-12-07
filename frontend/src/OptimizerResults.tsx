@@ -8,6 +8,7 @@ import { Gantt } from './Gantt'
 import { CompareCard } from './MetricCards'
 import { PlanDecisions } from './PlanDecisions'
 import { PlanningClock } from './PlanningClock'
+import { executiveReportMarkdown } from './executiveReport'
 import type {
   ObjectiveProfile,
   OptimizeResponse,
@@ -20,6 +21,7 @@ type ScheduleTab = 'optimized' | 'baseline'
 /** Optimizer result view: notices, Decision Summary, comparison cards, timeline and late orders. */
 export function OptimizerResults({
   optimization,
+  datasetLabel,
   optimizationFailed,
   optimizationSnapshotStale,
   optimizationProfile,
@@ -36,6 +38,7 @@ export function OptimizerResults({
   canDecide = false,
 }: {
   optimization: OptimizeResponse
+  datasetLabel: string
   optimizationFailed: boolean
   optimizationSnapshotStale: boolean
   optimizationProfile: ObjectiveProfile
@@ -52,6 +55,18 @@ export function OptimizerResults({
   /** Planners can record decisions; reviewers and administrators only read them. */
   canDecide?: boolean
 }) {
+  function downloadReport() {
+    const file = new Blob([executiveReportMarkdown(optimization, datasetLabel)], {
+      type: 'text/markdown;charset=utf-8',
+    })
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'indoflow-planning-review.md'
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
   return (
     <>
       {optimizationFailed && (
@@ -80,6 +95,14 @@ export function OptimizerResults({
         </div>
         <span className="result-time">API RESULT</span>
       </div>
+      <button
+        className="secondary-button executive-report-download"
+        onClick={downloadReport}
+        disabled={optimizationSnapshotStale}
+        title={optimizationSnapshotStale ? 'Refresh and optimize the current factory snapshot first.' : undefined}
+      >
+        Download CEO planning review
+      </button>
       <DecisionSummary
         kind="optimization"
         before={optimization.comparison.baseline}

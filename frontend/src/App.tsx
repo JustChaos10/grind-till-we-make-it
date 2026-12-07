@@ -1262,6 +1262,7 @@ function App() {
               ) : (
                 <OptimizerResults
                   optimization={optimization}
+                  datasetLabel={datasetLabel}
                   canDecide={!readOnly}
                   optimizationFailed={optimizationFailed}
                   optimizationSnapshotStale={optimizationSnapshotStale}

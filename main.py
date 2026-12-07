@@ -45,6 +45,7 @@ from exception_inbox import router as exception_inbox_router
 from execution_wip import apply_execution_wip, preview_execution_wip
 from planning_insights import adherence, objective_option, promise_summary, release_change
 from factory_validation import FactoryDataError, validate_factory_data
+from factory_readiness import factory_readiness
 from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
     FactoryMasterChange, FactorySnapshot, Part, PlanDecision, QualityInspection, QualityRelease, Resource,
@@ -1931,6 +1932,17 @@ async def import_batch_rejections(
 async def factory_metadata(session: AsyncSession = Depends(get_session)) -> dict:
     await factory_import.lock_factory(session)
     return await factory_import.dataset_metadata(session)
+
+
+@app.get("/api/factory/readiness", dependencies=[Depends(require_api_access)])
+async def factory_readiness_report(session: AsyncSession = Depends(get_session)) -> dict:
+    """Read-only input coverage and consistency review for the current factory snapshot."""
+    await factory_import.lock_factory(session)
+    resources = list((await session.scalars(select(Resource).order_by(Resource.id))).all())
+    parts = list((await session.scalars(select(Part).order_by(Part.sku_code))).all())
+    orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.wo_number))).all())
+    metadata = await factory_import.dataset_metadata(session)
+    return factory_readiness(resources, parts, orders, metadata["dataset_type"])
 
 
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
