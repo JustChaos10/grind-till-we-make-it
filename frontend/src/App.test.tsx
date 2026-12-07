@@ -10,7 +10,7 @@ const emptyBoard = {
   active_bottleneck_alerts: [],
 }
 
-function mockApi(datasetType = 'empty', seedSafe = true) {
+function mockApi(datasetType = 'empty', seedSafe = true, datasetProfile?: string) {
   const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input)
     const body = path.endsWith('/api/flow-board')
@@ -18,7 +18,7 @@ function mockApi(datasetType = 'empty', seedSafe = true) {
       : path.endsWith('/api/catalog')
         ? { resources: [], work_orders: [] }
         : path.endsWith('/api/factory/metadata')
-          ? { dataset_type: datasetType, seed_safe: seedSafe }
+          ? { dataset_type: datasetType, dataset_profile: datasetProfile, seed_safe: seedSafe }
           : { message: 'Synthetic demo data loaded' }
     return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
   })
@@ -109,6 +109,14 @@ afterEach(() => {
 })
 
 describe('frontend data states', () => {
+  it('labels the compact synthetic metal-injection scenario and discloses its assumptions', async () => {
+    mockApi('synthetic', false, 'compact')
+    render(<App />)
+
+    expect(await screen.findByText('Synthetic MIM scenario · assumed values · no live ERP')).toBeVisible()
+    expect(screen.getByText(/not Indo MIM production records or validated machine settings/)).toBeVisible()
+  })
+
   it('keeps a populated workspace readable without offering scheduling to a reviewer', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _options?: RequestInit) => {

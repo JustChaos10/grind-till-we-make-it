@@ -117,7 +117,7 @@ function App() {
     factoryMetadata?.seed_safe === true
   const datasetLabel =
     factoryMetadata?.dataset_type === 'synthetic' && factoryMetadata.dataset_profile === 'compact'
-      ? 'Synthetic demo data · compact profile'
+      ? 'Synthetic MIM scenario · assumed values'
       : ((factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data')
   const [page, setPage] = useState<Page>(pageFromHash)
   const destinationHeading = useRef<HTMLHeadingElement>(null)
@@ -814,6 +814,17 @@ function App() {
         </header>
         <div className="page-content">
           {hasWorkspaceLinks && <WorkspaceSwitcher />}
+          {factoryMetadata?.dataset_type === 'synthetic' &&
+            factoryMetadata.dataset_profile === 'compact' && (
+              <aside className="demo-assumption-note" role="note">
+                <b>Synthetic MIM-style demonstration</b>
+                <span>
+                  Work orders, alloy recipes, processing times, capacities, due dates and outages are
+                  illustrative assumptions. They are not Indo MIM production records or validated
+                  machine settings.
+                </span>
+              </aside>
+            )}
           {readOnly && (
             <div className="trust-note">
               <ShieldCheck size={16} aria-hidden="true" />

@@ -23,7 +23,7 @@ The API is at `http://127.0.0.1:8000`; interactive docs are at `/docs`. SQLite i
 
 Use the [PowerShell review commands](frontend/docs/FRONTEND_IMPLEMENTATION_HANDOFF.md#local-run-commands-powershell) to start the frontend with an isolated database and seeding disabled. The [CEO walkthrough](docs/CEO_DEMO.md) explains what to show once the backend owner has prepared approved historical factory records.
 
-### Optional synthetic demo
+### Optional synthetic MIM-style demo
 
 Use a dedicated demo database so loading synthetic factory records cannot replace `indoflow.db`:
 
@@ -63,7 +63,29 @@ Two synthetic profiles exist. Both use the neutral plant labels `Plant-A` and `P
 
 `GET /api/factory/metadata` reports the loaded profile as `dataset_profile`.
 
+The browser demo labels this as a **synthetic MIM-style scenario** and states that its work orders, alloy recipes, processing times, capacities, due dates and outages are assumptions. The values are not Indo MIM records or calibrated process settings. Use the flow board and scenario lab to demonstrate constraint handling and trade-offs, not savings claims.
+
 **The seed endpoint deletes existing factory and schedule rows before inserting synthetic demo data. It is disabled in production by default. Never enable it on a production database containing real data.**
+
+### Public benchmark suite
+
+The runner compares FIFO with all four IndoFlow objectives and independently validates each returned schedule. It supports two public sources that exercise different parts of the product:
+
+- [Mendeley injection-molding production data](https://data.mendeley.com/datasets/gtnb4j7bfx/1), CC BY 4.0. This is measured plastic injection-molding production, not MIM. It has cycle, cavity, output and reject observations, but no customer due dates, complete route or setup records. The runner therefore models only Molding and lists its due-date, priority and machine-eligibility assumptions in the report.
+- [Zenodo real industrial textile scheduling instance](https://zenodo.org/records/15487235). This tests due dates, processing times and family changes on a single stage. IndoFlow uses the maximum observed setup value for every family change because the source has a pair-specific setup matrix and the current machine model has one fixed setup duration.
+
+Download the source files from their records; raw datasets are not stored in this repository. On Windows, install `openpyxl` for the Mendeley workbook. The textile adapter uses the built-in `tar.exe` command.
+
+```powershell
+python -m pip install openpyxl
+python scripts/run_public_benchmarks.py `
+  --injection-xlsx C:\data\injection-molding-production.xlsx `
+  --textile-rar C:\data\textile-dataset.rar `
+  --time-limit-seconds 3 `
+  --output benchmarks\latest-report.json
+```
+
+The checked-in [`latest-report.json`](benchmarks/latest-report.json) records one reproducible run, including each source checksum, observed counts, assumptions, solver status, business metrics and independent validation receipt. In that run, the plastic injection on-time profile tied FIFO at 12 late orders; the due-date profile had fewer weighted late hours but one more late order. The textile fallback reduced weighted tardiness versus FIFO but increased late jobs from 82 to 87. All reported schedules passed independent validation. These mixed results are useful trade-off evidence, not an across-the-board improvement claim or evidence of Indo MIM performance. Check solver status (`OPTIMAL` versus a feasible/fallback result) before treating any plan as proven best.
 
 ## API
 

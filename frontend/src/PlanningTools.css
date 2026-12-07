@@ -169,6 +169,23 @@
   margin: 0;
 }
 
+.objective-winners {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  margin: 0;
+  padding: 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-muted, #f5f7f8);
+  color: var(--text-secondary);
+  font-size: 0.8125rem;
+}
+
+.objective-winners b {
+  color: var(--ink);
+}
+
 .decision-log {
   margin: 0 0 1rem;
   padding-left: 1.25rem;

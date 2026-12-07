@@ -85,6 +85,22 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
               />
             </label>
           )}
+          {kind === 'erp' && (
+            <div className="admin-import-guidance">
+              <p>
+                Preview checks this CSV against the current factory data and saves nothing. Apply
+                stays locked until you review a fresh preview and confirm.
+              </p>
+              <p>
+                Required headers: <code>wo_number, sku_code, plant, segment, alloy_family,
+                quantity, due_date_hours, current_stage</code>.
+              </p>
+              <a href="/erp-import-template.csv" download>
+                Download header-only CSV template
+              </a>
+              <small>UTF-8 CSV · 5 MiB maximum · up to 10,000 rows</small>
+            </div>
+          )}
           {kind !== 'feed' && kind !== 'shift' && (
             <label>
               Source timestamp with UTC offset
@@ -134,6 +150,35 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
           </p>
         )}
       </Feedback>
+      {kind === 'erp' && previewed && action.result && (
+        <div className="admin-import-preview" aria-label="ERP CSV preview results">
+          <b>
+            {action.result.accepted ?? 0} rows passed · {action.result.rejected ?? 0} rows need
+            fixes
+          </b>
+          <p>
+            {action.result.rejected
+              ? 'Rejected rows will not be imported. Correct the listed CSV row numbers and preview the revised file.'
+              : 'No rejected rows. The preview has not changed factory data.'}
+          </p>
+          {action.result.rejected_rows && action.result.rejected_rows.length > 0 && (
+            <ul>
+              {action.result.rejected_rows.slice(0, 10).map((row, index) => (
+                <li key={`${row.row}-${row.work_order_id ?? index}`}>
+                  CSV row {row.row}
+                  {row.work_order_id ? ` (${row.work_order_id})` : ''}: {row.errors.join('; ')}
+                </li>
+              ))}
+            </ul>
+          )}
+          {(action.result.rejected_rows?.length ?? 0) > 10 && (
+            <small>
+              Showing 10 of {action.result.rejected_rows?.length} rejected rows; open Result details
+              below for the complete report.
+            </small>
+          )}
+        </div>
+      )}
       {action.result && <ResultDetails value={action.result} />}
     </section>
   )

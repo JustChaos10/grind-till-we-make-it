@@ -1,0 +1,1 @@
+wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,part_name,sintering_recipe_id,process_route,priority,wip_age_hours,requires_machining,tool_id,molding_cycle_mins,debinding_cycle_mins,sintering_cycle_mins,cnc_machining_cycle_mins,finishing_cycle_mins

@@ -868,6 +868,21 @@ a {
   color: #48694f;
   font-size: var(--font-size-compact);
 }
+.demo-assumption-note {
+  display: grid;
+  gap: 4px;
+  margin-bottom: var(--space-3);
+  padding: 10px 12px;
+  border: 1px solid #e7d8ad;
+  border-radius: 8px;
+  background: #fff9e8;
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+  line-height: 1.5;
+}
+.demo-assumption-note b {
+  color: #775b17;
+}
 .page-footer {
   display: flex;
   justify-content: space-between;

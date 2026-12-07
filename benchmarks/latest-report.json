@@ -1,0 +1,282 @@
+{
+  "benchmark_command": "scripts/run_public_benchmarks.py",
+  "benchmarks": [
+    {
+      "assumptions": [
+        "All selected-day orders are available at model hour zero.",
+        "Every order is assigned the scenario due date 24 hours after model hour zero; source due dates are absent.",
+        "Priority is fixed at 3 because customer priority is absent.",
+        "Molding cycle time is the historical median seconds-per-cavity for that product.",
+        "Machine eligibility is inferred from observed product-machine pairs.",
+        "No physical mold ID, setup duration, shift calendar, outage, or downstream route is inferred.",
+        "Reject counts are reported as source observations but are not used to alter scheduled quantities."
+      ],
+      "comparison": {
+        "fifo_reference": {
+          "avg_wip_age_hours": 22.45,
+          "late_orders": 12,
+          "makespan_hours": 66.25,
+          "mode": "NAIVE_ERP",
+          "objective_value": null,
+          "operations": 35,
+          "solver_status": null,
+          "validation": {
+            "operations_checked": 35,
+            "orders_checked": 35,
+            "passed": true,
+            "rule_families_checked": [
+              "structure",
+              "qualifications",
+              "durations",
+              "routes_precedence",
+              "machine_conflicts"
+            ]
+          },
+          "weighted_tardiness_hours": 540.0
+        },
+        "objectives": {
+          "balanced": {
+            "avg_wip_age_hours": 22.5,
+            "late_orders": 13,
+            "makespan_hours": 55.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 2004580,
+            "operations": 35,
+            "solver_status": "FEASIBLE",
+            "validation": {
+              "operations_checked": 35,
+              "orders_checked": 35,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 492.0
+          },
+          "due_dates": {
+            "avg_wip_age_hours": 21.94,
+            "late_orders": 13,
+            "makespan_hours": 55.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 7803272,
+            "operations": 35,
+            "solver_status": "FEASIBLE",
+            "validation": {
+              "operations_checked": 35,
+              "orders_checked": 35,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 486.0
+          },
+          "earlier_completion": {
+            "avg_wip_age_hours": 22.13,
+            "late_orders": 13,
+            "makespan_hours": 53.5,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 620680,
+            "operations": 35,
+            "solver_status": "FEASIBLE",
+            "validation": {
+              "operations_checked": 35,
+              "orders_checked": 35,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 493.5
+          },
+          "on_time_delivery": {
+            "avg_wip_age_hours": 22.45,
+            "late_orders": 12,
+            "makespan_hours": 66.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 12,
+            "operations": 35,
+            "solver_status": "OPTIMAL",
+            "validation": {
+              "operations_checked": 35,
+              "orders_checked": 35,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 540.0
+          }
+        }
+      },
+      "dataset": "Industrial plastic injection molding production orders",
+      "file_sha256": "b231af5d49c0a258b5625d6e2ab2c324c233017c5c010e326a3ca485387ecc9f",
+      "license": "CC BY 4.0; cite the dataset creator",
+      "model_scope": "Molding only; this dataset is plastic injection molding, not metal injection molding.",
+      "observed": {
+        "cohort_date": "2023-11-30",
+        "cohort_orders": 35,
+        "cohort_reject_rate_pct": 5.277,
+        "cohort_rejects": 5448,
+        "cohort_units": 103248,
+        "historical_injection_machines": 11,
+        "historical_products": 210,
+        "valid_injection_rows_in_source": 4494
+      },
+      "source": "https://data.mendeley.com/datasets/gtnb4j7bfx/1"
+    },
+    {
+      "assumptions": [
+        "The source processing times and due-date numbers are converted from minutes to model hours.",
+        "The source weight field is not interpreted as production quantity; each job is one scheduling unit.",
+        "Family-change setup is set to 5 minutes for every change, the maximum observed family-pair value, because this model supports one setup value per machine rather than the source's direction-specific matrix.",
+        "No shifts, outages, or other manufacturing stages are added."
+      ],
+      "comparison": {
+        "fifo_reference": {
+          "avg_wip_age_hours": 3.38,
+          "late_orders": 82,
+          "makespan_hours": 6.5,
+          "mode": "NAIVE_ERP",
+          "objective_value": null,
+          "operations": 100,
+          "solver_status": null,
+          "validation": {
+            "operations_checked": 100,
+            "orders_checked": 100,
+            "passed": true,
+            "rule_families_checked": [
+              "structure",
+              "qualifications",
+              "durations",
+              "routes_precedence",
+              "machine_conflicts"
+            ]
+          },
+          "weighted_tardiness_hours": 201.0
+        },
+        "objectives": {
+          "balanced": {
+            "avg_wip_age_hours": 3.17,
+            "late_orders": 87,
+            "makespan_hours": 6.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 645614,
+            "operations": 100,
+            "solver_status": "HEURISTIC_SCALE_FALLBACK",
+            "validation": {
+              "operations_checked": 100,
+              "orders_checked": 100,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 169.02
+          },
+          "due_dates": {
+            "avg_wip_age_hours": 3.17,
+            "late_orders": 87,
+            "makespan_hours": 6.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 2552614,
+            "operations": 100,
+            "solver_status": "HEURISTIC_SCALE_FALLBACK",
+            "validation": {
+              "operations_checked": 100,
+              "orders_checked": 100,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 169.02
+          },
+          "earlier_completion": {
+            "avg_wip_age_hours": 3.17,
+            "late_orders": 87,
+            "makespan_hours": 6.25,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 201070,
+            "operations": 100,
+            "solver_status": "HEURISTIC_SCALE_FALLBACK",
+            "validation": {
+              "operations_checked": 100,
+              "orders_checked": 100,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 169.02
+          },
+          "on_time_delivery": {
+            "avg_wip_age_hours": 3.38,
+            "late_orders": 82,
+            "makespan_hours": 6.5,
+            "mode": "INDOFLOW_OPTIMIZED",
+            "objective_value": 78,
+            "operations": 100,
+            "solver_status": "HEURISTIC_SCALE_FALLBACK",
+            "validation": {
+              "operations_checked": 100,
+              "orders_checked": 100,
+              "passed": true,
+              "rule_families_checked": [
+                "structure",
+                "qualifications",
+                "durations",
+                "routes_precedence",
+                "machine_conflicts"
+              ]
+            },
+            "weighted_tardiness_hours": 201.0
+          }
+        }
+      },
+      "dataset": "Real industrial textile scheduling instance (adapted one-stage model)",
+      "file_md5": "64008b541a8207b2ad04d985bfc6d7aa",
+      "model_scope": "One-stage Finishing schedule; not MIM.",
+      "observed": {
+        "families": 5,
+        "jobs": 100,
+        "machines": 10
+      },
+      "source": "https://zenodo.org/records/15487235"
+    }
+  ],
+  "environment": {
+    "ortools": "9.15.6755",
+    "python": "3.14.2"
+  },
+  "report_version": 1,
+  "time_limit_seconds_per_objective": 3.0
+}

@@ -37,6 +37,21 @@ export function ObjectiveCompare({ disabled }: { disabled: boolean }) {
     }
   }
 
+  const bestValue = (key: 'late_orders' | 'weighted_tardiness_hours') => {
+    if (!result) return null
+    const values = result.options
+      .map((option) => ({ option, value: option.metrics[key] }))
+      .filter((row): row is { option: (typeof result.options)[number]; value: number } =>
+        typeof row.value === 'number' && Number.isFinite(row.value),
+      )
+    if (values.length === 0) return null
+    const value = Math.min(...values.map((row) => row.value))
+    const profiles = values
+      .filter((row) => row.value === value)
+      .map((row) => objectiveLabels[row.option.profile as ObjectiveProfile] ?? row.option.profile)
+    return { value, profiles }
+  }
+
   return (
     <section className="panel planning-tool" aria-labelledby="objective-compare-heading">
       <div className="panel-heading">
@@ -105,11 +120,31 @@ export function ObjectiveCompare({ disabled }: { disabled: boolean }) {
           </div>
           <p className="planning-note">
             {result.distinct_plans === 1
-              ? 'All three objectives produced the same plan on this data.'
-              : `The three objectives produced ${result.distinct_plans} different plans.`}{' '}
+              ? `All ${result.options.length} objectives produced the same plan on this data.`
+              : `${result.options.length} objectives produced ${result.distinct_plans} different plans.`}{' '}
             Lower is better for lateness, span and WIP age; higher is better for completions and
             batch fill. Values are model results, not measurements.
           </p>
+          {(bestValue('late_orders') || bestValue('weighted_tardiness_hours')) && (
+            <p className="objective-winners" role="status">
+              {bestValue('late_orders') && (
+                <span>
+                  Fewest projected late orders this run:{' '}
+                  <b>{bestValue('late_orders')?.profiles.join(', ')}</b> (
+                  {fmt(bestValue('late_orders')?.value)}).
+                </span>
+              )}{' '}
+              {bestValue('weighted_tardiness_hours') && (
+                <span>
+                  Lowest priority-weighted delay this run:{' '}
+                  <b>{bestValue('weighted_tardiness_hours')?.profiles.join(', ')}</b> (
+                  {fmt(bestValue('weighted_tardiness_hours')?.value)} h).
+                </span>
+              )}{' '}
+              These are separate goals; a result is proven optimal only when its method says
+              OPTIMAL.
+            </p>
+          )}
         </>
       )}
     </section>

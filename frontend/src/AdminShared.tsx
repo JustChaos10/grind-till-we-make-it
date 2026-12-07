@@ -9,6 +9,8 @@ export type AdminResult = {
   total?: number
   has_more?: boolean
   items?: unknown[]
+  accepted?: number
+  rejected_rows?: { row: number; work_order_id?: string | null; errors: string[] }[]
 }
 
 export type ScheduleExpirationResult = AdminResult & {

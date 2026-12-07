@@ -128,8 +128,15 @@ const objectives: ObjectiveComparisonResponse = {
       objective_value: 3,
       plan_fingerprint: 'b',
     },
+    {
+      profile: 'on_time_delivery',
+      metrics: { late_orders: 12, weighted_tardiness_hours: 1400 },
+      solver_status: 'OPTIMAL',
+      objective_value: 12,
+      plan_fingerprint: 'c',
+    },
   ],
-  distinct_plans: 2,
+  distinct_plans: 3,
 }
 
 it('compares the solver objectives side by side', async () => {
@@ -149,10 +156,14 @@ it('compares the solver objectives side by side', async () => {
     'Balanced',
     'Prioritize due dates',
     'Prioritize earlier completion',
+    'Maximize on-time orders',
   ])
-  expect(within(table).getByRole('row', { name: /Late orders/ })).toHaveTextContent('12151316')
+  expect(within(table).getByRole('row', { name: /Late orders/ })).toHaveTextContent('1215131612')
   expect(within(table).getByRole('row', { name: /Schedule span/ })).toHaveTextContent('————')
-  expect(screen.getByText(/produced 2 different plans/)).toBeInTheDocument()
+  expect(screen.getByText(/4 objectives produced 3 different plans/)).toBeInTheDocument()
+  expect(screen.getByText(/Fewest projected late orders this run:/)).toHaveTextContent(
+    'Maximize on-time orders (12)',
+  )
 })
 
 it('lists recorded decisions and records a new one with its reason', async () => {

@@ -100,12 +100,22 @@ it('checks the fleet and docks for a saved schedule and clears stale results', a
 it('requires a fresh ERP preview and confirmation, then opens the applied batch report', async () => {
   const request = vi.mocked(api)
   request
-    .mockResolvedValueOnce({ created: 2, rejected: 1 })
+    .mockResolvedValueOnce({
+      accepted: 2,
+      created: 2,
+      rejected: 1,
+      rejected_rows: [{ row: 4, work_order_id: 'BAD-4', errors: ['unknown SKU; check sku_code'] }],
+    })
     .mockResolvedValueOnce({ created: 2, rejected: 1 })
     .mockResolvedValueOnce({ batch_id: 'erp-batch', created: 2, rejected: 1 })
     .mockResolvedValueOnce({ total: 1, items: [{ line: 4, reason: 'Unknown SKU' }] })
   render(<Admin />)
   const file = new File(['order_id\nA'], 'orders.csv', { type: 'text/csv' })
+  expect(screen.getByText(/Preview checks this CSV against the current factory data and saves nothing/)).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Download header-only CSV template' })).toHaveAttribute(
+    'href',
+    '/erp-import-template.csv',
+  )
   fireEvent.change(screen.getByLabelText('Source file'), { target: { files: [file] } })
   const timestamp = screen.getByRole('textbox', { name: /source timestamp/i })
   fireEvent.change(timestamp, { target: { value: '2026-01-02T08:00:00Z' } })
@@ -114,6 +124,7 @@ it('requires a fresh ERP preview and confirmation, then opens the applied batch 
   expect(approve).toBeDisabled()
   fireEvent.click(screen.getByRole('button', { name: 'Preview import' }))
   await screen.findByText(/Preview ready/)
+  expect(screen.getByText(/CSV row 4 \(BAD-4\): unknown SKU; check sku_code/)).toBeVisible()
   fireEvent.click(approve)
   expect(apply).toBeEnabled()
   fireEvent.change(timestamp, { target: { value: '2026-01-02T09:00:00Z' } })
