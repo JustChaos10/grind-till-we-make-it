@@ -1,29 +1,33 @@
-"""FastAPI entry point for the read-only IndoFlow scheduling service."""
+"""FastAPI entry point for IndoFlow production planning and execution evidence."""
 
 from __future__ import annotations
 
 import asyncio
 from contextlib import asynccontextmanager
 import csv
+from datetime import datetime, timedelta, timezone
+import hashlib
 import hmac
 import io
+import json
 import math
 import os
 import logging
 import uuid
-from datetime import datetime, timezone
+from typing import Literal
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.exc import IntegrityError
 
 from baseline import schedule as run_baseline
 from database import get_session, init_db
 from domain import ALLOYS, SEGMENTS, OrderSpec, STAGES
 from factory_validation import FactoryDataError, validate_factory_data
-from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import Part, ProductionEvent, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 from seed import RECIPES, seed_database
 from solver import SchedulingError, solve as run_solver
 from validator import ScheduleValidationError, validate_schedule_rows
@@ -90,6 +94,57 @@ class PromiseRequest(StrictModel):
     time_limit_seconds: float = Field(default=1.0, ge=0.1, le=5.0)
 
 
+class InspectionReading(StrictModel):
+    characteristic: str = Field(min_length=1, max_length=120)
+    measured_value: float = Field(allow_inf_nan=False)
+    unit: str = Field(min_length=1, max_length=24)
+    nominal_value: float | None = Field(default=None, allow_inf_nan=False)
+    lower_limit: float | None = Field(default=None, allow_inf_nan=False)
+    upper_limit: float | None = Field(default=None, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_recorded_limits(self):
+        if self.lower_limit is not None and self.upper_limit is not None and self.lower_limit > self.upper_limit:
+            raise ValueError("lower_limit must not exceed upper_limit")
+        return self
+
+
+class ProductionEventInput(StrictModel):
+    source: str = Field(min_length=1, max_length=80)
+    external_event_id: str = Field(min_length=1, max_length=128)
+    wo_number: str = Field(min_length=1, max_length=40)
+    stage: str = Field(min_length=1, max_length=32)
+    event_type: Literal["STARTED", "COMPLETED", "BLOCKED", "QUALITY_HOLD", "QUALITY_RELEASED", "INSPECTION_RECORDED"]
+    event_at: datetime
+    resource_id: str | None = Field(default=None, max_length=80)
+    lot_id: str | None = Field(default=None, max_length=100)
+    batch_id: str | None = Field(default=None, max_length=100)
+    quantity: int | None = Field(default=None, ge=1, le=1_000_000)
+    readings: list[InspectionReading] = Field(default_factory=list, max_length=50)
+
+    @field_validator("event_at", mode="before")
+    @classmethod
+    def parse_rfc3339_event_time(cls, value):
+        if isinstance(value, str):
+            try:
+                return datetime.fromisoformat(value.replace("Z", "+00:00"))
+            except ValueError as exc:
+                raise ValueError("event_at must be an ISO 8601 timestamp") from exc
+        return value
+
+    @model_validator(mode="after")
+    def require_timezone_and_inspection_readings(self):
+        if self.event_at.tzinfo is None or self.event_at.utcoffset() is None:
+            raise ValueError("event_at must include a timezone offset, for example 2026-12-07T10:30:00Z")
+        if self.event_type == "INSPECTION_RECORDED" and not self.readings:
+            raise ValueError("INSPECTION_RECORDED requires at least one measurement reading")
+        return self
+
+
+class ProductionEventBatch(StrictModel):
+    events: list[ProductionEventInput] = Field(min_length=1, max_length=200)
+
+
 class ScenarioRequest(StrictModel):
     down_resource_ids: list[str] = Field(default_factory=list)
     rush_order_ids: list[str] = Field(default_factory=list)
@@ -102,9 +157,10 @@ app = FastAPI(
     version="1.0.0",
     lifespan=lifespan,
     description=(
-        "Read-only production scheduling and WIP bottleneck optimization for "
-        "the Hoskote and Doddaballapura MIM plants. Schedule runs are stored; "
-        "work orders and shop-floor state are never changed by optimization."
+        "Production scheduling, WIP bottleneck optimization, and append-only "
+        "execution evidence for MIM operations. Schedule runs and normalized "
+        "production events are stored; optimization and event imports do not "
+        "mutate source work-order or shop-floor state."
     ),
 )
 bearer_scheme = HTTPBearer(auto_error=False)
@@ -491,6 +547,254 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     }
 
 
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _iso_utc(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return _utc_datetime(value).isoformat().replace("+00:00", "Z")
+
+
+def _event_payload_hash(event: ProductionEventInput, work_order_id: str) -> str:
+    payload = {
+        "source": event.source,
+        "external_event_id": event.external_event_id,
+        "work_order_id": work_order_id,
+        "stage": event.stage,
+        "event_type": event.event_type,
+        "event_at": _utc_datetime(event.event_at).isoformat(),
+        "resource_id": event.resource_id,
+        "lot_id": event.lot_id,
+        "batch_id": event.batch_id,
+        "quantity": event.quantity,
+        "readings": [reading.model_dump(mode="json") for reading in event.readings],
+    }
+    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+@app.post("/api/import/production-events", dependencies=[Depends(require_admin)])
+async def import_production_events(
+    request: ProductionEventBatch,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Append normalized ERP/MES events; identical source events are safe to retry."""
+    orders = list((await session.scalars(select(WorkOrder))).all())
+    order_by_number = {order.wo_number.casefold(): order for order in orders}
+    parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
+    resources = {resource.id: resource for resource in (await session.scalars(select(Resource))).all()}
+    route_by_order: dict[str, tuple[str, ...]] = {}
+    staged: dict[tuple[str, str], ProductionEvent] = {}
+    new_rows: list[ProductionEvent] = []
+    duplicate_count = 0
+    received_at = datetime.now(timezone.utc)
+
+    existing = list((await session.scalars(select(ProductionEvent).where(
+        ProductionEvent.source.in_({event.source for event in request.events}),
+        ProductionEvent.external_event_id.in_({event.external_event_id for event in request.events}),
+    ))).all())
+    existing_by_key = {(event.source, event.external_event_id): event for event in existing}
+
+    for index, event in enumerate(request.events, start=1):
+        if _utc_datetime(event.event_at) > received_at + timedelta(minutes=5):
+            raise HTTPException(status_code=422, detail=f"Event {index}: event_at is more than five minutes in the future; check the source system clock.")
+        key = (event.source, event.external_event_id)
+        order = order_by_number.get(event.wo_number.strip().casefold())
+        if order is None:
+            raise HTTPException(status_code=422, detail=f"Event {index}: unknown wo_number '{event.wo_number}'.")
+        part = parts.get(order.part_id)
+        if part is None:
+            raise HTTPException(status_code=409, detail=f"Event {index}: work order '{order.wo_number}' references a missing part master.")
+        if order.id not in route_by_order:
+            route_by_order[order.id] = tuple(part.process_route) if part.process_route else tuple(
+                stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
+            )
+        if event.stage not in route_by_order[order.id]:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Event {index}: stage '{event.stage}' is not in the registered route for '{order.wo_number}'.",
+            )
+        if event.resource_id:
+            resource = resources.get(event.resource_id)
+            if resource is None:
+                raise HTTPException(status_code=422, detail=f"Event {index}: unknown resource_id '{event.resource_id}'.")
+            if resource.stage != event.stage:
+                raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' is not a {event.stage} resource.")
+            if order.plant and resource.plant != order.plant:
+                raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' belongs to another plant.")
+        if event.quantity is not None and event.quantity > order.quantity:
+            raise HTTPException(
+                status_code=422,
+                detail=f"Event {index}: quantity {event.quantity} exceeds work-order quantity {order.quantity}.",
+            )
+
+        fingerprint = _event_payload_hash(event, order.id)
+        prior = staged.get(key) or existing_by_key.get(key)
+        if prior is not None:
+            if prior.payload_hash != fingerprint:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"Event {index}: source '{event.source}' already used external_event_id '{event.external_event_id}' with different content.",
+                )
+            duplicate_count += 1
+            continue
+
+        row = ProductionEvent(
+            id=f"pe-{uuid.uuid4().hex}",
+            source=event.source,
+            external_event_id=event.external_event_id,
+            payload_hash=fingerprint,
+            work_order_id=order.id,
+            stage=event.stage,
+            event_type=event.event_type,
+            event_at=_utc_datetime(event.event_at),
+            received_at=received_at,
+            resource_id=event.resource_id,
+            lot_id=event.lot_id,
+            batch_id=event.batch_id,
+            quantity=event.quantity,
+            readings=[reading.model_dump(mode="json") for reading in event.readings],
+        )
+        staged[key] = row
+        new_rows.append(row)
+
+    session.add_all(new_rows)
+    try:
+        await session.commit()
+    except IntegrityError as exc:
+        await session.rollback()
+        raise HTTPException(status_code=409, detail="Production event identity was inserted concurrently; retry the same batch safely.") from exc
+
+    return {
+        "accepted_count": len(new_rows),
+        "duplicate_count": duplicate_count,
+        "event_ids": [row.id for row in new_rows],
+        "work_order_state_changed": False,
+    }
+
+
+@app.get("/api/work-orders/{wo_number}/traceability", dependencies=[Depends(require_api_access)])
+async def work_order_traceability(
+    wo_number: str,
+    session: AsyncSession = Depends(get_session),
+) -> dict:
+    """Show the latest saved plan alongside immutable observed production events."""
+    order = await session.scalar(select(WorkOrder).where(WorkOrder.wo_number == wo_number))
+    if order is None:
+        raise HTTPException(status_code=404, detail=f"Unknown work order '{wo_number}'.")
+    part = await session.get(Part, order.part_id)
+    if part is None:
+        raise HTTPException(status_code=409, detail="Work order references a missing part master.")
+    route = tuple(part.process_route) if part.process_route else tuple(
+        stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
+    )
+    events = list((await session.scalars(
+        select(ProductionEvent)
+        .where(ProductionEvent.work_order_id == order.id)
+        .order_by(ProductionEvent.event_at, ProductionEvent.id)
+    )).all())
+    resource_rows = list((await session.scalars(select(Resource))).all())
+    resource_by_id = {resource.id: resource for resource in resource_rows}
+    latest_schedule = await session.scalar(
+        select(ScheduleVersion)
+        .where(ScheduleVersion.mode == "INDOFLOW_OPTIMIZED")
+        .order_by(ScheduleVersion.created_at.desc())
+        .limit(1)
+    )
+
+    planned_operations = []
+    if latest_schedule is not None:
+        operations = list((await session.scalars(
+            select(ScheduledOperation)
+            .where(
+                ScheduledOperation.schedule_version_id == latest_schedule.id,
+                ScheduledOperation.work_order_id == order.id,
+            )
+            .order_by(ScheduledOperation.start_hour, ScheduledOperation.stage)
+        )).all())
+        origin = _utc_datetime(latest_schedule.planning_origin_at) if latest_schedule.planning_origin_at else None
+        for operation in operations:
+            stage_events = [event for event in events if event.stage == operation.stage]
+            started = [event for event in stage_events if event.event_type == "STARTED"]
+            completed = [event for event in stage_events if event.event_type == "COMPLETED"]
+            latest_stage_event = max(stage_events, key=lambda event: (_utc_datetime(event.event_at), event.id), default=None)
+            planned_start = origin + timedelta(hours=operation.start_hour) if origin else None
+            planned_end = origin + timedelta(hours=operation.end_hour) if origin else None
+            actual_start = min((_utc_datetime(event.event_at) for event in started), default=None)
+            actual_end = max((_utc_datetime(event.event_at) for event in completed), default=None)
+            planned_operations.append({
+                "stage": operation.stage,
+                "resource_id": operation.resource_id,
+                "resource_name": resource_by_id[operation.resource_id].name if operation.resource_id in resource_by_id else None,
+                "batch_id": operation.batch_id,
+                "planned_start_hour": operation.start_hour,
+                "planned_end_hour": operation.end_hour,
+                "planned_start_at": _iso_utc(planned_start),
+                "planned_end_at": _iso_utc(planned_end),
+                "actual_start_at": _iso_utc(actual_start),
+                "actual_completion_at": _iso_utc(actual_end),
+                "start_variance_hours": round((actual_start - planned_start).total_seconds() / 3600, 2) if actual_start and planned_start else None,
+                "completion_variance_hours": round((actual_end - planned_end).total_seconds() / 3600, 2) if actual_end and planned_end else None,
+                "latest_observed_event": latest_stage_event.event_type if latest_stage_event else None,
+                "execution_evidence": "OBSERVED" if stage_events else "NO_EVENTS_REPORTED",
+            })
+
+    quality_events = [event for event in events if event.event_type in ("QUALITY_HOLD", "QUALITY_RELEASED")]
+    latest_quality_event = quality_events[-1] if quality_events else None
+    if latest_quality_event and latest_quality_event.event_type == "QUALITY_HOLD":
+        quality_disposition = "QUALITY_HOLD_RECORDED"
+    elif latest_quality_event and latest_quality_event.event_type == "QUALITY_RELEASED":
+        quality_disposition = "QUALITY_RELEASE_EVENT_RECORDED"
+    elif any(event.event_type == "INSPECTION_RECORDED" for event in events):
+        quality_disposition = "INSPECTION_EVIDENCE_RECORDED_NO_DISPOSITION"
+    else:
+        quality_disposition = "NO_QUALITY_EVENT_RECORDED"
+
+    return {
+        "work_order": {
+            "id": order.id,
+            "wo_number": order.wo_number,
+            "sku_code": part.sku_code,
+            "part_name": part.name,
+            "plant": order.plant,
+            "quantity": order.quantity,
+            "status": order.status,
+            "current_stage": order.current_stage,
+            "due_date_hours": order.due_date_hours,
+            "alloy_family": part.alloy_family,
+            "sintering_recipe_id": part.sintering_recipe_id,
+            "tool_id": part.tool_id,
+            "process_route": list(route),
+        },
+        "schedule": {
+            "schedule_version_id": latest_schedule.id if latest_schedule else None,
+            "planning_origin_at": _iso_utc(latest_schedule.planning_origin_at) if latest_schedule else None,
+            "operations": planned_operations,
+        },
+        "events": [{
+            "id": event.id,
+            "source": event.source,
+            "external_event_id": event.external_event_id,
+            "event_type": event.event_type,
+            "stage": event.stage,
+            "event_at": _iso_utc(event.event_at),
+            "received_at": _iso_utc(event.received_at),
+            "resource_id": event.resource_id,
+            "resource_name": resource_by_id[event.resource_id].name if event.resource_id in resource_by_id else None,
+            "lot_id": event.lot_id,
+            "batch_id": event.batch_id,
+            "quantity": event.quantity,
+            "readings": event.readings,
+        } for event in events],
+        "quality_disposition": quality_disposition,
+        "automatic_release": False,
+    }
+
+
 async def _load_factory(session: AsyncSession):
     resources = list((await session.scalars(select(Resource).order_by(Resource.id))).all())
     parts = list((await session.scalars(select(Part).order_by(Part.sku_code))).all())
@@ -554,11 +858,18 @@ def _why_late(result, orders: list[WorkOrder]) -> list[dict]:
     } for order_id in result.late_order_ids]
 
 
-async def _persist_schedule(session: AsyncSession, result, orders: list[WorkOrder]) -> str:
+async def _persist_schedule(
+    session: AsyncSession,
+    result,
+    orders: list[WorkOrder],
+    *,
+    planning_origin_at: datetime,
+) -> str:
     version_id = f"sv-{uuid.uuid4().hex}"
     version = ScheduleVersion(
         id=version_id,
         created_at=datetime.now(timezone.utc),
+        planning_origin_at=planning_origin_at,
         mode=result.mode,
         total_late_orders=result.metrics["late_orders"],
         avg_wip_age_hours=result.metrics["avg_wip_age_hours"],
@@ -607,6 +918,7 @@ async def optimize(
     resources, parts, work_orders = await _load_factory(session)
     specs = _order_specs(work_orders)
     part_map = {part.id: part for part in parts}
+    planning_origin_at = datetime.now(timezone.utc)
     try:
         baseline_result, optimized_result = await asyncio.gather(
             asyncio.to_thread(run_baseline, specs, resources, part_map),
@@ -616,8 +928,12 @@ async def optimize(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _validate_generated_schedule(baseline_result, specs, parts, resources)
     _validate_generated_schedule(optimized_result, specs, parts, resources)
-    baseline_id = await _persist_schedule(session, baseline_result, work_orders)
-    optimized_id = await _persist_schedule(session, optimized_result, work_orders)
+    baseline_id = await _persist_schedule(
+        session, baseline_result, work_orders, planning_origin_at=planning_origin_at
+    )
+    optimized_id = await _persist_schedule(
+        session, optimized_result, work_orders, planning_origin_at=planning_origin_at
+    )
     await session.commit()
 
     comparison = {

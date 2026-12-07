@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sqlite3
+from datetime import datetime, timedelta, timezone
 
 
 def test_health_and_seed_are_repeatable(client):
@@ -29,6 +30,10 @@ def test_configured_api_token_and_seed_admin_token(client, monkeypatch):
     assert client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1},
                        headers={"Authorization": "Bearer test-admin-token"}).status_code == 401
     assert client.post("/api/seed", headers={"Authorization": "Bearer test-api-token"}).status_code == 403
+    assert client.post(
+        "/api/import/production-events", json={"events": []},
+        headers={"Authorization": "Bearer test-api-token"},
+    ).status_code == 403
     assert client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"}).status_code == 200
     monkeypatch.delenv("INDOFLOW_API_TOKEN")
     monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
@@ -149,6 +154,134 @@ def test_prospective_order_promise_rejects_unknown_part_and_plant(client):
     base_request["sku_code"] = client.get("/api/catalog").json()["work_orders"][0]["sku_code"]
     base_request["plant"] = "UNREGISTERED"
     assert client.post("/api/schedule/promise", json=base_request).status_code == 422
+
+
+def test_production_event_ledger_is_idempotent_and_traceable(client):
+    assert client.post("/api/seed").status_code == 200
+    database_path = client.app.state.database_path
+    with sqlite3.connect(database_path) as connection:
+        wo_number, plant, quantity, stage, status = connection.execute(
+            """SELECT wo_number, plant, quantity, current_stage, status FROM work_orders
+               WHERE status NOT IN ('COMPLETED', 'QUALITY_HOLD') LIMIT 1"""
+        ).fetchone()
+        resource_id = connection.execute(
+            "SELECT id FROM resources WHERE stage = ? AND plant = ? AND status = 'ACTIVE' LIMIT 1",
+            (stage, plant),
+        ).fetchone()[0]
+
+    optimized = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
+    assert optimized.status_code == 200, optimized.text
+    events = {
+        "events": [
+            {
+                "source": "sample-mes",
+                "external_event_id": "evt-start-001",
+                "wo_number": wo_number,
+                "stage": stage,
+                "event_type": "STARTED",
+                "event_at": "2026-12-07T01:00:00Z",
+                "resource_id": resource_id,
+                "lot_id": "LOT-TRACE-01",
+                "batch_id": "BATCH-TRACE-01",
+                "quantity": min(quantity, 10),
+            },
+            {
+                "source": "sample-mes",
+                "external_event_id": "evt-inspect-001",
+                "wo_number": wo_number,
+                "stage": stage,
+                "event_type": "INSPECTION_RECORDED",
+                "event_at": "2026-12-07T01:30:00Z",
+                "resource_id": resource_id,
+                "lot_id": "LOT-TRACE-01",
+                "batch_id": "BATCH-TRACE-01",
+                "quantity": min(quantity, 10),
+                "readings": [{
+                    "characteristic": "sample dimension A",
+                    "measured_value": 10.02,
+                    "unit": "mm",
+                    "nominal_value": 10.0,
+                    "lower_limit": 9.9,
+                    "upper_limit": 10.1,
+                }],
+            },
+            {
+                "source": "sample-mes",
+                "external_event_id": "evt-complete-001",
+                "wo_number": wo_number,
+                "stage": stage,
+                "event_type": "COMPLETED",
+                "event_at": "2026-12-07T02:00:00Z",
+                "resource_id": resource_id,
+                "lot_id": "LOT-TRACE-01",
+                "batch_id": "BATCH-TRACE-01",
+                "quantity": min(quantity, 10),
+            },
+        ]
+    }
+    imported = client.post("/api/import/production-events", json=events)
+    assert imported.status_code == 200, imported.text
+    assert imported.json()["accepted_count"] == 3
+    assert imported.json()["duplicate_count"] == 0
+    assert imported.json()["work_order_state_changed"] is False
+
+    replay = client.post("/api/import/production-events", json=events)
+    assert replay.status_code == 200, replay.text
+    assert replay.json()["accepted_count"] == 0
+    assert replay.json()["duplicate_count"] == 3
+
+    trace = client.get(f"/api/work-orders/{wo_number}/traceability")
+    assert trace.status_code == 200, trace.text
+    data = trace.json()
+    assert data["schedule"]["schedule_version_id"]
+    assert data["schedule"]["planning_origin_at"]
+    assert data["schedule"]["operations"]
+    stage_plan = next(item for item in data["schedule"]["operations"] if item["stage"] == stage)
+    assert stage_plan["actual_start_at"] == "2026-12-07T01:00:00Z"
+    assert stage_plan["actual_completion_at"] == "2026-12-07T02:00:00Z"
+    assert stage_plan["start_variance_hours"] is not None
+    assert len(data["events"]) == 3
+    assert data["events"][1]["readings"][0]["measured_value"] == 10.02
+    assert data["automatic_release"] is False
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute(
+            "SELECT status, current_stage FROM work_orders WHERE wo_number = ?", (wo_number,)
+        ).fetchone() == (status, stage)
+
+    conflicting = {"events": [{**events["events"][0], "quantity": min(quantity, 10) - 1}]}
+    conflict = client.post("/api/import/production-events", json=conflicting)
+    assert conflict.status_code == 409
+    assert client.post("/api/seed").status_code == 200
+    with sqlite3.connect(database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM production_events").fetchone()[0] == 0
+
+
+def test_production_event_import_validates_references_and_timezone(client):
+    assert client.post("/api/seed").status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        wo_number, stage = connection.execute(
+            "SELECT wo_number, current_stage FROM work_orders WHERE status = 'QUEUED' LIMIT 1"
+        ).fetchone()
+    event = {
+        "source": "sample-mes",
+        "external_event_id": "evt-invalid-001",
+        "wo_number": wo_number,
+        "stage": stage,
+        "event_type": "STARTED",
+        "event_at": "2026-12-07T01:00:00",
+    }
+    assert client.post("/api/import/production-events", json={"events": [event]}).status_code == 422
+    event["event_at"] = "2026-12-07T01:00:00Z"
+    valid_first = {**event, "external_event_id": "evt-valid-before-invalid"}
+    invalid_second = {**event, "external_event_id": "evt-invalid-stage", "stage": "Unregistered Stage"}
+    invalid_stage = client.post("/api/import/production-events", json={"events": [valid_first, invalid_second]})
+    assert invalid_stage.status_code == 422
+    assert client.get("/api/work-orders/NOT-A-WO/traceability").status_code == 404
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert connection.execute("SELECT COUNT(*) FROM production_events").fetchone()[0] == 0
+    event["event_at"] = (datetime.now(timezone.utc) + timedelta(hours=1)).isoformat()
+    future_timestamp = client.post("/api/import/production-events", json={"events": [event]})
+    assert future_timestamp.status_code == 422
 
 
 def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypatch):

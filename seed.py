@@ -10,7 +10,7 @@ from sqlalchemy import delete
 
 from database import SessionLocal, init_db
 from domain import ALLOYS, SEGMENTS, STAGES
-from models import Part, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
+from models import Part, ProductionEvent, Resource, ScheduleVersion, ScheduledOperation, WorkOrder
 
 SEED = 20261118
 RECIPES = {
@@ -145,7 +145,7 @@ async def seed_database() -> dict[str, int]:
     if not production:
         await init_db()
     async with SessionLocal() as session:
-        for model in (ScheduledOperation, ScheduleVersion, WorkOrder, Part, Resource):
+        for model in (ProductionEvent, ScheduledOperation, ScheduleVersion, WorkOrder, Part, Resource):
             await session.execute(delete(model))
         rng = random.Random(SEED)
         resources = make_resources()

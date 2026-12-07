@@ -14,6 +14,7 @@ import {
   Factory,
   Gauge,
   GitCompareArrows,
+  History,
   Layers3,
   Play,
   RefreshCw,
@@ -36,6 +37,7 @@ type WorkOrder = {
   id: string
   wo_number: string
   sku_code: string
+  plant: string
   stage: string
   status: string
   due_date_hours: number
@@ -61,6 +63,39 @@ type PromiseResult = {
     displaced_existing_orders: { work_order_id: string; wo_number: string; additional_lateness_hours: number }[]
     operations: Operation[]
   }
+}
+type TraceEvent = {
+  id: string
+  source: string
+  external_event_id: string
+  event_type: string
+  stage: string
+  event_at: string
+  resource_name: string | null
+  lot_id: string | null
+  batch_id: string | null
+  quantity: number | null
+  readings: { characteristic: string; measured_value: number; unit: string; nominal_value: number | null; lower_limit: number | null; upper_limit: number | null }[]
+}
+type WorkOrderTrace = {
+  work_order: {
+    id: string; wo_number: string; sku_code: string; part_name: string; plant: string; quantity: number
+    status: string; current_stage: string; due_date_hours: number; alloy_family: string
+    sintering_recipe_id: string; tool_id: string | null; process_route: string[]
+  }
+  schedule: {
+    schedule_version_id: string | null
+    planning_origin_at: string | null
+    operations: {
+      stage: string; resource_name: string | null; batch_id: string | null
+      planned_start_hour: number; planned_end_hour: number; planned_start_at: string | null; planned_end_at: string | null
+      actual_start_at: string | null; actual_completion_at: string | null; start_variance_hours: number | null
+      completion_variance_hours: number | null; latest_observed_event: string | null; execution_evidence: string
+    }[]
+  }
+  events: TraceEvent[]
+  quality_disposition: string
+  automatic_release: boolean
 }
 type Operation = {
   work_order_id: string
@@ -124,7 +159,7 @@ type Simulation = {
   gantt: Operation[]
   why_late: LateOrder[]
 }
-type Page = 'board' | 'optimizer' | 'scenario' | 'promise'
+type Page = 'board' | 'optimizer' | 'scenario' | 'promise' | 'trace'
 
 const stages = ['Molding', 'Debinding', 'Sintering', 'CNC Machining', 'Finishing']
 const stageShort: Record<string, string> = {
@@ -143,6 +178,8 @@ const stageGlyph: Record<string, string> = {
 }
 const fmt = (value: number | undefined, digits = 1) =>
   Number(value ?? 0).toLocaleString(undefined, { maximumFractionDigits: digits })
+const fmtDate = (value: string | null | undefined) =>
+  value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '—'
 
 async function api<T>(path: string, options?: RequestInit): Promise<T> {
   const response = await fetch(path, {
@@ -170,7 +207,7 @@ function App() {
   const [parts, setParts] = useState<PartOption[]>([])
   const [optimization, setOptimization] = useState<Optimization | null>(null)
   const [simulation, setSimulation] = useState<Simulation | null>(null)
-  const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | 'promise' | null>(null)
+  const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | 'promise' | 'trace' | null>(null)
   const [error, setError] = useState('')
   const [downId, setDownId] = useState('')
   const [rushId, setRushId] = useState('')
@@ -183,6 +220,8 @@ function App() {
   const [promiseDue, setPromiseDue] = useState(120)
   const [promisePriority, setPromisePriority] = useState(3)
   const [promiseResult, setPromiseResult] = useState<PromiseResult | null>(null)
+  const [traceWoNumber, setTraceWoNumber] = useState('')
+  const [traceResult, setTraceResult] = useState<WorkOrderTrace | null>(null)
 
   const refresh = useCallback(async () => {
     try {
@@ -193,6 +232,7 @@ function App() {
       setBoard(b)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
+      setTraceWoNumber((current) => current || catalog.work_orders[0]?.wo_number || '')
       setParts(catalog.parts)
       setPromiseSku((current) => current || catalog.parts[0]?.sku_code || '')
       setPromisePlant((current) => current || catalog.resources.find((item) => item.status === 'ACTIVE')?.plant || '')
@@ -309,8 +349,22 @@ function App() {
     }
   }
 
+  async function loadTraceability() {
+    if (!traceWoNumber) return
+    setBusy('trace')
+    setError('')
+    try {
+      setTraceResult(await api<WorkOrderTrace>(`/api/work-orders/${encodeURIComponent(traceWoNumber)}/traceability`))
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not load the work-order trace.')
+      setTraceResult(null)
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const activePageLabel =
-    page === 'board' ? 'Flow board' : page === 'optimizer' ? 'Schedule optimizer' : page === 'scenario' ? 'Scenario lab' : 'Order promise'
+    page === 'board' ? 'Flow board' : page === 'optimizer' ? 'Schedule optimizer' : page === 'scenario' ? 'Scenario lab' : page === 'promise' ? 'Order promise' : 'Order trace'
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -361,6 +415,13 @@ function App() {
           >
             <CalendarClock size={17} />
             <span>Order promise</span>
+          </button>
+          <button
+            className={page === 'trace' ? 'nav-item selected' : 'nav-item'}
+            onClick={() => setPage('trace')}
+          >
+            <History size={17} />
+            <span>Order trace</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -1123,6 +1184,78 @@ function App() {
                   )}
                 </section>
               </div>
+            </>
+          )}
+          {board && page === 'trace' && (
+            <>
+              <div className="page-heading">
+                <div>
+                  <p className="eyebrow">EXECUTION EVIDENCE <span>·</span> PLANNED VS OBSERVED</p>
+                  <h1>Order trace</h1>
+                  <p className="heading-sub">Follow the saved plan alongside timestamped production and inspection events.</p>
+                </div>
+                <span className="read-only-tag"><ShieldCheck size={14} /> Events never change ERP order state</span>
+              </div>
+              <div className="trace-select panel">
+                <label className="field-label" htmlFor="trace-work-order">Work order</label>
+                <div className="select-wrap">
+                  <Boxes size={16} />
+                  <select id="trace-work-order" required value={traceWoNumber} onChange={(event) => { setTraceWoNumber(event.target.value); setTraceResult(null) }}>
+                    {orders.map((order) => <option key={order.id} value={order.wo_number}>{order.wo_number} · {order.sku_code} · {order.plant}</option>)}
+                  </select>
+                  <ChevronDown size={15} />
+                </div>
+                <button className="primary-button" onClick={() => void loadTraceability()} disabled={busy !== null || !traceWoNumber}>
+                  <History size={15} />{busy === 'trace' ? 'Loading trace…' : 'Load order trace'}<ArrowRight size={15} />
+                </button>
+              </div>
+              {traceResult ? (
+                <>
+                  <div className="trace-order-heading">
+                    <div><h2>{traceResult.work_order.wo_number} <span>·</span> {traceResult.work_order.sku_code}</h2><p>{traceResult.work_order.part_name} · {traceResult.work_order.plant} · {traceResult.work_order.quantity} units</p></div>
+                    <span className="read-only-tag">{traceResult.work_order.status} · currently {traceResult.work_order.current_stage}</span>
+                  </div>
+                  <div className="trace-meta panel">
+                    <div><small>Alloy</small><b>{traceResult.work_order.alloy_family}</b></div>
+                    <div><small>Sintering recipe</small><b>{traceResult.work_order.sintering_recipe_id}</b></div>
+                    <div><small>Shared tool</small><b>{traceResult.work_order.tool_id ?? 'Not registered'}</b></div>
+                    <div><small>Execution events</small><b>{traceResult.events.length}</b></div>
+                  </div>
+                  <section className="panel trace-plan-panel">
+                    <div className="panel-heading"><div><h2>Planned vs observed</h2><p>{traceResult.schedule.schedule_version_id ? `Plan ${traceResult.schedule.schedule_version_id} · origin ${fmtDate(traceResult.schedule.planning_origin_at)}` : 'No optimized schedule has been saved yet.'}</p></div></div>
+                    {traceResult.schedule.operations.length ? (
+                      <div className="trace-plan-table-wrap"><table className="trace-plan-table"><thead><tr><th>Stage</th><th>Resource / batch</th><th>Planned window</th><th>Actual window</th><th>Variance</th><th>Evidence</th></tr></thead><tbody>
+                        {traceResult.schedule.operations.map((operation) => <tr key={`${operation.stage}-${operation.batch_id ?? ''}`}>
+                          <td><b>{operation.stage}</b></td><td>{operation.resource_name ?? '—'}<small>{operation.batch_id ? `Batch ${operation.batch_id}` : 'Discrete operation'}</small></td>
+                          <td>{fmt(operation.planned_start_hour)}–{fmt(operation.planned_end_hour)}h<small>{fmtDate(operation.planned_start_at)}</small></td>
+                          <td>{fmtDate(operation.actual_start_at)}<small>{operation.actual_completion_at ? `Completed ${fmtDate(operation.actual_completion_at)}` : operation.latest_observed_event ?? 'No event received'}</small></td>
+                          <td>{operation.start_variance_hours !== null ? `${operation.start_variance_hours > 0 ? '+' : ''}${fmt(operation.start_variance_hours)}h start` : '—'}<small>{operation.completion_variance_hours !== null ? `${operation.completion_variance_hours > 0 ? '+' : ''}${fmt(operation.completion_variance_hours)}h finish` : 'No actual completion'}</small></td>
+                          <td><span className={operation.execution_evidence === 'OBSERVED' ? 'trace-evidence observed' : 'trace-evidence'}>{operation.execution_evidence === 'OBSERVED' ? operation.latest_observed_event : 'NO EVENTS'}</span></td>
+                        </tr>)}
+                      </tbody></table></div>
+                    ) : <div className="empty-alert"><span><AlertTriangle size={17} /></span><div><b>Schedule plan unavailable</b><small>Run the schedule optimizer to save a plan for comparison. This trace does not create one.</small></div></div>}
+                  </section>
+                  <div className="trace-lower-grid">
+                    <section className="panel impact-panel">
+                      <div className="panel-heading"><div><h2>Production event history</h2><p>Ordered source records; retries are deduplicated</p></div></div>
+                      {traceResult.events.length ? <div className="trace-event-list">
+                        {traceResult.events.slice().reverse().map((event) => <article className="trace-event" key={event.id}>
+                          <span className="trace-event-mark"><History size={14} /></span><div className="trace-event-body"><div><b>{event.event_type.replaceAll('_', ' ')}</b><time>{fmtDate(event.event_at)}</time></div><p>{event.stage}{event.resource_name ? ` · ${event.resource_name}` : ''}{event.quantity ? ` · ${event.quantity} units` : ''}</p><small>Source {event.source} · event {event.external_event_id}{event.lot_id ? ` · lot ${event.lot_id}` : ''}{event.batch_id ? ` · batch ${event.batch_id}` : ''}</small>
+                          {event.readings.map((reading, index) => <div className="trace-reading" key={`${event.id}-${index}`}><span>{reading.characteristic}</span><b>{reading.measured_value} {reading.unit}</b><small>{reading.lower_limit !== null || reading.upper_limit !== null ? `Recorded limits ${reading.lower_limit ?? '—'} to ${reading.upper_limit ?? '—'} ${reading.unit}` : 'No limits provided'}</small></div>)}
+                        </div></article>)}
+                      </div> : <div className="empty-alert"><span><Clock3 size={17} /></span><div><b>No execution events received</b><small>Once an ERP/MES adapter sends timestamped events, this order’s actual progress will appear here.</small></div></div>}
+                    </section>
+                    <aside className="trace-quality panel">
+                      <p className="eyebrow">QUALITY EVIDENCE</p>
+                      <h2>{traceResult.quality_disposition.replaceAll('_', ' ')}</h2>
+                      <p>IndoFlow records submitted readings and hold/release events. It does not decide conformance or release product.</p>
+                      <div className="trace-route"><small>Registered process route</small><b>{traceResult.work_order.process_route.join(' → ')}</b></div>
+                    </aside>
+                  </div>
+                </>
+              ) : (
+                <div className="scenario-placeholder panel trace-empty"><span className="placeholder-orbit"><History size={23} /></span><h2>Connect the plan to factory evidence.</h2><p>Load a work order to see its latest saved plan. Post normalized production events to the admin import endpoint to add actual starts, completions, holds, and inspection measurements.</p></div>
+              )}
             </>
           )}
           <footer className="page-footer">
