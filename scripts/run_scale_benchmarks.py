@@ -69,6 +69,8 @@ def _measure(result, orders, parts, resources, elapsed: float) -> dict:
         "mode": result.mode,
         "solver_status": result.metrics.get("solver_status"),
         "cp_sat_status": result.metrics.get("cp_sat_status"),
+        "dispatch_policy": result.metrics.get("dispatch_policy"),
+        "dispatch_candidates_evaluated": result.metrics.get("dispatch_candidates"),
         "elapsed_seconds": round(elapsed, 3),
         "late_orders": result.metrics["late_orders"],
         "weighted_tardiness_hours": result.metrics["weighted_tardiness_hours"],

@@ -514,6 +514,14 @@ def _solve_scale_fallback(
         "earliest_due": lambda order: (order.due_date_hours, -order.priority, work[order.id]),
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
         "shortest_work": lambda order: (work[order.id], due_ticks[order.id], -order.priority),
+        # Critical ratio can surface orders whose remaining work is large
+        # compared with their due-date slack; priority-first adds another
+        # deterministic candidate for orders sharing similar deadlines.
+        "critical_ratio": lambda order: (
+            (due_ticks[order.id] - work[order.id]) / max(1, work[order.id]),
+            -order.priority, due_ticks[order.id],
+        ),
+        "priority_first": lambda order: (-order.priority, due_ticks[order.id], work[order.id]),
         # The reference order, so dispatch always evaluates the FIFO sequence too.
         "fifo_order": lambda order: (order.wo_number,),
     }
