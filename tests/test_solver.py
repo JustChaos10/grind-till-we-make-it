@@ -81,6 +81,10 @@ def test_dispatch_bound_is_below_exact_optimum_with_shared_capacity(profile, mon
     weights = OBJECTIVE_WEIGHTS[profile]
     bound = dispatch.metrics["objective_lower_bound"]
     score = dispatch.metrics["objective_value"]
+    if profile == "on_time_delivery":
+        assert bound == 0 < exact.metrics["objective_value"] <= score
+        assert dispatch.metrics["optimality_gap_pct"] == pytest.approx(100 * (score - bound) / score)
+        return
     assert bound == 2 * weights["total_completion"] + weights["makespan"]
     assert 0 < bound < exact.metrics["objective_value"] <= score
     assert dispatch.metrics["optimality_gap_pct"] == pytest.approx(100 * (score - bound) / score)
@@ -215,7 +219,7 @@ def test_continuous_dispatch_scores_a_recipe_grouped_candidate(monkeypatch):
     assert repeated.metrics["objective_value"] == result.metrics["objective_value"]
 
 
-@pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion"])
+@pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion", "on_time_delivery"])
 def test_cp_sat_schedules_a_full_route_order(profile):
     resources, part_map, specs, index = _small_factory()
     order = specs[index]
@@ -230,7 +234,7 @@ def test_cp_sat_schedules_a_full_route_order(profile):
     value = result.metrics["objective_value"]
     bound = result.metrics["objective_lower_bound"]
     assert 0 <= bound <= value
-    assert result.metrics["optimality_gap_pct"] == pytest.approx(100 * (value - bound) / value)
+    assert result.metrics["optimality_gap_pct"] == pytest.approx(100 * (value - bound) / max(1, value))
     if result.metrics["cp_sat_status"] == "OPTIMAL":
         assert value == bound
 
@@ -267,7 +271,11 @@ def test_objective_score_matches_the_solver_objective(profile, method, monkeypat
         result.metrics["objective_value"]
     )
     reference = schedule_fifo(orders, resources, parts)
-    assert schedule_objective_value(orders, reference.operations, objective_profile=profile) > 0
+    reference_score = schedule_objective_value(orders, reference.operations, objective_profile=profile)
+    if profile == "on_time_delivery":
+        assert reference_score == reference.metrics["late_orders"]
+    else:
+        assert reference_score > 0
 
 
 def test_reported_cp_sat_objective_describes_the_returned_plan(monkeypatch):

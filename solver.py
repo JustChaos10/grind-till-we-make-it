@@ -57,11 +57,14 @@ def apply_configured_limits(environ=os.environ) -> tuple[float, int]:
     global MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
     MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET = configured_solver_limits(environ)
     return MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
-ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion"]
+ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion", "on_time_delivery"]
 OBJECTIVE_WEIGHTS: dict[ObjectiveProfile, dict[str, int]] = {
     "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80},
     "due_dates": {"weighted_tardiness": 4000, "total_completion": 6, "makespan": 40},
     "earlier_completion": {"weighted_tardiness": 250, "total_completion": 30, "makespan": 160},
+    # A deliberately separate objective: minimize the number of late orders.
+    # It does not trade an extra late order for fewer late hours elsewhere.
+    "on_time_delivery": {"late_order_count": 1},
 }
 
 
@@ -452,7 +455,12 @@ def _group_continuous_recipes(ranked, available, parts_by_id, durations):
 
 
 def _objective_score(orders, completed: dict[str, int], due_ticks: dict[str, int], weights) -> int:
-    """The objective CP-SAT and the dispatch heuristic both minimize, in grid ticks."""
+    """The objective CP-SAT and dispatch heuristic both minimize with shared scoring."""
+    if "late_order_count" in weights:
+        return sum(
+            completed[order.id] > due_ticks[order.id]
+            for order in orders if order.id in completed
+        )
     weighted_tardiness = sum(
         max(0, completed[order.id] - due_ticks[order.id]) * order.priority
         for order in orders if order.id in completed
@@ -1222,6 +1230,7 @@ def solve(
 
     weights = OBJECTIVE_WEIGHTS[objective_profile]
     late_vars = {}
+    late_order_vars = []
     end_vars = []
     objective_terms = []
     for order in orders:
@@ -1233,13 +1242,22 @@ def solve(
         late = model.NewIntVar(0, horizon_ticks + max(0, -due_ticks), f"late_{order.id}")
         model.AddMaxEquality(late, [completion - due_ticks, model.NewConstant(0)])
         late_vars[order.id] = late
+        if "late_order_count" in weights:
+            late_order = model.NewBoolVar(f"late_order_{order.id}")
+            model.Add(completion > due_ticks).OnlyEnforceIf(late_order)
+            model.Add(completion <= due_ticks).OnlyEnforceIf(late_order.Not())
+            late_order_vars.append(late_order)
         end_vars.append(completion)
-        objective_terms.append(late * order.priority * weights["weighted_tardiness"])
-        objective_terms.append(completion * weights["total_completion"])
+        if "late_order_count" not in weights:
+            objective_terms.append(late * order.priority * weights["weighted_tardiness"])
+            objective_terms.append(completion * weights["total_completion"])
     makespan = model.NewIntVar(0, horizon_ticks, "makespan")
     if end_vars:
         model.AddMaxEquality(makespan, end_vars)
-    objective_terms.append(makespan * weights["makespan"])
+    if "late_order_count" in weights:
+        objective_terms.extend(late_order_vars)
+    else:
+        objective_terms.append(makespan * weights["makespan"])
     model.Minimize(sum(objective_terms))
 
     hint_times, hint_order_nodes = _greedy_schedule_hints(

@@ -64,8 +64,10 @@ def test_objective_comparison_solves_each_profile_without_saving(client):
     response = client.post('/api/schedule/objectives', json={'time_limit_seconds': 0.3})
     assert response.status_code == 200, response.text
     body = response.json()
-    assert [option['profile'] for option in body['options']] == ['balanced', 'due_dates', 'earlier_completion']
-    assert 1 <= body['distinct_plans'] <= 3
+    assert [option['profile'] for option in body['options']] == [
+        'balanced', 'due_dates', 'earlier_completion', 'on_time_delivery',
+    ]
+    assert 1 <= body['distinct_plans'] <= 4
     assert body['distinct_plans'] == len({option['plan_fingerprint'] for option in body['options']})
     assert {'late_orders', 'weighted_tardiness_hours'} <= body['reference'].keys()
     assert all(option['metrics']['late_orders'] is not None for option in body['options'])

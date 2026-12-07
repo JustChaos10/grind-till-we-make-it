@@ -355,7 +355,9 @@ Send the request without `preview_token` to inspect the `before` and `after` val
 Both solver requests accept `objective_profile`. The default `balanced` preserves
 the previous objective. `due_dates` gives priority-weighted tardiness more
 weight. `earlier_completion` gives total completion time and makespan more
-weight. The reference and modified scenario use the same profile.
+weight. `on_time_delivery` minimizes the count of late orders, without trading
+an additional late order for fewer late hours. The reference and modified
+scenario use the same profile.
 
 Run provenance includes the requested profile and the CP-SAT objective weights.
 When CP-SAT finds a solution, provenance includes the weighted model score,

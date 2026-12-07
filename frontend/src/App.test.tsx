@@ -1104,6 +1104,9 @@ describe('frontend data states', () => {
       ((calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
     ).toBe(key['Idempotency-Key'])
     const profile = screen.getByLabelText('Solver objective')
+    expect(
+      within(profile).getByRole('option', { name: 'Maximize on-time orders' }),
+    ).toBeInTheDocument()
     expect(profile).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'start a new optimization' }))
     fireEvent.change(profile, { target: { value: 'due_dates' } })

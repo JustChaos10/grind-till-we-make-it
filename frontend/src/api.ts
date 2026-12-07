@@ -24,6 +24,7 @@ export const objectiveLabels: Record<ObjectiveProfile, string> = {
   balanced: 'Balanced',
   due_dates: 'Prioritize due dates',
   earlier_completion: 'Prioritize earlier completion',
+  on_time_delivery: 'Maximize on-time orders',
 }
 
 export const fmt = (value: number | null | undefined, digits = 1) =>

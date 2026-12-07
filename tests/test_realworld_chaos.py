@@ -449,6 +449,7 @@ def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule()
 
     due = solve(orders, [resource], parts, objective_profile="due_dates")
     early = solve(orders, [resource], parts, objective_profile="earlier_completion")
+    on_time = solve(orders, [resource], parts, objective_profile="on_time_delivery")
 
     for result in (due, early):
         _assert_independently_feasible(result, orders, parts, [resource])
@@ -457,6 +458,7 @@ def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule()
     assert due.operations[0].work_order_id == orders[0].id
     assert early.operations[-1].work_order_id == orders[0].id
     assert due.metrics["weighted_tardiness_hours"] < early.metrics["weighted_tardiness_hours"]
+    assert on_time.metrics["late_orders"] <= min(due.metrics["late_orders"], early.metrics["late_orders"])
     assert early.metrics["avg_wip_age_hours"] < due.metrics["avg_wip_age_hours"]
 
 

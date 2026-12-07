@@ -115,7 +115,7 @@ export type InputProvenance = {
   continuous_furnace_resource_ids?: string[]
 }
 
-export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion'
+export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion' | 'on_time_delivery'
 
 export type ValidationRuleFamily = {
   id: string
