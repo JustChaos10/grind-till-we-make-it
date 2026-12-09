@@ -90,7 +90,7 @@ def main():
 
                 page.goto(web_url + '/#board')
                 page.get_by_role('button', name=re.compile('Load synthetic')).first.click()
-                expect(page.get_by_text('Synthetic demo data · compact profile')).to_be_visible(timeout=60000)
+                expect(page.get_by_text('Synthetic MIM scenario · assumed values')).to_be_visible(timeout=60000)
                 expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
                 expect(page.get_by_role('table', name='Open work orders by plant and current stage')).to_be_visible()
                 page.screenshot(path=str(shots / '1-flow-board.png'), full_page=True)

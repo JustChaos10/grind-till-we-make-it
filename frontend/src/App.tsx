@@ -9,6 +9,7 @@ import {
   Factory,
   Gauge,
   GitCompareArrows,
+  History,
   Layers3,
   Play,
   RefreshCw,
@@ -34,6 +35,7 @@ import { ObjectiveCompare } from './ObjectiveCompare'
 import { DataDetails, type FreezeWindow, type OperationPin } from './DataDetails'
 import { WorkspaceSwitcher } from './WorkspaceSwitcher'
 import { ExceptionInbox } from './ExceptionInbox'
+import { OrderTrace } from './OrderTrace'
 import { compareSchedules, scheduleFingerprint } from './decisionSummaryData'
 import { OrderRow, OutageRow } from './ScenarioChanges'
 import {
@@ -88,7 +90,7 @@ const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = 
   mixed: 'Synthetic and imported data',
   import_activity: 'API data with recorded imports',
 }
-type Page = 'board' | 'inbox' | 'optimizer' | 'scenario'
+type Page = 'board' | 'inbox' | 'optimizer' | 'scenario' | 'trace'
 // The founder demo uses the compact synthetic profile, sized for the exact CP-SAT model.
 const DEMO_SEED_PATH = '/api/seed?only_safe=true&profile=compact'
 const MAX_OPERATION_PINS = 100
@@ -103,7 +105,9 @@ const pageFromHash = (): Page => {
       ? 'scenario'
       : hash === '#inbox'
         ? 'inbox'
-        : 'board'
+        : hash === '#trace'
+          ? 'trace'
+          : 'board'
 }
 
 function App() {
@@ -705,7 +709,9 @@ function App() {
         ? 'Needs decision'
         : page === 'optimizer'
           ? 'Schedule optimizer'
-          : 'Scenario lab'
+          : page === 'trace'
+            ? 'Order trace'
+            : 'Scenario lab'
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -757,6 +763,14 @@ function App() {
           >
             <GitBranch size={17} />
             <span>Scenario lab</span>
+          </button>
+          <button
+            className={page === 'trace' ? 'nav-item selected' : 'nav-item'}
+            aria-current={page === 'trace' ? 'page' : undefined}
+            onClick={() => navigateTo('trace')}
+          >
+            <History size={17} />
+            <span>Order trace</span>
           </button>
         </nav>
         <div className="sidebar-bottom">
@@ -819,9 +833,9 @@ function App() {
               <aside className="demo-assumption-note" role="note">
                 <b>Synthetic MIM-style demonstration</b>
                 <span>
-                  Work orders, alloy recipes, processing times, capacities, due dates and outages are
-                  illustrative assumptions. They are not Indo MIM production records or validated
-                  machine settings.
+                  Work orders, alloy recipes, processing times, capacities, due dates and outages
+                  are illustrative assumptions. They are not Indo MIM production records or
+                  validated machine settings.
                 </span>
               </aside>
             )}
@@ -882,7 +896,9 @@ function App() {
                     ? 'Scenario lab'
                     : page === 'inbox'
                       ? 'Needs decision'
-                      : 'Connect to the IndoFlow API'}
+                      : page === 'trace'
+                        ? 'Order trace'
+                        : 'Connect to the IndoFlow API'}
               </h1>
               <p className="welcome-copy">
                 {page === 'optimizer'
@@ -891,7 +907,9 @@ function App() {
                     ? 'Connect to the IndoFlow API and load factory data to explore operational what-if scenarios.'
                     : page === 'inbox'
                       ? 'Connect to the IndoFlow API to see the exceptions that need a decision.'
-                      : 'Connect to the IndoFlow API to view work orders and resource availability.'}
+                      : page === 'trace'
+                        ? 'Connect to the IndoFlow API to compare saved plans with production events.'
+                        : 'Connect to the IndoFlow API to view work orders and resource availability.'}
               </p>
               <div className="welcome-actions">
                 {demoSeedEnabled && (
@@ -1092,6 +1110,10 @@ function App() {
                 </div>
               </div>
             </>
+          )}
+
+          {board && page === 'trace' && (
+            <OrderTrace orders={orders} headingRef={destinationHeading} />
           )}
 
           {board && page === 'inbox' && (

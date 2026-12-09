@@ -31,6 +31,7 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert "stage_queue_visits" in tables
     assert "resource_utilization_windows" in tables
     assert "schedule_lifecycle_events" in tables
+    assert {"plan_decisions", "production_events"} <= tables
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
@@ -42,6 +43,10 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert {"locked_resource_id", "locked_until_hour", "queue_entered_at"} <= work_order_columns
     assert "plant" in work_order_columns
     assert "archived_at" in schedule_columns
+    assert "planning_origin_at" in schedule_columns
+    with sqlite3.connect(database_path) as connection:
+        event_columns = {row[1] for row in connection.execute("PRAGMA table_info(production_events)")}
+    assert {"source", "external_event_id", "payload_hash", "event_at", "received_at", "readings"} <= event_columns
 
 
 def test_archive_migration_preserves_existing_history(tmp_path):

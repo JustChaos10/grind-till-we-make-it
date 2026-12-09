@@ -70,6 +70,69 @@ export type WorkOrder = {
   status: string
   due_date_hours: number
   priority: number
+  plant?: string | null
+}
+
+export type TraceEvent = {
+  id: string
+  source: string
+  external_event_id: string
+  event_type: string
+  stage: string
+  event_at: string
+  resource_name: string | null
+  lot_id: string | null
+  batch_id: string | null
+  quantity: number | null
+  readings: {
+    characteristic: string
+    measured_value: number
+    unit: string
+    nominal_value: number | null
+    lower_limit: number | null
+    upper_limit: number | null
+  }[]
+}
+
+/** A work order's latest saved plan beside its recorded production events. */
+export type WorkOrderTrace = {
+  work_order: {
+    id: string
+    wo_number: string
+    sku_code: string
+    part_name: string
+    plant: string
+    quantity: number
+    status: string
+    current_stage: string
+    due_date_hours: number
+    alloy_family: string
+    sintering_recipe_id: string
+    tool_id: string | null
+    process_route: string[]
+  }
+  schedule: {
+    schedule_version_id: string | null
+    planning_origin_at: string | null
+    operations: {
+      stage: string
+      resource_name: string | null
+      batch_id: string | null
+      planned_start_hour: number
+      planned_end_hour: number
+      planned_start_at: string | null
+      planned_end_at: string | null
+      actual_start_at: string | null
+      actual_completion_at: string | null
+      start_variance_hours: number | null
+      completion_variance_hours: number | null
+      latest_observed_event: string | null
+      execution_evidence: string
+    }[]
+  }
+  events: TraceEvent[]
+  quality_disposition: string
+  automatic_release: boolean
 }
 
 export type ScheduledOperation = {

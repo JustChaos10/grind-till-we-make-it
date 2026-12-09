@@ -22,7 +22,8 @@ from sqlalchemy import delete
 from database import SessionLocal, init_db
 from domain import ALLOYS, DEFAULT_STAGES, DISCRETE_STAGES, SEGMENTS, default_route
 from models import (
-    FactorySnapshot, Part, QualityInspection, QualityRelease, Resource, ResourceUtilizationWindow,
+    FactorySnapshot, Part, PlanDecision, ProductionEvent, QualityInspection, QualityRelease, Resource,
+    ResourceUtilizationWindow,
     ScheduleDispatch, ScheduleExecutionEvent, ScheduleLifecycleEvent, ScheduleVersion,
     ScheduledOperation, SolveRequest,
     StageQueueVisit, WorkOrder,
@@ -252,7 +253,8 @@ async def seed_database(*, only_safe: bool = False, profile: str = "standard") -
         if only_safe and not (await dataset_metadata(session))["seed_safe"]:
             return None
         for model in (
-            SolveRequest, ScheduleExecutionEvent, ScheduleDispatch, ScheduledOperation, ScheduleLifecycleEvent,
+            SolveRequest, PlanDecision, ProductionEvent, ScheduleExecutionEvent, ScheduleDispatch, ScheduledOperation,
+            ScheduleLifecycleEvent,
             ScheduleVersion, FactorySnapshot,
             StageQueueVisit, ResourceUtilizationWindow, QualityInspection, QualityRelease, WorkOrder, Part, Resource,
             ImportBatch,

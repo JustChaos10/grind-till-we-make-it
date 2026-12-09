@@ -44,7 +44,8 @@ def test_order_promise_quotes_a_finish_and_the_orders_it_delays_without_saving(c
     assert body['dataset_type'] == 'synthetic'
     assert schedule_count(client) == before, 'a quote never saves schedules'
 
-    assert client.post('/api/schedule/promise', json={**request, 'sku_code': 'NOPE'}).status_code == 404
+    unknown = client.post('/api/schedule/promise', json={**request, 'sku_code': 'NOPE'})
+    assert unknown.status_code == 422 and 'Unknown sku_code' in unknown.json()['detail']
     automatic = client.post('/api/schedule/promise', json={k: v for k, v in request.items() if k != 'plant'})
     if automatic.status_code == 200:
         assert automatic.json()['plant'] == 'Plant-A', 'only a plant that runs the whole route is chosen'

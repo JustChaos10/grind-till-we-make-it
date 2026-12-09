@@ -72,6 +72,7 @@ ADMIN_ROUTES = {
     ("POST", "/api/import/erp-feed"),
     ("POST", "/api/import/erp-feed/preview"),
     ("POST", "/api/import/resources"),
+    ("POST", "/api/import/production-events"),
     ("POST", "/api/import/calendar"),
     ("POST", "/api/import/calendar/preview"),
     ("POST", "/api/import/calendar/recurring"),
@@ -322,7 +323,8 @@ class PlannerWeb:
             admin_route = (method, path) in ADMIN_ROUTES or bool(detail_pattern and detail_pattern.fullmatch(path))
             schedule_detail = (method == "GET" and re.fullmatch(
                 r"/api/(?:schedules/[A-Za-z0-9_-]{1,128}(?:/compare|/operations\.csv|/decisions)?"
-                r"|published-schedules/[A-Za-z0-9_-]{1,80}/compare)",
+                r"|published-schedules/[A-Za-z0-9_-]{1,80}/compare"
+                r"|work-orders/[A-Za-z0-9_.~-]{1,40}/traceability)",
                 path,
             )) or (method == "POST" and re.fullmatch(r"/api/schedules/[A-Za-z0-9_-]{1,128}/decisions", path))
             if admin_route and role != "admin":

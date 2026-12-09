@@ -186,6 +186,8 @@ class ScheduleVersion(Base):
 
     id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    # Solver hours are offsets from this instant; null for schedules saved before migration 0005.
+    planning_origin_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     mode: Mapped[str] = mapped_column(String(32), index=True)
     total_late_orders: Mapped[int] = mapped_column(Integer, default=0)
     avg_wip_age_hours: Mapped[float] = mapped_column(Float, default=0)
@@ -307,3 +309,26 @@ class SolveRequest(Base):
     key_hash: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     response: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+class ProductionEvent(Base):
+    """Append-only normalized execution evidence received from an ERP/MES adapter."""
+
+    __tablename__ = "production_events"
+    __table_args__ = (
+        UniqueConstraint("source", "external_event_id", name="uq_production_event_source_external_id"),
+        Index("ix_production_events_work_order_time", "work_order_id", "event_at"),
+    )
+
+    id: Mapped[str] = mapped_column(String(80), primary_key=True, default=new_id)
+    source: Mapped[str] = mapped_column(String(80))
+    external_event_id: Mapped[str] = mapped_column(String(128))
+    payload_hash: Mapped[str] = mapped_column(String(64))
+    work_order_id: Mapped[str] = mapped_column(ForeignKey("work_orders.id", ondelete="CASCADE"), index=True)
+    stage: Mapped[str] = mapped_column(String(32), index=True)
+    event_type: Mapped[str] = mapped_column(String(32), index=True)
+    event_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    resource_id: Mapped[str | None] = mapped_column(ForeignKey("resources.id", ondelete="SET NULL"), nullable=True)
+    lot_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    batch_id: Mapped[str | None] = mapped_column(String(100), nullable=True, index=True)
+    quantity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    readings: Mapped[list[dict]] = mapped_column(JSON, default=list)
