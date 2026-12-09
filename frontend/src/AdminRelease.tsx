@@ -149,7 +149,7 @@ export type TransportResult = {
   }[]
 }
 
-export const modelHour = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
+const modelHour = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 })
 
 export type AdherenceReport = {
   dispatch_id: number
@@ -178,7 +178,7 @@ export type AdherenceReport = {
   total_operations: number
 }
 
-export function delayText(minutes: number | null) {
+function delayText(minutes: number | null) {
   if (minutes == null) return '—'
   if (minutes === 0) return 'on plan'
   return `${Math.abs(minutes)} min ${minutes > 0 ? 'late' : 'early'}`

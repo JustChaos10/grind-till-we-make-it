@@ -277,7 +277,7 @@ export type ExecutionWipPlan = {
   actor_id?: string
 }
 
-export function wipText(state: WipState) {
+function wipText(state: WipState) {
   const lock = state.locked_resource_id
     ? `, locked on ${state.locked_resource_id} until hour ${state.locked_until_hour}`
     : ''
@@ -515,7 +515,7 @@ export function WorkOrderLotSplit() {
   )
 }
 
-export const handlingFields = [
+const handlingFields = [
   ['loading_minutes', 'Loading'],
   ['unloading_minutes', 'Unloading'],
 ] as const

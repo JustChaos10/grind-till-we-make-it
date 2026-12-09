@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { api } from './api'
 import { type AdminResult, pageSize, useAction, Feedback, ResultDetails } from './AdminShared'
 
-export const importTypes = {
+const importTypes = {
   erp: { label: 'ERP CSV', path: '/api/import/erp-csv' },
   feed: { label: 'Configured ERP feed', path: '/api/import/erp-feed' },
   resources: { label: 'Resource master data', path: '/api/import/resources' },
