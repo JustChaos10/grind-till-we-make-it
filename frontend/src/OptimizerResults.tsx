@@ -99,7 +99,11 @@ export function OptimizerResults({
         className="secondary-button executive-report-download"
         onClick={downloadReport}
         disabled={optimizationSnapshotStale}
-        title={optimizationSnapshotStale ? 'Refresh and optimize the current factory snapshot first.' : undefined}
+        title={
+          optimizationSnapshotStale
+            ? 'Refresh and optimize the current factory snapshot first.'
+            : undefined
+        }
       >
         Download CEO planning review
       </button>

@@ -113,8 +113,12 @@ describe('frontend data states', () => {
     mockApi('synthetic', false, 'compact')
     render(<App />)
 
-    expect(await screen.findByText('Synthetic MIM scenario · assumed values · no live ERP')).toBeVisible()
-    expect(screen.getByText(/not Indo MIM production records or validated machine settings/)).toBeVisible()
+    expect(
+      await screen.findByText('Synthetic MIM scenario · assumed values · no live ERP'),
+    ).toBeVisible()
+    expect(
+      screen.getByText(/not Indo MIM production records or validated machine settings/),
+    ).toBeVisible()
   })
 
   it('keeps a populated workspace readable without offering scheduling to a reviewer', async () => {

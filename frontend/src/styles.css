@@ -1677,7 +1677,9 @@ summary {
 }
 .promise-summary b {
   color: #26352c;
-  font: 700 20px Manrope, sans-serif;
+  font:
+    700 20px Manrope,
+    sans-serif;
 }
 .promise-limits {
   display: flex;
@@ -1732,7 +1734,9 @@ summary {
 .trace-order-heading h2 {
   margin: 0;
   color: #26352c;
-  font: 700 18px Manrope, sans-serif;
+  font:
+    700 18px Manrope,
+    sans-serif;
 }
 .trace-order-heading h2 span {
   color: #94a097;
@@ -1899,7 +1903,9 @@ summary {
 .trace-quality h2 {
   margin: 0 0 8px;
   color: #5c512e;
-  font: 700 13px Manrope, sans-serif;
+  font:
+    700 13px Manrope,
+    sans-serif;
 }
 .trace-quality > p:not(.eyebrow) {
   margin: 0;

@@ -111,7 +111,9 @@ it('requires a fresh ERP preview and confirmation, then opens the applied batch 
     .mockResolvedValueOnce({ total: 1, items: [{ line: 4, reason: 'Unknown SKU' }] })
   render(<Admin />)
   const file = new File(['order_id\nA'], 'orders.csv', { type: 'text/csv' })
-  expect(screen.getByText(/Preview checks this CSV against the current factory data and saves nothing/)).toBeVisible()
+  expect(
+    screen.getByText(/Preview checks this CSV against the current factory data and saves nothing/),
+  ).toBeVisible()
   expect(screen.getByRole('link', { name: 'Download header-only CSV template' })).toHaveAttribute(
     'href',
     '/erp-import-template.csv',
