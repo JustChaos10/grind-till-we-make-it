@@ -41,8 +41,9 @@ export function ObjectiveCompare({ disabled }: { disabled: boolean }) {
     if (!result) return null
     const values = result.options
       .map((option) => ({ option, value: option.metrics[key] }))
-      .filter((row): row is { option: (typeof result.options)[number]; value: number } =>
-        typeof row.value === 'number' && Number.isFinite(row.value),
+      .filter(
+        (row): row is { option: (typeof result.options)[number]; value: number } =>
+          typeof row.value === 'number' && Number.isFinite(row.value),
       )
     if (values.length === 0) return null
     const value = Math.min(...values.map((row) => row.value))

@@ -92,8 +92,12 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
                 stays locked until you review a fresh preview and confirm.
               </p>
               <p>
-                Required headers: <code>wo_number, sku_code, plant, segment, alloy_family,
-                quantity, due_date_hours, current_stage</code>.
+                Required headers:{' '}
+                <code>
+                  wo_number, sku_code, plant, segment, alloy_family, quantity, due_date_hours,
+                  current_stage
+                </code>
+                .
               </p>
               <a href="/erp-import-template.csv" download>
                 Download header-only CSV template
