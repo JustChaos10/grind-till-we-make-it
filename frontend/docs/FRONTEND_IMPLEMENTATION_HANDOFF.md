@@ -56,14 +56,13 @@
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
-  - A code change to the scheduling modules still invalidates verified replay of earlier runs; a versioned runtime store (full gap 7) is not built. Archive replay bundles with the matching source revision instead.
+  - After a code change, in-app verified replay of earlier runs reports a different runtime; the replay bundle's archived code (`verify_replay_bundle.py --use-archived-runtime`) verifies them offline, provided the Python and OR-Tools versions match.
   - Unsaved runs use wall-clock parallel search and are not reproducible; saved scenarios are, unless they hit the wall-clock safety stop.
   - CP-SAT gives feasible, not optimal, results within its default 1.8 s search (gap 80–95% on the compact profile).
   - Pinned dispatch plans keep fixed transfer times; the transport check still verifies them.
   - Pins and locks on continuous lines stay on dispatch.
   - Vendor-specific ERP/MES adapters need a customer's systems; IndoFlow never writes to them.
 - **Open decisions:**
-  - Whether to build the full versioned runtime store (gap 7).
   - Which branch Render deploys, before anything merges to `main`.
   - Whether to delete the old `frontend/test-output.txt` log.
 - **Next action:** run the preflight, then rehearse Script A in [CEO_DEMO.md](../../docs/CEO_DEMO.md) aloud with a timer. Customer-dependent gaps wait for the founder conversation.

@@ -61,6 +61,7 @@ from observed_time import in_utc
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
 from replay_verification import REPLAY_VERIFICATION_VERSION, schedule_result_fingerprint, solver_runtime
+from runtime_archive import archive_current_runtime, load_runtime_archive
 from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
@@ -3108,7 +3109,11 @@ async def replay_scenario(
                     "reproduced exactly. Replay it from the saved snapshot instead.",
                 )
             if expected.get("runtime") != solver_runtime():
-                raise HTTPException(409, "Verified replay requires the original scheduling runtime")
+                raise HTTPException(
+                    409,
+                    "Verified replay requires the original scheduling runtime. Download the replay bundle and "
+                    "run verify_replay_bundle.py --use-archived-runtime to verify it with the archived code.",
+                )
         if source in ("saved", "verified"):
             if snapshot_version is None:
                 raise HTTPException(409, "This scenario predates retained factory snapshots")
@@ -3213,6 +3218,10 @@ async def download_replay_bundle(
         "scenario_inputs": provenance.get("scenario_inputs"),
         "verification": provenance.get("replay_verification"),
     }
+    runtime = (provenance.get("replay_verification") or {}).get("runtime")
+    archive = await load_runtime_archive(session, runtime) if isinstance(runtime, str) else None
+    if archive is not None:
+        bundle["runtime_archive"] = archive
     try:
         check_bundle(bundle, REPLAY_SNAPSHOT_VERSION)
         response = JSONResponse(bundle, headers={
@@ -3361,6 +3370,9 @@ async def _simulate_run(
             "reference": schedule_result_fingerprint(reference),
             "scenario": schedule_result_fingerprint(scenario),
         }
+        if request.save_name is not None and session is not None:
+            # Keep the code behind this result so it stays verifiable after upgrades.
+            await archive_current_runtime(session)
     if expected_replay is not None and replay_verification != expected_replay:
         raise HTTPException(409, "The solver returned a different result from the saved schedule")
     reference_validation = _validate_generated_schedule(

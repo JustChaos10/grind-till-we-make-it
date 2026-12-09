@@ -218,6 +218,29 @@ class ScheduleLifecycleEvent(Base):
     retention_cutoff: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class RuntimeArchive(Base):
+    """The backend code and versions behind one runtime fingerprint, kept for verified replay."""
+    __tablename__ = "runtime_archives"
+
+    runtime: Mapped[str] = mapped_column(String(80), primary_key=True)
+    archive_version: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    python: Mapped[str] = mapped_column(String(32))
+    ortools: Mapped[str] = mapped_column(String(32))
+    system: Mapped[str] = mapped_column(String(32))
+    machine: Mapped[str] = mapped_column(String(32))
+    # File name to SHA-256 of its content in runtime_source_files.
+    files: Mapped[dict] = mapped_column(JSON)
+
+
+class RuntimeSourceFile(Base):
+    """One source file's content, stored once however many runtimes share it."""
+    __tablename__ = "runtime_source_files"
+
+    sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    content: Mapped[str] = mapped_column(Text)
+
+
 class PlanDecision(Base):
     """A planner's recorded decision about a proposed plan, with the reason."""
     __tablename__ = "plan_decisions"
