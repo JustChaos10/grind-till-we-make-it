@@ -111,13 +111,27 @@ def configured_planning_grid() -> PlanningGrid:
 MIN_PRODUCTION_TOKEN_LENGTH = 32
 
 
+def deterministic_search_enabled() -> bool:
+    """INDOFLOW_DETERMINISTIC_SEARCH: every solve returns the same plan for the same inputs."""
+    value = os.getenv("INDOFLOW_DETERMINISTIC_SEARCH", "").strip().lower()
+    if value in ("", "0", "false", "no"):
+        return False
+    if value in ("1", "true", "yes"):
+        return True
+    raise RuntimeError("INDOFLOW_DETERMINISTIC_SEARCH must be true or false")
+
+
 def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
-    """A scenario runs two solves; deterministic ones may take DETERMINISTIC_WALL_FACTOR times the limit."""
+    """A scenario runs two solves; deterministic ones may take DETERMINISTIC_WALL_FACTOR times the limit.
+
+    With deterministic search everywhere, an objective comparison runs one such solve per objective.
+    """
     try:
         deadline = float(os.getenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "30"))
     except ValueError as exc:
         raise RuntimeError("INDOFLOW_SOLVE_DEADLINE_SECONDS must be a number of seconds") from exc
-    required = 2 * DETERMINISTIC_WALL_FACTOR * max_solver_seconds + 5
+    solves = len(OBJECTIVE_WEIGHTS) if deterministic_search_enabled() else 2
+    required = solves * DETERMINISTIC_WALL_FACTOR * max_solver_seconds + 5
     if deadline < required:
         raise RuntimeError(
             f"INDOFLOW_SOLVE_DEADLINE_SECONDS must be at least {required:g} for a "
@@ -2687,7 +2701,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                 run_solver, specs, resources, part_map,
                 time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
                 pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
-                grid=grid, **_transport_inputs(calendar_coverage),
+                grid=grid, deterministic=deterministic_search_enabled(), **_transport_inputs(calendar_coverage),
             ),
         )
 
@@ -2893,11 +2907,12 @@ async def compare_objectives(
         part_map = {item.id: item for item in parts}
         calendar_coverage = next((item.calendar_coverage for item in resources if item.calendar_coverage), None)
         transport = _transport_inputs(calendar_coverage)
+        deterministic = deterministic_search_enabled()
         try:
             results = await solve_pool.run(lambda: [
                 (profile, run_solver(
                     specs, resources, part_map, time_limit_seconds=request.time_limit_seconds,
-                    objective_profile=profile, grid=grid, **transport,
+                    objective_profile=profile, grid=grid, deterministic=deterministic, **transport,
                 ))
                 for profile in OBJECTIVE_WEIGHTS
             ])
@@ -3335,7 +3350,7 @@ async def _simulate_run(
     # Version 1 records came from time-limited parallel search and replay that way.
     deterministic = request.save_name is not None or (
         expected_replay is not None and expected_replay.get("version") == REPLAY_VERIFICATION_VERSION
-    )
+    ) or (deterministic_search_enabled() and expected_replay is None)
     try:
         reference_run, scenario_run = await solve_pool.run(lambda: (
             _timed_schedule(

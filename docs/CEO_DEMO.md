@@ -42,6 +42,8 @@ For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEG
    These are the numbers you will read aloud. If they differ on the day, read the new ones.
 4. Rehearse with a timer. The target is under 5:30.
 
+For a recorded video, use the five-minute narration in [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md), recorded with deterministic search so every take shows the same numbers.
+
 ## Script A — with the Decision Summary (current build)
 
 | Time | Screen | What to show and say |

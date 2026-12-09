@@ -104,3 +104,50 @@ def test_replay_bundles_refuse_searches_that_cannot_be_reproduced(reproducible, 
     }
     with pytest.raises(ValueError, match=message):
         check_bundle(bundle, 1)
+
+
+@pytest.mark.parametrize("value, expected", [("", False), ("false", False), ("1", True), ("TRUE", True)])
+def test_deterministic_search_setting_is_parsed(monkeypatch, value, expected):
+    import main
+
+    monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", value)
+    assert main.deterministic_search_enabled() is expected
+
+
+async def test_deterministic_search_needs_a_deadline_for_every_objective(monkeypatch):
+    from fastapi import FastAPI
+
+    from main import lifespan
+
+    monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "maybe")
+    with pytest.raises(RuntimeError, match="must be true or false"):
+        async with lifespan(FastAPI()):
+            pass
+    monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")
+    with pytest.raises(RuntimeError, match="at least 33.8"):
+        async with lifespan(FastAPI()):
+            pass
+    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "40")
+    async with lifespan(FastAPI()):
+        pass
+
+
+def test_deterministic_search_repeats_optimize_and_objective_results(client, monkeypatch):
+    try:
+        assert client.post("/api/seed", params={"profile": "compact"}).status_code == 200
+        monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")
+        runs = [client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.5,
+                                                           "objective_profile": "on_time_delivery"}).json()
+                for _ in range(2)]
+        plans = [[(op["work_order_id"], op["stage"], op["resource_id"], op["start_hour"])
+                  for op in run["gantt"]["optimized"]] for run in runs]
+        assert plans[0] == plans[1]
+        assert runs[0]["comparison"]["optimized"]["reproducible"] is True
+        assert runs[0]["comparison"]["optimized"]["search_mode"] == "deterministic"
+        comparisons = [client.post("/api/schedule/objectives", json={"time_limit_seconds": 0.3}).json()
+                       for _ in range(2)]
+        assert [option["plan_fingerprint"] for option in comparisons[0]["options"]] == [
+            option["plan_fingerprint"] for option in comparisons[1]["options"]
+        ]
+    finally:
+        assert client.post("/api/seed").status_code == 200
