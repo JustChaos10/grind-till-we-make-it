@@ -2,6 +2,7 @@
 
 import json
 import os
+import stat
 from hashlib import sha256
 from pathlib import Path
 
@@ -134,3 +135,56 @@ def test_tenants_file_is_replaced_by_a_private_file(tmp_path, monkeypatch):
     assert created["tenants.json.new"] == 0o600 and not stale.exists()
     if os.name == "posix":
         assert tenants.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("live_mode, chown_allows, final_mode, warning", [
+    (0o640, "all", 0o640, None),
+    (0o644, "all", 0o640, "Access for other users was removed"),
+    (0o640, "group", 0o640, "restore owner 0, group 999 and mode 640"),
+    # A group that cannot be kept must not hand its read access to the operator's group.
+    (0o640, "none", 0o600, "restore owner 0, group 999 and mode 640"),
+])
+def test_replaced_tenants_file_keeps_the_gateways_access(tmp_path, monkeypatch, capsys,
+                                                         live_mode, chown_allows, final_mode, warning):
+    tenants, out = tmp_path / "tenants.json", tmp_path / "out"
+    owners, modes = [], []
+    real_stat = os.stat
+
+    def live_stat(path, *args, **kwargs):
+        result = real_stat(path, *args, **kwargs)
+        if isinstance(path, int) or Path(path) != tenants:
+            return result
+        # Owned by root, readable by the gateway's group 999.
+        return os.stat_result((stat.S_IFREG | live_mode, *result[1:4], 0, 999, *result[6:10]))
+
+    def chown(path, uid, gid):
+        if chown_allows == "none" or (chown_allows == "group" and uid != -1):
+            raise PermissionError("not permitted")
+        owners.append((Path(path).name, uid, gid))
+
+    monkeypatch.setattr(os, "chown", chown, raising=False)
+    monkeypatch.setattr(os, "chmod", lambda path, mode: modes.append((Path(path).name, mode)))
+    provision_workspace.provision(tenants, out, "https://north.factory.test", ["sam:planner"], "sqlite:///n.db")
+    assert not owners and not modes  # A new file has nothing to copy and stays private.
+
+    monkeypatch.setattr(os, "stat", live_stat)
+    assert provision_workspace.main([
+        "--tenants-file", str(tenants), "--out-dir", str(out), "--origin", "https://south.factory.test",
+        "--database-url", "sqlite:///s.db", "--user", "sam:planner",
+    ]) == 0
+    kept = {"all": (0, 999), "group": (-1, 999), "none": None}[chown_allows]
+    assert owners == ([("tenants.json.new", *kept)] if kept else [])
+    assert modes == [("tenants.json.new", final_mode)]
+    error = capsys.readouterr().err
+    assert warning in error if warning else not error
+
+
+@pytest.mark.skipif(os.name != "posix", reason="Windows has no POSIX file modes")
+def test_replaced_tenants_file_keeps_its_group_read_access_on_posix(tmp_path):
+    tenants, out = tmp_path / "tenants.json", tmp_path / "out"
+    provision_workspace.provision(tenants, out, "https://north.factory.test", ["sam:planner"], "sqlite:///n.db")
+    tenants.chmod(0o640)
+    before = tenants.stat()
+    provision_workspace.provision(tenants, out, "https://south.factory.test", ["sam:planner"], "sqlite:///s.db")
+    after = tenants.stat()
+    assert (after.st_uid, after.st_gid, after.st_mode) == (before.st_uid, before.st_gid, before.st_mode)
