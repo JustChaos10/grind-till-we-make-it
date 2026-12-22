@@ -22,11 +22,11 @@ from sqlalchemy import delete
 from database import SessionLocal, init_db
 from domain import ALLOYS, DEFAULT_STAGES, DISCRETE_STAGES, SEGMENTS, default_route
 from models import (
-    FactorySnapshot, Part, PlanDecision, ProductionEvent, QualityInspection, QualityRelease, Resource,
-    ResourceUtilizationWindow,
+    FactoryMasterChange, FactorySnapshot, Part, PlanDecision, ProductionEvent, PublishedSchedule,
+    QualityInspection, QualityRelease, Resource, ResourceUtilizationWindow,
     ScheduleDispatch, ScheduleExecutionEvent, ScheduleLifecycleEvent, ScheduleVersion,
     ScheduledOperation, SolveRequest,
-    StageQueueVisit, WorkOrder,
+    StageQueueVisit, WorkOrder, WorkOrderLotSplit, WorkOrderTransferChange,
 )
 
 SEED = 20261118
@@ -256,8 +256,9 @@ async def seed_database(*, only_safe: bool = False, profile: str = "standard") -
             SolveRequest, PlanDecision, ProductionEvent, ScheduleExecutionEvent, ScheduleDispatch, ScheduledOperation,
             ScheduleLifecycleEvent,
             ScheduleVersion, FactorySnapshot,
-            StageQueueVisit, ResourceUtilizationWindow, QualityInspection, QualityRelease, WorkOrder, Part, Resource,
-            ImportBatch,
+            StageQueueVisit, ResourceUtilizationWindow, QualityInspection, QualityRelease,
+            WorkOrderLotSplit, WorkOrderTransferChange, FactoryMasterChange, PublishedSchedule,
+            WorkOrder, Part, Resource, ImportBatch,
         ):
             await session.execute(delete(model))
         if profile == "compact":

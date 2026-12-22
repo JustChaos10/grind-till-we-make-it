@@ -258,3 +258,22 @@ def test_in_process_quantity_is_refused_for_queued_orders(client, monkeypatch, t
     assert refused.status_code == 422 and 'in-progress' in refused.json()['detail']
     single = in_process_setup(client, monkeypatch, tmp_path, row=IN_PROCESS_ROW.replace(',105,', ',1,'))
     assert preview_in_process(client, single, 1).status_code == 409
+
+
+def test_reseeding_forgets_splits_transfers_and_published_plans(client, monkeypatch, tmp_path):
+    tables = ('work_order_lot_splits', 'work_order_transfer_changes', 'factory_master_changes', 'published_schedules')
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as db:
+        order = db.execute('SELECT id FROM work_orders LIMIT 1').fetchone()[0]
+        stamp = '2026-01-01 00:00:00.000000'
+        db.execute('INSERT INTO work_order_lot_splits VALUES (?, ?, ?, ?, ?)', ('f' * 64, 'RESEED', 'a', stamp, '{}'))
+        db.execute('INSERT INTO work_order_transfer_changes VALUES (?, ?, ?, ?, ?)', ('f' * 64, order, 'a', stamp, '{}'))
+        db.execute("INSERT INTO factory_master_changes (kind, subject_id, actor_id, applied_at, change) "
+                   "VALUES ('execution_wip', 'dispatch-1', 'a', ?, '{}')", (stamp,))
+        db.execute("INSERT INTO published_schedules VALUES ('reseed', 'sha256:x', 'ERP', '1', ?, ?, '[]')",
+                   (stamp, stamp))
+    assert client.post('/api/seed').status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as db:
+        assert {table: db.execute(f'SELECT COUNT(*) FROM {table}').fetchone()[0] for table in tables} == {
+            table: 0 for table in tables
+        }
