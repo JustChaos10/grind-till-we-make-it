@@ -2805,10 +2805,11 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
 
 
 def _origin_offset_hours(calendar_coverage, release_origin) -> float:
-    """Hours from a release's planning origin to the current model hour zero (0 without a calendar)."""
+    """Hours from a release's planning origin to the current model hour zero (now, without a calendar)."""
     if not calendar_coverage or not calendar_coverage.get("model_hour_zero"):
-        return 0.0
-    current = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
+        current = datetime.now(timezone.utc)
+    else:
+        current = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
     return (current - in_utc(release_origin)).total_seconds() / 3600
 
 
