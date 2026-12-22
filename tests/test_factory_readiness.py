@@ -35,3 +35,24 @@ def test_readiness_explains_invalid_data_instead_of_failing_the_diagnostic(clien
     assert report["status"] == "blocked"
     blocker = next(item for item in report["checks"] if item["level"] == "blocker")
     assert "plant assignment" in blocker["detail"]
+
+
+def test_readiness_counts_molding_skus_and_words_single_items_correctly(client):
+    assert client.post("/api/seed").status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute("UPDATE parts SET tool_id = 'MOLD-' || id")
+        db.execute("UPDATE parts SET tool_id = NULL WHERE id = (SELECT id FROM parts LIMIT 1)")
+        db.execute("UPDATE resources SET status = 'ACTIVE', calendar_coverage = "
+                   "json_object('model_hour_zero', '2026-12-07T00:00:00+00:00', 'coverage_hours', 1000)")
+        db.execute("UPDATE resources SET calendar_coverage = NULL WHERE id = (SELECT id FROM resources LIMIT 1)")
+        db.execute("UPDATE resources SET status = 'DOWN' WHERE id = "
+                   "(SELECT id FROM resources ORDER BY id DESC LIMIT 1)")
+    report = client.get("/api/factory/readiness").json()
+    counts = report["counts"]
+    assert counts["molding_parts"] == counts["molding_parts_with_tool_id"] + 1
+    detail = {item["key"]: item["detail"] for item in report["checks"]}
+    assert f"1 of {counts['molding_parts']} molding SKUs does not identify" in detail["mold_identity"]
+    assert "for that SKU" in detail["mold_identity"]
+    assert f"1 of {counts['active_resources']} active resources has no" in detail["calendar_coverage"]
+    assert detail["resources_down"].startswith("1 resource is marked down")
+    assert client.post("/api/seed").status_code == 200
