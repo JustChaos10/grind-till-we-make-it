@@ -219,7 +219,7 @@ def test_continuous_dispatch_scores_a_recipe_grouped_candidate(monkeypatch):
     assert repeated.metrics["objective_value"] == result.metrics["objective_value"]
 
 
-@pytest.mark.parametrize("profile", ["balanced", "due_dates", "earlier_completion", "on_time_delivery"])
+@pytest.mark.parametrize("profile", OBJECTIVE_WEIGHTS)
 def test_cp_sat_schedules_a_full_route_order(profile):
     resources, part_map, specs, index = _small_factory()
     order = specs[index]
@@ -348,6 +348,8 @@ def test_dispatch_holds_a_furnace_to_fill_a_batch_with_a_lot_that_arrives_soon(m
             monkeypatch.setattr(f"solver.{name}", value)
         return _solve_scale_fallback(orders, resources, parts, time_limit_seconds=1, objective_profile="balanced")
 
+    # The step that combines finished runs reaches the same plan; switch it off to test the hold itself.
+    monkeypatch.setattr("solver._share_furnace_runs", lambda plan, *args: plan)
     without = run(FURNACE_HOLD_HOURS=())
     held = run(FURNACE_HOLD_HOURS=(2,))
 

@@ -23,7 +23,6 @@ INJECTION_SHA256 = "b231af5d49c0a258b5625d6e2ab2c324c233017c5c010e326a3ca485387e
 TEXTILE_SOURCE = "https://zenodo.org/records/15487235"
 TEXTILE_ARCHIVE_MD5 = "64008b541a8207b2ad04d985bfc6d7aa"
 TEXTILE_INSTANCE = "Dataset/Data_i100_f5_k10"
-OBJECTIVES = ("balanced", "due_dates", "earlier_completion", "on_time_delivery")
 
 
 def _verify(path: Path, expected: str, algorithm: str) -> str:
@@ -64,14 +63,14 @@ def _summary(result, orders, parts, resources) -> dict:
 
 def _compare(orders, parts, resources, seconds: float) -> dict:
     from baseline import schedule as fifo
-    from solver import solve
+    from solver import OBJECTIVE_WEIGHTS, solve
 
     reference = fifo(orders, resources, parts)
     result = {
         "fifo_reference": _summary(reference, orders, parts, resources),
         "objectives": {},
     }
-    for profile in OBJECTIVES:
+    for profile in OBJECTIVE_WEIGHTS:
         plan = solve(
             orders, resources, parts, time_limit_seconds=seconds, objective_profile=profile,
         )

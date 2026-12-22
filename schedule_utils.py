@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from dataclasses import dataclass
 
-from domain import OperationResult, OrderSpec, continuous_feed
+from domain import DEFAULT_PLANNING_GRID, OperationResult, OrderSpec, PlanningGrid, continuous_feed, transfer_ticks
 
 
 @dataclass
@@ -83,6 +83,7 @@ def calculate_metrics(orders: list[OrderSpec], resources, operations: list[Opera
         "throughput": throughput_168h,
         "throughput_horizon_hours": 168,
         "furnace_batch_efficiency_pct": batch_efficiency,
+        "furnace_runs": len(runs),
         "makespan_hours": makespan,
         "bottleneck_resource_id": bottleneck_id,
         "resource_busy_hours": {rid: round(hours, 2) for rid, hours in busy_hours.items()},
@@ -94,3 +95,48 @@ def calculate_metrics(orders: list[OrderSpec], resources, operations: list[Opera
     }
     completion_hours = {order_id: round(end, 2) for order_id, end in completion_ticks.items()}
     return metrics, late_ids, completion_hours
+
+
+RESOURCE_KINDS = {
+    "Molding": "molding press", "Debinding": "debinding vessel", "Sintering": "furnace",
+    "CNC Machining": "CNC machine", "Finishing": "finishing station",
+}
+
+
+def explain_waits(
+    orders: list[OrderSpec], resources, operations: list[OperationResult], late_ids,
+    grid: PlanningGrid = DEFAULT_PLANNING_GRID,
+) -> dict[str, str]:
+    """Label each operation with the wait before it and each late order with its longest wait.
+
+    A wait is the time after the previous operation (or the plan start) and any planned
+    transfer. It says where the time went; it does not claim to be the root cause.
+    """
+    names = {resource.id: resource.name for resource in resources}
+    late = set(late_ids)
+    by_order: dict[str, list[OperationResult]] = defaultdict(list)
+    for op in operations:
+        by_order[op.work_order_id].append(op)
+    explanations = {}
+    for order in orders:
+        previous_end = total_wait = longest = 0.0
+        slowest = None
+        for op in sorted(by_order[order.id], key=lambda item: (item.start_hour, item.end_hour)):
+            wait = op.start_hour - previous_end - grid.ticks_to_hours(transfer_ticks(order, op.stage, grid))
+            op.is_late = order.id in late
+            op.delay_reason = None
+            if wait > 0.24:
+                machine = f"{RESOURCE_KINDS.get(op.stage, op.stage)} {names[op.resource_id]}"
+                op.delay_reason = f"Waited {round(wait, 1):g} h for {machine}"
+                total_wait += wait
+                if wait > longest:
+                    longest, slowest = wait, machine
+            previous_end = op.end_hour
+        if order.id not in late:
+            continue
+        work = previous_end - total_wait
+        if slowest is None or work > order.due_date_hours:
+            explanations[order.id] = f"Its remaining work alone takes {round(work, 1):g} h, past its due hour"
+        else:
+            explanations[order.id] = f"Longest wait: {round(longest, 1):g} h for {slowest}"
+    return explanations

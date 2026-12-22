@@ -36,10 +36,10 @@ async def test_startup_applies_limits_and_requires_a_long_enough_deadline(monkey
     monkeypatch.setattr(solver, "CP_SAT_MODEL_UNIT_BUDGET", solver.CP_SAT_MODEL_UNIT_BUDGET)
     monkeypatch.setenv("INDOFLOW_MAX_SOLVER_SECONDS", "10")
     monkeypatch.setenv("INDOFLOW_CP_SAT_MODEL_BUDGET", "60000")
-    with pytest.raises(RuntimeError, match="at least 85"):
+    with pytest.raises(RuntimeError, match="at least 125"):
         async with lifespan(FastAPI()):
             pass
 
-    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "90")
+    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "125")
     async with lifespan(FastAPI()):
         assert (solver.MAX_SOLVER_SECONDS, solver.CP_SAT_MODEL_UNIT_BUDGET) == (10.0, 60_000)

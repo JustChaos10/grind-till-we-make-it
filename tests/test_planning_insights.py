@@ -66,9 +66,9 @@ def test_objective_comparison_solves_each_profile_without_saving(client):
     assert response.status_code == 200, response.text
     body = response.json()
     assert [option['profile'] for option in body['options']] == [
-        'balanced', 'due_dates', 'earlier_completion', 'on_time_delivery',
+        'balanced', 'due_dates', 'earlier_completion', 'on_time_delivery', 'fewer_furnace_runs',
     ]
-    assert 1 <= body['distinct_plans'] <= 4
+    assert 1 <= body['distinct_plans'] <= 5
     assert body['distinct_plans'] == len({option['plan_fingerprint'] for option in body['options']})
     assert {'late_orders', 'weighted_tardiness_hours'} <= body['reference'].keys()
     assert all(option['metrics']['late_orders'] is not None for option in body['options'])

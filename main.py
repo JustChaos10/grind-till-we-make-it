@@ -66,7 +66,7 @@ from seed import RECIPES, seed_database
 from request_telemetry import RequestTelemetry
 from shift_calendar import CalendarImport, ShiftCalendar, expand_shift_calendar
 from solver import (
-    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, DETERMINISTIC_WALL_FACTOR, OBJECTIVE_WEIGHTS, apply_configured_limits,
+    CP_SAT_RANDOM_SEED, CP_SAT_SEARCH_WORKERS, OBJECTIVE_WEIGHTS, apply_configured_limits, deterministic_wall_seconds,
     ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, schedule_objective_value,
     solve as run_solver, uses_continuous_furnace,
 )
@@ -122,7 +122,7 @@ def deterministic_search_enabled() -> bool:
 
 
 def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
-    """A scenario runs two solves; deterministic ones may take DETERMINISTIC_WALL_FACTOR times the limit.
+    """A scenario runs two solves; deterministic ones may take several times the limit.
 
     With deterministic search everywhere, an objective comparison runs one such solve per objective.
     """
@@ -131,7 +131,7 @@ def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
     except ValueError as exc:
         raise RuntimeError("INDOFLOW_SOLVE_DEADLINE_SECONDS must be a number of seconds") from exc
     solves = len(OBJECTIVE_WEIGHTS) if deterministic_search_enabled() else 2
-    required = solves * DETERMINISTIC_WALL_FACTOR * max_solver_seconds + 5
+    required = solves * deterministic_wall_seconds(max_solver_seconds) + 5
     if deadline < required:
         raise RuntimeError(
             f"INDOFLOW_SOLVE_DEADLINE_SECONDS must be at least {required:g} for a "

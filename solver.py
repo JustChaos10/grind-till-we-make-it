@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import os
 import re
+import threading
 import time
+from bisect import bisect_left, insort
 from dataclasses import replace
 from typing import Literal
 
@@ -15,16 +17,24 @@ from domain import (
     OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
     continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
 )
-from schedule_utils import ScheduleResult, calculate_metrics
+from schedule_utils import ScheduleResult, calculate_metrics, explain_waits
 from transport_capacity import TransferLeg, TransportLedger, add_joint_transfers
 
 MAX_SOLVER_SECONDS = 1.8  # Leave time for model construction and API serialization.
 CP_SAT_MODEL_UNIT_BUDGET = 30_000
 CP_SAT_SEARCH_WORKERS = 4
 CP_SAT_RANDOM_SEED = 29
-# Deterministic search counts solver work, not seconds. Its wall-clock cap is
-# a safety stop; a run that reaches it is recorded as not reproducible.
-DETERMINISTIC_WALL_FACTOR = 4
+# Deterministic search counts solver work, not seconds, on one worker: this much work takes
+# about a second of an ordinary core. The clock is only a safety stop, this many times the
+# time limit; a run it ends is recorded as not reproducible.
+DETERMINISTIC_WORK_PER_SECOND = 0.2
+DETERMINISTIC_WALL_FACTOR = 6
+DETERMINISTIC_MIN_WALL_SECONDS = 6.0  # Loading the model takes time whatever the limit is.
+# One worker takes turns between searches. These full-model searches used most of the turns
+# and found almost no better plans; the neighbourhood searches that remain find nearly all.
+DETERMINISTIC_SKIPPED_SEARCHES = (
+    "core", "max_lp", "pseudo_costs", "quick_restart", "quick_restart_no_lp", "reduced_costs",
+)
 # Bounds for the operator settings below. Larger budgets trade response time
 # for plan quality; the request deadline must cover the slowest solve.
 SOLVER_SECONDS_RANGE = (0.5, 60.0)
@@ -57,14 +67,28 @@ def apply_configured_limits(environ=os.environ) -> tuple[float, int]:
     global MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
     MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET = configured_solver_limits(environ)
     return MAX_SOLVER_SECONDS, CP_SAT_MODEL_UNIT_BUDGET
-ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion", "on_time_delivery"]
+
+
+def deterministic_wall_seconds(time_limit_seconds: float) -> float:
+    """The longest a repeatable search may run before the safety clock ends it."""
+    return max(time_limit_seconds * DETERMINISTIC_WALL_FACTOR, DETERMINISTIC_MIN_WALL_SECONDS)
+
+
+ObjectiveProfile = Literal["balanced", "due_dates", "earlier_completion", "on_time_delivery", "fewer_furnace_runs"]
+# Lateness, completion and makespan are weighted per planning step. A furnace run is weighted
+# per hour of steps, so its worth in hours is the same on every planning grid:
+# * balanced, due_dates: a run saved is worth 40 order-hours of waiting, and never 15 minutes
+#   of lateness, even on a lowest-priority order.
+# * earlier_completion: furnace runs are free.
+# * fewer_furnace_runs: a run saved is worth a lowest-priority order finishing a day late.
 OBJECTIVE_WEIGHTS: dict[ObjectiveProfile, dict[str, int]] = {
-    "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80},
-    "due_dates": {"weighted_tardiness": 4000, "total_completion": 6, "makespan": 40},
-    "earlier_completion": {"weighted_tardiness": 250, "total_completion": 30, "makespan": 160},
+    "balanced": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80, "furnace_run": 240},
+    "due_dates": {"weighted_tardiness": 4000, "total_completion": 6, "makespan": 40, "furnace_run": 240},
+    "earlier_completion": {"weighted_tardiness": 250, "total_completion": 30, "makespan": 160, "furnace_run": 0},
     # A deliberately separate objective: minimize the number of late orders.
     # It does not trade an extra late order for fewer late hours elsewhere.
     "on_time_delivery": {"late_order_count": 1},
+    "fewer_furnace_runs": {"weighted_tardiness": 1000, "total_completion": 6, "makespan": 80, "furnace_run": 24_000},
 }
 
 
@@ -83,131 +107,54 @@ def _safe_name(value: str) -> str:
     return re.sub(r"[^A-Za-z0-9_]", "_", value)
 
 
-def _greedy_schedule_hints(orders, parts_by_id, resources, task_vars, routes, batch_records, batch_resource, grid: PlanningGrid):
-    """Create a feasible list-schedule to seed CP-SAT's search."""
-    order_map = {order.id: order for order in orders}
-    order_nodes = {}
-    node_orders: dict[tuple, set[str]] = {}
-    predecessors: dict[tuple, dict[tuple, int]] = {}
+def _closed_windows(resource, lock_hours: float, grid: PlanningGrid) -> list[tuple[int, int]]:
+    """Merge a resource's work-in-progress lock and calendar closures into disjoint tick windows."""
+    windows = [
+        (grid.blackout_start_tick(float(start)), grid.hours_to_ticks(float(end)))
+        for start, end in getattr(resource, "blackout_windows", None) or []
+    ]
+    if lock_hours > 0:
+        windows.append((0, grid.hours_to_ticks(lock_hours)))
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(window for window in windows if window[1] > window[0]):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
 
-    for key, batch in batch_records.items():
-        node = ("batch", key[0], key[1])
-        node_orders[node] = set(batch["orders"])
-        predecessors[node] = {}
-        for order_id in batch["orders"]:
-            order_nodes[(order_id, "Sintering")] = node
-    for order in orders:
-        for stage in routes[order.id]:
-            if stage == "Sintering" and (order.id, stage) in order_nodes:
-                continue
-            node = ("order", order.id, stage)
-            order_nodes[(order.id, stage)] = node
-            node_orders[node] = {order.id}
-            predecessors[node] = {}
-    for order in orders:
-        route = routes[order.id]
-        for previous, following in zip(route, route[1:]):
-            edges = predecessors[order_nodes[(order.id, following)]]
-            source = order_nodes[(order.id, previous)]
-            edges[source] = max(edges.get(source, 0), transfer_ticks(order, following, grid))
 
-    # Include every resource used by any operation, then initialize CNC setup state.
-    resource_ids = set()
-    for task in task_vars.values():
-        resource_ids.update(task["assign"])
-    for choices in batch_resource.values():
-        resource_ids.update(choices)
-    free_at = {resource_id: 0 for resource_id in resource_ids}
-    resource_by_id = {resource.id: resource for resource in resources}
+def _first_gap(
+    booked: list[tuple[int, int, str | None]], ready: int, duration: int, resource, grid: PlanningGrid,
+    part_id: str | None = None, setup: int = 0, tool: list[tuple[int, int]] = (),
+) -> int:
+    """The earliest start on a machine between its booked work, outside closures and with its mold free.
 
-    completed: set[tuple] = set()
-    times: dict[tuple, tuple[int, int, str]] = {}
-    last_part: dict[str, str] = {}
-    tool_free_at: dict[str, int] = {}
-    for order in orders:
-        if order.locked_resource_id and order.locked_until_hour > 0:
-            free_at[order.locked_resource_id] = max(
-                free_at.get(order.locked_resource_id, 0), grid.hours_to_ticks(order.locked_until_hour)
-            )
-    while len(completed) < len(node_orders):
-        ready = [node for node in node_orders if node not in completed and predecessors[node].keys() <= completed]
-        if not ready:
-            raise SchedulingError("The work-order stage graph contains a cycle")
+    ``booked`` is sorted (start, end, part). ``setup`` applies next to work on a different part.
+    """
+    start = grid.next_open_tick(ready, duration, resource)
+    while True:
+        for booked_from, booked_until, other in booked[max(0, bisect_left(booked, (start,)) - 1):]:
+            gap = setup if other != part_id else 0
+            if start + duration + gap <= booked_from:
+                break
+            if start < booked_until + gap:
+                start = grid.next_open_tick(booked_until + gap, duration, resource)
+        busy_until = next((until for since, until in tool if start < until and start + duration > since), None)
+        if busy_until is None:
+            return start
+        start = grid.next_open_tick(busy_until, duration, resource)
 
-        def urgency(node):
-            associated = [order_map[oid] for oid in node_orders[node]]
-            return (
-                min(order.due_date_hours for order in associated),
-                -max(order.priority for order in associated),
-                min(order.wip_age_hours for order in associated),
-                str(node),
-            )
 
-        feasible_choices = []
-        for candidate_node in ready:
-            if candidate_node[0] == "batch":
-                key = (candidate_node[1], candidate_node[2])
-                candidates = list(batch_resource[key])
-                duration = batch_records[key]["duration"]
-            else:
-                order_id, stage = candidate_node[1], candidate_node[2]
-                candidates = list(task_vars[(order_id, stage)]["assign"])
-                duration = task_vars[(order_id, stage)]["duration"]
-                order = order_map[order_id]
-                if stage == order.current_stage and order.locked_resource_id:
-                    candidates = [item for item in candidates if item == order.locked_resource_id]
-            predecessor_end = max(
-                (times[pred][1] + lag for pred, lag in predecessors[candidate_node].items()), default=0
-            )
-            for resource_id in candidates:
-                resource = resource_by_id[resource_id]
-                setup = 0
-                tool = None
-                if candidate_node[0] == "order":
-                    part = parts_by_id[order_map[candidate_node[1]].part_id]
-                    if (
-                        is_discrete_stage(candidate_node[2])
-                        and resource_id in last_part
-                        and last_part[resource_id] != part.id
-                    ):
-                        setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
-                    if candidate_node[2] == "Molding" and part.tool_id:
-                        tool = part.tool_id
-                earliest = max(predecessor_end, free_at[resource_id] + setup)
-                if tool:
-                    earliest = max(earliest, tool_free_at.get(tool, 0))
-                if (
-                    candidate_node[0] == "order"
-                    and candidate_node[2] == order_map[candidate_node[1]].current_stage
-                ):
-                    earliest = max(earliest, grid.hours_to_ticks(order_map[candidate_node[1]].locked_until_hour))
-                earliest = grid.next_open_tick(earliest, duration, resource)
-                feasible_choices.append((
-                    earliest, urgency(candidate_node), str(candidate_node), resource_id,
-                    candidate_node, duration,
-                ))
-        if not feasible_choices:
-            raise SchedulingError("No feasible resource remains for ready manufacturing operations")
-        start, _, _, resource_id, node, duration = min(feasible_choices)
-        end = start + duration
-        times[node] = (start, end, resource_id)
-        free_at[resource_id] = end
-        if node[0] == "order" and is_discrete_stage(node[2]):
-            part = parts_by_id[order_map[node[1]].part_id]
-            last_part[resource_id] = part.id
-        if node[0] == "order" and node[2] == "Molding":
-            part = parts_by_id[order_map[node[1]].part_id]
-            if part.tool_id:
-                tool_free_at[part.tool_id] = end
-        completed.add(node)
-    return times, order_nodes
+class _LateForSharedRun(Exception):
+    """A lot reached the furnace after the shared run it was meant to join."""
 
 
 def _dispatch_orders(
     ordered_orders, available, parts_by_id, durations, grid: PlanningGrid, retained=(), hold_ticks: int = 0,
-    ledger: TransportLedger | None = None,
+    ledger: TransportLedger | None = None, shared_runs: dict[str, dict] | None = None,
 ):
-    """Dispatch lots in ranked order.
+    """Dispatch lots in ranked order, each operation in the first gap where it fits.
 
     With ``hold_ticks`` > 0 a sintering lot that would open a new furnace run may
     start later, by at most ``hold_ticks``, so that not-yet-dispatched lots of
@@ -219,7 +166,11 @@ def _dispatch_orders(
     before the run starts, capacity remains, cycle fits), so a held run is just a
     new run with a later start. Lots with work in progress at sintering and
     retained (pinned) operations are never held.
+
+    ``shared_runs`` maps lots to a run they must share: the first of them to reach
+    sintering places the run once every member is ready, and the others join it.
     """
+    placed_runs: dict[int, dict] = {}
     free_at = {resource.id: 0 for resource in available}
     lanes = {
         resource.id: ContinuousFurnaceLane(resource, grid)
@@ -228,10 +179,13 @@ def _dispatch_orders(
     resource_by_id = {resource.id: resource for resource in available}
     last_part: dict[str, str] = {}
     tool_free_at: dict[str, int] = {}
+    tool_booked: dict[str, list[tuple[int, int]]] = {}
     # Batch-furnace runs created in this pass: a later lot with the same recipe
     # can join one when it is ready before the run starts, capacity remains and
     # its own cycle fits inside the run. Retained (pinned) runs stay as saved.
     furnace_runs: dict[str, list[dict]] = {}
+    # Work placed in this pass. free_at and tool_free_at only cover locks and retained work.
+    booked: dict[str, list[tuple[int, int, str | None]]] = {resource.id: [] for resource in available}
     for order in ordered_orders:
         if order.locked_resource_id:
             free_at[order.locked_resource_id] = max(
@@ -270,6 +224,43 @@ def _dispatch_orders(
                         unplaced_lots.setdefault(recipe, {})[order.id] = (upstream, order.quantity)
                     break
                 upstream += duration
+
+    def place(order, part, stage, duration, resource, ready):
+        """The first start for this lot on a machine that takes one lot at a time."""
+        setup = grid.minutes_to_ticks(resource.setup_changeover_mins) if is_discrete_stage(stage) else 0
+        start = max(ready, free_at[resource.id])
+        if last_part.get(resource.id, part.id) != part.id:
+            start = max(start, free_at[resource.id] + setup)
+        if stage == order.current_stage:
+            start = max(start, grid.hours_to_ticks(order.locked_until_hour))
+        tool = ()
+        if stage == "Molding" and part.tool_id:
+            start = max(start, tool_free_at.get(part.tool_id, 0))
+            tool = tool_booked.get(part.tool_id, ())
+        return _first_gap(booked[resource.id], start, duration, resource, grid, part.id, setup, tool)
+
+    def book(part, stage, resource_id, start, end):
+        insort(booked[resource_id], (start, end, part.id))
+        if stage == "Molding" and part.tool_id:
+            insort(tool_booked.setdefault(part.tool_id, []), (start, end))
+
+    # A lot already on its machine goes first there, whatever its rank.
+    in_progress: dict[str, int] = {}
+    for order in sorted(ordered_orders, key=lambda order: (order.locked_until_hour, order.wo_number)):
+        if not (order.locked_resource_id and durations[order.id]):
+            continue
+        stage, duration, _ = durations[order.id][0]
+        resource = resource_by_id.get(order.locked_resource_id)
+        if (
+            resource is None or resource.stage != stage or stage == "Sintering" or resource.id in lanes
+            or stage != order.current_stage or (order.id, stage) in retained_by_operation
+        ):
+            continue
+        part = parts_by_id[order.part_id]
+        start = place(order, part, stage, duration, resource, transfer_ticks(order, stage, grid))
+        book(part, stage, resource.id, start, start + duration)
+        in_progress[order.id] = start
+
     for order in ordered_orders:
         part = parts_by_id[order.part_id]
         if hold_ticks > 0:
@@ -308,25 +299,51 @@ def _dispatch_orders(
                         f"No compatible debinding vessel can hold {order.quantity} units for {order.wo_number}"
                     )
                 raise SchedulingError(f"No active compatible resource for {order.wo_number} at {stage}")
+            shared = shared_runs.get(order.id) if shared_runs and stage == "Sintering" else None
+            if shared is not None:
+                run = placed_runs.get(id(shared))
+                if run is None:
+                    # The first member places the run for all of them.
+                    earliest = max(ready, shared["ready"])
+                    end, start, resource_id = min(
+                        (start + shared["duration"], start, resource.id)
+                        for resource in shared["furnaces"]
+                        for start in [_first_gap(
+                            booked[resource.id], max(earliest, free_at[resource.id]), shared["duration"], resource, grid,
+                        )]
+                    )
+                    run = placed_runs[id(shared)] = {
+                        "start": start, "end": end, "resource_id": resource_id, "batch_id": f"SCALE-{order.id}",
+                    }
+                    insort(booked[resource_id], (start, end, None))
+                    furnace_runs.setdefault(resource_id, []).append({
+                        "start": start, "end": end, "load": shared["load"],
+                        "recipe": part.sintering_recipe_id, "batch_id": run["batch_id"],
+                    })
+                if ready > run["start"]:
+                    raise _LateForSharedRun
+                operations.append(OperationResult(
+                    work_order_id=order.id, resource_id=run["resource_id"], stage=stage,
+                    start_hour=grid.ticks_to_hours(run["start"]), end_hour=grid.ticks_to_hours(run["end"]),
+                    batch_id=run["batch_id"],
+                ))
+                ready = run["end"]
+                continue
             choices = []
             for resource in candidates:
-                setup = 0
-                if (
-                    is_discrete_stage(stage)
-                    and resource.id in last_part
-                    and last_part[resource.id] != part.id
-                ):
-                    setup = grid.minutes_to_ticks(resource.setup_changeover_mins)
-                start = max(ready, free_at[resource.id] + setup)
-                if stage == order.current_stage:
-                    start = max(start, grid.hours_to_ticks(order.locked_until_hour))
-                if stage == "Molding" and part.tool_id:
-                    start = max(start, tool_free_at.get(part.tool_id, 0))
                 lane = lanes.get(resource.id)
-                start = (
-                    lane.next_start(start, duration, order.quantity, continuous_recipe(part, stage))
-                    if lane else grid.next_open_tick(start, duration, resource)
-                )
+                if position == 0 and order.id in in_progress:
+                    start = in_progress[order.id]
+                elif lane or stage == "Sintering":
+                    start = max(ready, free_at[resource.id])
+                    if stage == order.current_stage:
+                        start = max(start, grid.hours_to_ticks(order.locked_until_hour))
+                    start = (
+                        lane.next_start(start, duration, order.quantity, continuous_recipe(part, stage))
+                        if lane else _first_gap(booked[resource.id], start, duration, resource, grid)
+                    )
+                else:
+                    start = place(order, part, stage, duration, resource, ready)
                 # Rank by finish time; a new run is never preferred over an equal join.
                 choices.append((start + duration, 1, start, resource.id, None))
                 if stage == "Sintering" and not lane:
@@ -357,7 +374,7 @@ def _dispatch_orders(
                         if arrival > start and load + quantity <= capacity:
                             load += quantity
                             target = arrival
-                    held = grid.next_open_tick(target, duration, resource_by_id[resource_id])
+                    held = _first_gap(booked[resource_id], target, duration, resource_by_id[resource_id], grid)
                     if held <= start + hold_ticks:
                         start = held
                 end = start + duration
@@ -365,16 +382,15 @@ def _dispatch_orders(
             if lane:
                 lane.reserve(start, end, order.quantity, continuous_recipe(part, stage))
             elif joined is None:
-                free_at[resource_id] = end
-                if batch_id is not None:
+                if batch_id is None:
+                    if not (position == 0 and order.id in in_progress):
+                        book(part, stage, resource_id, start, end)
+                else:
+                    insort(booked[resource_id], (start, end, None))
                     furnace_runs.setdefault(resource_id, []).append({
                         "start": start, "end": end, "load": order.quantity,
                         "recipe": part.sintering_recipe_id, "batch_id": batch_id,
                     })
-            if is_discrete_stage(stage):
-                last_part[resource_id] = part.id
-            if stage == "Molding" and part.tool_id:
-                tool_free_at[part.tool_id] = end
             operations.append(OperationResult(
                 work_order_id=order.id,
                 resource_id=resource_id,
@@ -454,7 +470,15 @@ def _group_continuous_recipes(ranked, available, parts_by_id, durations):
     return grouped
 
 
-def _objective_score(orders, completed: dict[str, int], due_ticks: dict[str, int], weights) -> int:
+def _furnace_runs(operations) -> int:
+    return len({
+        (op.resource_id, op.batch_id) for op in operations if op.stage == "Sintering" and op.batch_id is not None
+    })
+
+
+def _objective_score(
+    orders, completed: dict[str, int], due_ticks: dict[str, int], weights, furnace_runs: int, grid: PlanningGrid,
+) -> int:
     """The objective CP-SAT and dispatch heuristic both minimize with shared scoring."""
     if "late_order_count" in weights:
         return sum(
@@ -469,6 +493,7 @@ def _objective_score(orders, completed: dict[str, int], due_ticks: dict[str, int
         weighted_tardiness * weights["weighted_tardiness"]
         + sum(completed.values()) * weights["total_completion"]
         + max(completed.values(), default=0) * weights["makespan"]
+        + furnace_runs * weights["furnace_run"] * grid.ticks_per_hour
     )
 
 
@@ -480,15 +505,133 @@ def schedule_objective_value(
     completed: dict[str, int] = {}
     for op in operations:
         completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), grid.hours_to_ticks(op.end_hour))
-    due_ticks = {order.id: grid.hours_to_ticks(order.due_date_hours) for order in orders}
-    return _objective_score(orders, completed, due_ticks, OBJECTIVE_WEIGHTS[objective_profile])
+    due_ticks = {order.id: grid.due_tick(order.due_date_hours) for order in orders}
+    return _objective_score(
+        orders, completed, due_ticks, OBJECTIVE_WEIGHTS[objective_profile], _furnace_runs(operations), grid,
+    )
 
 
 # Furnace hold windows tried as extra dispatch candidates (hours). Each adds one
 # dispatch pass per ranking, so they are skipped above FURNACE_HOLD_ORDER_LIMIT
 # orders to keep large solves fast (about 0.8 s at 600 orders, then superlinear).
 FURNACE_HOLD_HOURS = (2, 4, 8)
+# Waiting this long only pays when furnace runs are the main cost.
+LONG_FURNACE_HOLD_HOURS = (16, 32, 64)
 FURNACE_HOLD_ORDER_LIMIT = 600
+
+
+# Trial plans the furnace-sharing step may build, counted in orders so large workloads try fewer.
+FURNACE_SHARING_ORDER_BUDGET = 6_000
+
+
+def _share_furnace_runs(plan, orders, available, parts_by_id, durations, weights, due_ticks, grid, build):
+    """Combine furnace runs of one recipe while the plan's objective keeps improving.
+
+    ``plan`` is (score, operations, completed ticks) and ``build(shared_runs)`` returns another
+    such plan, or None when a lot would miss its run. Each trial makes the lots of two runs
+    wait for each other and rebuilds the whole plan, so queues after sintering are priced in.
+    Trials are ranked by an estimate and capped by a work budget, never by the clock.
+    """
+    order_map = {order.id: order for order in orders}
+    run_cost = weights["furnace_run"] * grid.ticks_per_hour
+    furnaces, cycle, group_of = {}, {}, {}
+    for order in orders:
+        part = parts_by_id[order.part_id]
+        for stage, duration, plant in durations[order.id]:
+            if stage == "Sintering":
+                furnaces[order.id] = [
+                    resource for resource in eligible_resources(available, part, stage, plant=plant)
+                    if continuous_feed(resource) is None
+                    and not (stage == order.current_stage and order.locked_resource_id not in (None, "", resource.id))
+                ]
+                cycle[order.id], group_of[order.id] = duration, (part.sintering_recipe_id, plant)
+
+    def combine(members, ready):
+        load = sum(order_map[order_id].quantity for order_id in members)
+        shared = [
+            resource for resource in furnaces[members[0]]
+            if resource.capacity_units >= load and all(resource in furnaces[order_id] for order_id in members)
+        ]
+        return shared and {
+            "furnaces": shared, "load": load, "members": members,
+            "duration": max(cycle[order_id] for order_id in members),
+            "ready": max(ready[order_id] for order_id in members),
+        }
+
+    trials = max(1, FURNACE_SHARING_ORDER_BUDGET // max(1, len(orders)))
+    rejected: set[frozenset] = set()
+    while trials > 0:
+        score, operations, completed = plan
+        runs, ready, previous_end = {}, {}, {}
+        for op in operations:
+            if op.stage == "Sintering" and op.batch_id is not None:
+                order = order_map[op.work_order_id]
+                arrival = previous_end.get(order.id, 0) + transfer_ticks(order, op.stage, grid)
+                if op.stage == order.current_stage:
+                    arrival = max(arrival, grid.hours_to_ticks(order.locked_until_hour))
+                ready[order.id] = arrival
+                runs.setdefault((op.resource_id, op.batch_id), []).append(op)
+            previous_end[op.work_order_id] = grid.hours_to_ticks(op.end_hour)
+        by_group: dict[tuple, list] = {}
+        for members in runs.values():
+            by_group.setdefault(group_of[members[0].work_order_id], []).append(members)
+        options = []
+        for group in by_group.values():
+            group.sort(key=lambda members: (members[0].start_hour, members[0].work_order_id))
+            for index, first in enumerate(group):
+                for second in group[index + 1:]:
+                    lots = [op.work_order_id for op in (*first, *second)]
+                    key = frozenset(lots)
+                    if key in rejected or not (run := combine(lots, ready)):
+                        continue
+                    # Estimate: one run saved, against every member leaving when the shared run ends.
+                    end = max(run["ready"], grid.hours_to_ticks(first[0].start_hour)) + run["duration"]
+                    cost = 0
+                    for op in (*first, *second):
+                        order = order_map[op.work_order_id]
+                        shift = end - grid.hours_to_ticks(op.end_hour)
+                        late_by = [max(0, finish - due_ticks[order.id])
+                                   for finish in (completed[order.id], completed[order.id] + shift)]
+                        cost += shift * weights["total_completion"]
+                        cost += (late_by[1] - late_by[0]) * order.priority * weights["weighted_tardiness"]
+                    if cost < run_cost:
+                        options.append((cost, sorted(lots), key, run))
+        improved = False
+        for _, _, key, run in sorted(options, key=lambda option: option[:2]):
+            if trials <= 0:
+                break
+            trials -= 1
+            assignment = {
+                op.work_order_id: shared
+                for members in runs.values()
+                if key.isdisjoint(op.work_order_id for op in members)
+                and (shared := combine([op.work_order_id for op in members], ready))
+                for op in members
+            }
+            assignment.update(dict.fromkeys(run["members"], run))
+            candidate = build(assignment)
+            if candidate is not None and candidate[0] < score:
+                plan, improved = candidate, True
+                break
+            rejected.add(key)
+        if not improved:
+            break
+    return plan
+
+
+def _least_furnace_runs(orders, available, parts_by_id, durations) -> int:
+    """Runs no plan can avoid: each recipe's total quantity over its largest furnace, when only batch furnaces fit."""
+    demand: dict[tuple[str, str | None], list] = {}
+    for order in orders:
+        part = parts_by_id[order.part_id]
+        for stage, _, plant in durations[order.id]:
+            if stage == "Sintering":
+                group = demand.setdefault((part.sintering_recipe_id, plant), [0, 0, False])
+                furnaces = eligible_resources(available, part, stage, plant=plant)
+                group[0] += order.quantity
+                group[1] = max(group[1], *(resource.capacity_units for resource in furnaces), 1)
+                group[2] |= any(continuous_feed(resource) is not None for resource in furnaces)
+    return sum(-(-quantity // capacity) for quantity, capacity, lane in demand.values() if not lane)
 
 
 def _solve_scale_fallback(
@@ -509,7 +652,7 @@ def _solve_scale_fallback(
         for order in orders
     }
     weights = OBJECTIVE_WEIGHTS[objective_profile]
-    due_ticks = {order.id: grid.hours_to_ticks(order.due_date_hours) for order in orders}
+    due_ticks = {order.id: grid.due_tick(order.due_date_hours) for order in orders}
     rankings = {
         "earliest_due": lambda order: (order.due_date_hours, -order.priority, work[order.id]),
         "priority_slack": lambda order: ((due_ticks[order.id] - work[order.id]) / max(1, order.priority), -order.priority),
@@ -534,8 +677,8 @@ def _solve_scale_fallback(
             candidates["earliest_due"], available, parts_by_id, durations,
         )
 
-    def score_candidate(completed):
-        return _objective_score(orders, completed, due_ticks, weights)
+    def score_candidate(completed, furnace_runs):
+        return _objective_score(orders, completed, due_ticks, weights, furnace_runs, grid)
 
     best = None
     retained = ()
@@ -547,16 +690,17 @@ def _solve_scale_fallback(
         for op in source:
             end = grid.hours_to_ticks(op.end_hour)
             completed[op.work_order_id] = max(completed.get(op.work_order_id, 0), end)
-        best = (score_candidate(completed), source, "source_schedule")
+        best = (score_candidate(completed, _furnace_runs(source)), source, "source_schedule")
 
     batch_furnaces = any(
         resource.stage == "Sintering" and continuous_feed(resource) is None for resource in available
     )
     variants = [(policy, ranked, 0) for policy, ranked in candidates.items()]
     if batch_furnaces and len(orders) <= FURNACE_HOLD_ORDER_LIMIT:
+        long_holds = LONG_FURNACE_HOLD_HOURS if objective_profile == "fewer_furnace_runs" else ()
         variants.extend(
             (f"{policy}+hold{hold_hours}h", ranked, hold_hours * grid.ticks_per_hour)
-            for hold_hours in FURNACE_HOLD_HOURS
+            for hold_hours in (*FURNACE_HOLD_HOURS, *long_holds)
             for policy, ranked in candidates.items()
         )
     attempted = set()
@@ -583,6 +727,9 @@ def _solve_scale_fallback(
             except ValueError as exc:
                 transport_note = str(exc)
     best_trips = 0
+    best_ranked = None
+    best_lateness = 0
+    priority_of = {order.id: order.priority for order in orders}
     for policy, ranked, hold_ticks in variants:
         fingerprint = (tuple(order.id for order in ranked), hold_ticks)
         if fingerprint in attempted:
@@ -606,13 +753,37 @@ def _solve_scale_fallback(
             and grid.ticks_to_hours(max(completed.values(), default=0)) > calendar_coverage_hours
         ):
             continue
-        score = score_candidate(completed)
+        score = score_candidate(completed, _furnace_runs(operations))
         evaluated += 1
-        if best is None or score < best[0]:
+        # Equal scores: prefer less lateness, which the late-order count does not see.
+        lateness = sum(max(0, end - due_ticks[order_id]) * priority_of[order_id] for order_id, end in completed.items())
+        if best is None or (score, lateness) < (best[0], best_lateness):
+            best_lateness = lateness
             best = (score, operations, policy)
+            best_ranked, best_completed = ranked, completed
             best_trips = ledger.trips if ledger is not None else 0
     assert best is not None
     score, operations, policy = best
+    if weights.get("furnace_run") and batch_furnaces and not pins and len(orders) <= FURNACE_HOLD_ORDER_LIMIT:
+        def build(shared_runs):
+            nonlocal evaluated
+            ledger = make_ledger() if make_ledger and not transport_note else None
+            try:
+                operations, completed = _dispatch_orders(
+                    best_ranked, available, parts_by_id, durations, grid, ledger=ledger, shared_runs=shared_runs,
+                )
+            except (_LateForSharedRun, ValueError):
+                return None
+            evaluated += 1
+            trips[id(operations)] = ledger.trips if ledger is not None else 0
+            return score_candidate(completed, _furnace_runs(operations)), operations, completed
+
+        trips = {id(operations): best_trips}
+        improved, operations, _ = _share_furnace_runs(
+            (score, operations, best_completed), orders, available, parts_by_id, durations, weights, due_ticks, grid, build,
+        )
+        if improved < score:
+            score, policy, best_trips = improved, f"{policy}+shared_runs", trips[id(operations)]
     if pins:
         operations = sorted(
             (replace(op, delay_reason=None) for op in operations),
@@ -620,25 +791,7 @@ def _solve_scale_fallback(
         )
 
     metrics, late_ids, completions = calculate_metrics(orders, available, operations)
-    late_set = set(late_ids)
-    resource_names = {resource.id: resource.name for resource in available}
-    operations_by_order: dict[str, list[OperationResult]] = {}
-    for operation in operations:
-        operations_by_order.setdefault(operation.work_order_id, []).append(operation)
-    explanations = {}
-    for order in orders:
-        order_ops = operations_by_order.get(order.id, ())
-        previous_end = 0.0
-        for op in order_ops:
-            if op.start_hour - previous_end > 0.24:
-                op.delay_reason = f"Queue on {op.stage} resource {resource_names[op.resource_id]}"
-            op.is_late = order.id in late_set
-            previous_end = op.end_hour
-        if order.id in late_set:
-            explanations[order.id] = next(
-                (op.delay_reason for op in order_ops if op.delay_reason),
-                "Capacity-constrained weighted-tardiness schedule",
-            )
+    explanations = explain_waits(orders, available, operations, late_ids, grid)
     metrics["solver_status"] = "HEURISTIC_SCALE_FALLBACK"
     metrics["cp_sat_status"] = "NOT_RUN_SCALE_FALLBACK"
     if continuous:
@@ -656,7 +809,7 @@ def _solve_scale_fallback(
         )
         for order in orders
     }
-    lower_bound = score_candidate(optimistic_completion)
+    lower_bound = score_candidate(optimistic_completion, _least_furnace_runs(orders, available, parts_by_id, durations))
     metrics["objective_lower_bound"] = lower_bound
     metrics["optimality_gap_pct"] = 100 * (score - lower_bound) / max(1, score)
     metrics["objective_profile"] = objective_profile
@@ -788,10 +941,10 @@ def exceeds_cp_sat_model_budget(
         for stage, plant in locations.items():
             if stage == "Sintering":
                 group = (part.sintering_recipe_id, plant)
-                # First-fit packing may scan every earlier order in this group.
+                # Every pair of lots in this group may share a run: one literal, two linked times.
                 previous = furnace_group_counts.get(group, 0)
                 furnace_group_counts[group] = previous + 1
-                units += previous
+                units += 2 * previous
             candidates = eligible_resources(
                 stage_resources.get((stage, plant), ()), part, stage, plant=plant, quantity=order.quantity,
             )
@@ -800,7 +953,6 @@ def exceeds_cp_sat_model_budget(
                     continue
                 if stage == "Sintering" and resource.capacity_units < order.quantity:
                     continue
-                # A furnace candidate is counted per order, before compatible batches are packed.
                 units += 1 + len(getattr(resource, "blackout_windows", None) or [])
                 if is_discrete_stage(stage) and resource.setup_changeover_mins > 0:
                     count = setup_counts.get(resource.id, 0) + 1
@@ -833,9 +985,11 @@ def solve(
     transport=None,
     transport_origin=None,
 ) -> ScheduleResult:
-    """Solve one schedule. Sintering lots and their furnace assignments are
-    decisions in CP-SAT; lots share a recipe and cannot exceed chosen furnace
-    capacity. All other stage operations are optional machine intervals.
+    """Solve one schedule. Which lots share a furnace run, the run's furnace and
+    its start are all decisions in CP-SAT; a run holds one recipe and never more
+    than the furnace capacity. All other stage operations are optional machine
+    intervals. The search starts from the best dispatch plan, and the better of
+    the two plans is returned.
     """
     orders = [order for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     down = down_resource_ids or set()
@@ -882,12 +1036,16 @@ def solve(
             resource_lock_hours[order.locked_resource_id] = max(
                 resource_lock_hours.get(order.locked_resource_id, 0.0), order.locked_until_hour
             )
-    for resource_id, locked_until in resource_lock_hours.items():
-        if resource_id in intervals_by_resource:
-            lock_end = grid.hours_to_ticks(locked_until)
-            intervals_by_resource[resource_id].append(
-                model.NewIntervalVar(0, lock_end, lock_end, f"lock_{_safe_name(resource_id)}")
-            )
+    for resource in available:
+        # Lots overlap on a continuous lane, so lanes keep their closures as per-lot conditions.
+        if resource.id in lanes_by_id:
+            continue
+        for index, (closed_from, closed_until) in enumerate(
+            _closed_windows(resource, resource_lock_hours.get(resource.id, 0.0), grid)
+        ):
+            intervals_by_resource[resource.id].append(model.NewFixedSizeIntervalVar(
+                closed_from, closed_until - closed_from, f"closed_{_safe_name(resource.id)}_{index}",
+            ))
 
     # Create a start/end pair for each operation before linking precedence.
     for order in orders:
@@ -899,33 +1057,31 @@ def solve(
             start = model.NewIntVar(0, horizon_ticks, f"s_{order.id}_{_safe_name(stage)}")
             end = model.NewIntVar(0, horizon_ticks, f"e_{order.id}_{_safe_name(stage)}")
             duration = duration_ticks(order, part, stage, grid)
-            # Furnace orders share one batch end. Its common run time is
-            # applied after recipe-compatible members are packed below.
+            # A lot that joins a longer furnace run leaves with that run, so its
+            # end may be later than its own cycle.
             sinter_candidates = eligible_resources(
                 available, part, stage, plant=plants_by_order[order.id][stage], quantity=order.quantity,
             ) if stage == "Sintering" and continuous else []
             lane_sintering = any(resource.id in lanes_by_id for resource in sinter_candidates)
             locked_here = stage == order.current_stage and bool(order.locked_resource_id)
             # A lot that may use a batch furnace or a lane decides in the model which to use.
-            in_batch = None
-            if lane_sintering and not locked_here and any(
-                resource.id not in lanes_by_id for resource in sinter_candidates
-            ):
-                in_batch = model.NewBoolVar(f"in_batch_{order.id}")
-            elif lane_sintering and locked_here:
+            batch_sintering = stage == "Sintering" and not lane_sintering
+            if lane_sintering and locked_here:
                 lane_sintering = order.locked_resource_id in lanes_by_id
-            if stage != "Sintering" or (lane_sintering and in_batch is None):
+                batch_sintering = not lane_sintering
+            elif lane_sintering:
+                batch_sintering = any(resource.id not in lanes_by_id for resource in sinter_candidates)
+            if batch_sintering:
+                model.Add(end >= start + duration)
+            else:
                 model.Add(end == start + duration)
-            elif in_batch is not None:
-                model.Add(end == start + duration).OnlyEnforceIf(in_batch.Not())
             task_vars[(order.id, stage)] = {
                 "start": start,
                 "end": end,
                 "duration": duration,
                 "assign": {},
-                "intervals": {},
                 "lane_sintering": lane_sintering,
-                "in_batch": in_batch,
+                "batch_sintering": batch_sintering,
             }
 
     if pins.keys() - task_vars.keys():
@@ -935,6 +1091,7 @@ def solve(
     # intervals enforce exclusive use of each press, oven, CNC, or station.
     # Continuous lanes collect their candidate lots for lane constraints instead.
     lane_lots: dict[str, list] = {}
+    furnace_lots: dict[str, dict] = {}
     for order in orders:
         part = parts_by_id[order.part_id]
         for stage, plant in plants_by_order[order.id].items():
@@ -971,21 +1128,18 @@ def solve(
                     f"iv_{order.id}_{_safe_name(resource.id)}",
                 )
                 task["assign"][resource.id] = use
-                task["intervals"][resource.id] = interval
                 if resource.id in lanes_by_id:
                     lane_lots.setdefault(resource.id, []).append((
                         use, task["start"], task["end"], task["duration"], order.quantity,
                         continuous_recipe(part, stage),
                     ))
+                    _add_blackout_constraints(model, task["start"], task["end"], resource, use, order.id, grid)
                 else:
                     intervals_by_resource[resource.id].append(interval)
-                _add_blackout_constraints(model, task["start"], task["end"], resource, use, order.id, grid)
                 if stage == "Molding" and part.tool_id:
                     intervals_by_tool.setdefault(part.tool_id, []).append(interval)
                 choices.append(use)
-            if task.get("in_batch") is not None:
-                model.Add(sum(choices) + task["in_batch"] == 1)
-            else:
+            if not task["batch_sintering"]:
                 model.AddExactlyOne(choices)
             pin = pins.get((order.id, stage))
             if pin is not None:
@@ -1003,146 +1157,114 @@ def solve(
     for resource_id, lots in lane_lots.items():
         _add_lane_constraints(model, lanes_by_id[resource_id], lots, grid)
 
-    # Consolidate recipe-compatible orders into capacity-safe batch groups.
-    # The model still chooses the furnace and start time for every group; the
-    # deterministic first-fit packing keeps orders with early due dates in the
-    # earliest compatible lots while avoiding interchangeable empty slots.
-    sinter_ids_by_recipe: dict[str, list[str]] = {}
-    pinned_cycles_by_recipe: dict[str, dict[tuple[str, str, float, float], list[str]]] = {}
-    recipe_by_cycle: dict[tuple[str, str, float, float], str] = {}
+    # Lots of one recipe and plant may share a furnace run, and the model decides
+    # which do. The longest lot of a run leads it (ties follow the ranking below):
+    # it sets the run length and books the furnace. Every other member joins it.
+    furnace_groups: dict[tuple[str, str | None], list[str]] = {}
+    pinned_cycles: dict[tuple[str, str, float, float], list[str]] = {}
     for order in orders:
         sinter_task = task_vars.get((order.id, "Sintering"))
-        if sinter_task and (not sinter_task["lane_sintering"] or sinter_task["in_batch"] is not None):
-            part = parts_by_id[order.part_id]
-            group = f"{part.sintering_recipe_id}@@{plants_by_order[order.id]['Sintering'] or ''}"
-            sinter_ids_by_recipe.setdefault(group, []).append(order.id)
-            pin = pins.get((order.id, "Sintering"))
-            if pin is not None and pin.batch_id is not None:
-                cycle = (pin.batch_id, pin.resource_id, pin.start_hour, pin.end_hour)
-                if recipe_by_cycle.setdefault(cycle, group) != group:
-                    raise SchedulingError("A pinned furnace batch must share one recipe and plant")
-                pinned_cycles_by_recipe.setdefault(group, {}).setdefault(cycle, []).append(order.id)
+        if not sinter_task or not sinter_task["batch_sintering"]:
+            continue
+        group = (parts_by_id[order.part_id].sintering_recipe_id, plants_by_order[order.id]["Sintering"])
+        pin = pins.get((order.id, "Sintering"))
+        if pin is not None and pin.batch_id is not None:
+            members = pinned_cycles.setdefault((pin.batch_id, pin.resource_id, pin.start_hour, pin.end_hour), [])
+            if members and furnace_lots[members[0]]["group"] != group:
+                raise SchedulingError("A pinned furnace batch must share one recipe and plant")
+            members.append(order.id)
+            furnace_lots[order.id] = {"group": group, "pin": pin}
+        else:
+            furnace_groups.setdefault(group, []).append(order.id)
 
-    batch_resource: dict[tuple[str, int], dict[str, object]] = {}
-    order_batch_slots: dict[str, tuple[str, int]] = {}
-    batch_records: dict[tuple[str, int], dict] = {}
-
-    for recipe_and_plant, order_ids in sinter_ids_by_recipe.items():
-        recipe_id, plant = recipe_and_plant.split("@@", 1)
-        plant = plant or None
-        order_ids.sort(key=lambda oid: (order_map[oid].due_date_hours, -order_map[oid].priority, order_map[oid].wo_number))
-        packed: list[dict] = []
-        for order_id in order_ids:
-            if (order_id, "Sintering") in pins:
-                continue
+    for (batch_id, resource_id, start_hour, end_hour), members in pinned_cycles.items():
+        recipe_id, plant = furnace_lots[members[0]]["group"]
+        load = sum(order_map[order_id].quantity for order_id in members)
+        furnaces = [
+            resource for resource in available if resource.id == resource_id and resource.capacity_units >= load
+        ]
+        start_tick, end_tick = grid.hours_to_ticks(start_hour), grid.hours_to_ticks(end_hour)
+        for order_id in members:
             order = order_map[order_id]
-            part = parts_by_id[order.part_id]
-            candidates = {
-                resource.id: resource for resource in eligible_resources(available, part, "Sintering", plant=plant)
-                if resource.id not in lanes_by_id and resource.capacity_units >= order.quantity and (
+            if order.current_stage == "Sintering" and (
+                (order.locked_resource_id and order.locked_resource_id != resource_id)
+                or grid.hours_to_ticks(order.locked_until_hour) > start_tick
+            ):
+                raise SchedulingError("A pinned furnace batch conflicts with a work order lock")
+            furnaces = eligible_resources(furnaces, parts_by_id[order.part_id], "Sintering", plant=plant)
+        if not furnaces:
+            raise SchedulingError("A pinned furnace cannot process every member or the total batch load")
+        duration = max(task_vars[(order_id, "Sintering")]["duration"] for order_id in members)
+        if end_tick - start_tick != duration:
+            raise SchedulingError("A pinned furnace batch has a different cycle duration")
+        for order_id in members:
+            model.Add(task_vars[(order_id, "Sintering")]["start"] == start_tick)
+            model.Add(task_vars[(order_id, "Sintering")]["end"] == end_tick)
+        intervals_by_resource[resource_id].append(
+            model.NewFixedSizeIntervalVar(start_tick, duration, f"pinned_run_{_safe_name(resource_id)}_{start_tick}")
+        )
+
+    for group, order_ids in furnace_groups.items():
+        recipe_id, plant = group
+        order_ids.sort(key=lambda order_id: (
+            -task_vars[(order_id, "Sintering")]["duration"], order_map[order_id].due_date_hours,
+            -order_map[order_id].priority, order_map[order_id].wo_number,
+        ))
+        for index, order_id in enumerate(order_ids):
+            order = order_map[order_id]
+            task = task_vars[(order_id, "Sintering")]
+            furnaces = {
+                resource.id: resource for resource in eligible_resources(
+                    available, parts_by_id[order.part_id], "Sintering", plant=plant, quantity=order.quantity,
+                )
+                if resource.id not in lanes_by_id and (
                     order.current_stage != "Sintering"
                     or not order.locked_resource_id or resource.id == order.locked_resource_id
                 )
             }
-            if not candidates:
+            if not furnaces:
                 raise SchedulingError(f"No compatible furnace has capacity for {order.quantity} parts of recipe {recipe_id}")
-            for batch in packed:
-                load = batch["load"] + order.quantity
-                shared = [
-                    resource for resource in batch["candidates"]
-                    if resource.id in candidates and resource.capacity_units >= load
-                ]
-                if shared:
-                    batch.update(load=load, candidates=shared)
-                    batch["orders"].append(order_id)
-                    break
-            else:
-                packed.append({"orders": [order_id], "load": order.quantity, "candidates": list(candidates.values())})
-        for members in pinned_cycles_by_recipe.get(recipe_and_plant, {}).values():
-            packed.append({
-                "orders": members,
-                "load": sum(order_map[order_id].quantity for order_id in members),
-                "pin": pins[(members[0], "Sintering")],
-            })
-
-        for slot, batch in enumerate(packed):
-            key = (recipe_and_plant, slot)
-            safe_recipe = _safe_name(recipe_and_plant)
-            pin = batch.get("pin")
-            if pin is None:
-                batch_candidates = batch["candidates"]
-            else:
-                batch_candidates = [
-                    resource for resource in available
-                    if resource.id == pin.resource_id and resource.capacity_units >= batch["load"]
-                ]
-                for order_id in batch["orders"]:
-                    order = order_map[order_id]
-                    if order.current_stage == "Sintering" and (
-                        (order.locked_resource_id and order.locked_resource_id != pin.resource_id)
-                        or grid.hours_to_ticks(order.locked_until_hour) > grid.hours_to_ticks(pin.start_hour)
-                    ):
-                        raise SchedulingError("A pinned furnace batch conflicts with a work order lock")
-                    part = parts_by_id[order.part_id]
-                    batch_candidates = eligible_resources(batch_candidates, part, "Sintering", plant=plant)
-                if not batch_candidates:
-                    raise SchedulingError("A pinned furnace cannot process every member or the total batch load")
-            if not batch_candidates:
-                raise SchedulingError(
-                    f"No compatible furnace has capacity for {batch['load']} parts of recipe {recipe_id}"
-                )
-            duration = max(task_vars[(oid, "Sintering")]["duration"] for oid in batch["orders"])
-            start = model.NewIntVar(0, horizon_ticks, f"batch_s_{safe_recipe}_{slot}")
-            end = model.NewIntVar(0, horizon_ticks, f"batch_e_{safe_recipe}_{slot}")
-            model.Add(end == start + duration)
-            if pin is not None:
-                start_tick, end_tick = grid.hours_to_ticks(pin.start_hour), grid.hours_to_ticks(pin.end_hour)
-                if end_tick - start_tick != duration:
-                    raise SchedulingError("A pinned furnace batch has a different cycle duration")
-                model.Add(start == start_tick)
-                model.Add(end == end_tick)
-            member_choices = []
-            for order_id in batch["orders"]:
-                order_batch_slots[order_id] = key
-                task = task_vars[(order_id, "Sintering")]
-                in_batch = task.get("in_batch")
-                member_choices.append(in_batch)
-                if in_batch is None:
-                    model.Add(task["start"] == start)
-                    model.Add(task["end"] == end)
-                else:
-                    model.Add(task["start"] == start).OnlyEnforceIf(in_batch)
-                    model.Add(task["end"] == end).OnlyEnforceIf(in_batch)
-            choices = []
-            resource_choices = {}
-            for resource in batch_candidates:
-                use = model.NewBoolVar(f"batch_furnace_{safe_recipe}_{slot}_{_safe_name(resource.id)}")
-                resource_choices[resource.id] = use
-                choices.append(use)
-                interval = model.NewOptionalIntervalVar(
-                    start, duration, end, use,
-                    f"batch_iv_{safe_recipe}_{slot}_{_safe_name(resource.id)}",
-                )
-                intervals_by_resource[resource.id].append(interval)
-                _add_blackout_constraints(
-                    model, start, end, resource, use,
-                    f"batch_{safe_recipe}_{slot}_{_safe_name(resource.id)}", grid,
-                )
-            if any(choice is None for choice in member_choices):
-                model.AddExactlyOne(choices)
-            else:
-                # A batch whose flexible lots all moved to lanes does not run.
-                present = model.NewBoolVar(f"batch_present_{safe_recipe}_{slot}")
-                model.AddMaxEquality(present, member_choices)
-                model.Add(sum(choices) == present)
-            batch_resource[key] = resource_choices
-            batch_records[key] = {
-                "orders": batch["orders"],
-                "load": batch["load"],
-                "start": start,
-                "end": end,
-                "duration": duration,
+            leads = model.NewBoolVar(f"leads_{order_id}")
+            books = {}
+            for resource_id in furnaces:
+                use = model.NewBoolVar(f"run_{order_id}_{_safe_name(resource_id)}")
+                books[resource_id] = use
+                intervals_by_resource[resource_id].append(model.NewOptionalIntervalVar(
+                    task["start"], task["duration"], task["end"], use, f"run_iv_{order_id}_{_safe_name(resource_id)}",
+                ))
+            model.Add(sum(books.values()) == leads)
+            joins = {}
+            for leader_id in order_ids[:index]:
+                leader = furnace_lots[leader_id]
+                load = order.quantity + order_map[leader_id].quantity
+                if not any(
+                    resource_id in furnaces and resource.capacity_units >= load
+                    for resource_id, resource in leader["furnaces"].items()
+                ):
+                    continue
+                join = model.NewBoolVar(f"join_{order_id}_{leader_id}")
+                leader_task = task_vars[(leader_id, "Sintering")]
+                model.AddImplication(join, leader["leads"])
+                model.Add(task["start"] == leader_task["start"]).OnlyEnforceIf(join)
+                model.Add(task["end"] == leader_task["end"]).OnlyEnforceIf(join)
+                for resource_id, use in leader["books"].items():
+                    if resource_id not in furnaces:
+                        model.AddBoolOr([join.Not(), use.Not()])
+                joins[leader_id] = join
+                leader["joined_by"].append((order.quantity, join))
+            # Exactly one role: lead a run, join one, or use a continuous lane.
+            model.AddExactlyOne([leads, *joins.values(), *task["assign"].values()])
+            furnace_lots[order_id] = {
+                "group": group, "furnaces": furnaces, "leads": leads, "books": books, "joins": joins, "joined_by": [],
             }
+        for order_id in order_ids:
+            lot = furnace_lots[order_id]
+            if lot["joined_by"]:
+                model.Add(
+                    order_map[order_id].quantity * lot["leads"]
+                    + sum(quantity * join for quantity, join in lot["joined_by"])
+                    <= sum(lot["furnaces"][resource_id].capacity_units * use for resource_id, use in lot["books"].items())
+                )
 
     # Stage precedence applies to each work order, including its selected
     # sintering batch interval.
@@ -1238,7 +1360,7 @@ def solve(
 
     weights = OBJECTIVE_WEIGHTS[objective_profile]
     late_vars = {}
-    late_order_vars = []
+    late_order_vars = {}
     end_vars = []
     objective_terms = []
     for order in orders:
@@ -1246,7 +1368,7 @@ def solve(
         if not route:
             continue
         completion = task_vars[(order.id, route[-1])]["end"]
-        due_ticks = grid.hours_to_ticks(order.due_date_hours)
+        due_ticks = grid.due_tick(order.due_date_hours)
         late = model.NewIntVar(0, horizon_ticks + max(0, -due_ticks), f"late_{order.id}")
         model.AddMaxEquality(late, [completion - due_ticks, model.NewConstant(0)])
         late_vars[order.id] = late
@@ -1254,7 +1376,7 @@ def solve(
             late_order = model.NewBoolVar(f"late_order_{order.id}")
             model.Add(completion > due_ticks).OnlyEnforceIf(late_order)
             model.Add(completion <= due_ticks).OnlyEnforceIf(late_order.Not())
-            late_order_vars.append(late_order)
+            late_order_vars[order.id] = late_order
         end_vars.append(completion)
         if "late_order_count" not in weights:
             objective_terms.append(late * order.priority * weights["weighted_tardiness"])
@@ -1263,37 +1385,49 @@ def solve(
     if end_vars:
         model.AddMaxEquality(makespan, end_vars)
     if "late_order_count" in weights:
-        objective_terms.extend(late_order_vars)
+        objective_terms.extend(late_order_vars.values())
     else:
         objective_terms.append(makespan * weights["makespan"])
+        run_cost = weights["furnace_run"] * grid.ticks_per_hour
+        objective_terms.extend(lot["leads"] * run_cost for lot in furnace_lots.values() if "leads" in lot)
+        objective_terms.append(len(pinned_cycles) * run_cost)
     model.Minimize(sum(objective_terms))
 
-    hint_times, hint_order_nodes = _greedy_schedule_hints(
-        orders, parts_by_id, available, task_vars, routes, batch_records, batch_resource, grid,
+    # Start from the best dispatch plan, so the search opens with a feasible schedule
+    # and only has to improve on it.
+    start_plan = _solve_scale_fallback(
+        orders, available, parts_by_id, time_limit_seconds=time_limit_seconds, objective_profile=objective_profile,
+        grid=grid, calendar_coverage_hours=calendar_coverage_hours, continuous=continuous,
+        transport=transport, transport_origin=transport_origin,
     )
-    for order in orders:
-        for stage in routes[order.id]:
-            task = task_vars[(order.id, stage)]
-            start, end, chosen_resource = hint_times[hint_order_nodes[(order.id, stage)]]
-            model.AddHint(task["start"], start)
-            model.AddHint(task["end"], end)
-            if task.get("in_batch") is not None:
-                model.AddHint(task["in_batch"], 1)
-            if stage != "Sintering" or task["lane_sintering"]:
-                for resource_id, use in task["assign"].items():
-                    model.AddHint(use, int(resource_id == chosen_resource))
-    for key, batch in batch_records.items():
-        start, end, chosen_resource = hint_times[("batch", key[0], key[1])]
-        model.AddHint(batch["start"], start)
-        model.AddHint(batch["end"], end)
-        for resource_id, use in batch_resource[key].items():
-            model.AddHint(use, int(resource_id == chosen_resource))
+    planned = {(op.work_order_id, op.stage): op for op in start_plan.operations}
+    planned.update(pins)
+    planned_ticks = {
+        key: (grid.hours_to_ticks(op.start_hour), grid.hours_to_ticks(op.end_hour)) for key, op in planned.items()
+    }
+    for key, task in task_vars.items():
+        start, end = planned_ticks[key]
+        model.AddHint(task["start"], start)
+        model.AddHint(task["end"], end)
+        for resource_id, use in task["assign"].items():
+            model.AddHint(use, int(resource_id == planned[key].resource_id))
+    run_leaders: dict[tuple, str] = {}
+    for order_ids in furnace_groups.values():
+        for order_id in order_ids:  # In ranking order, so the first member seen leads its run.
+            op, lot = planned[(order_id, "Sintering")], furnace_lots[order_id]
+            leader_id = None
+            if op.resource_id not in lanes_by_id:
+                leader_id = run_leaders.setdefault((op.resource_id, op.batch_id), order_id)
+            model.AddHint(lot["leads"], int(leader_id == order_id))
+            for resource_id, use in lot["books"].items():
+                model.AddHint(use, int(leader_id == order_id and resource_id == op.resource_id))
+            for other_id, join in lot["joins"].items():
+                model.AddHint(join, int(other_id == leader_id))
     for resource_id, circuit in setup_circuits.items():
         stage = circuit["stage"]
         sequence = sorted(
-            (order_id for order_id in circuit["orders"]
-             if hint_times[hint_order_nodes[(order_id, stage)]][2] == resource_id),
-            key=lambda order_id: hint_times[hint_order_nodes[(order_id, stage)]][0],
+            (order_id for order_id in circuit["orders"] if planned[(order_id, stage)].resource_id == resource_id),
+            key=lambda order_id: planned_ticks[(order_id, stage)],
         )
         selected_arcs = set()
         if sequence:
@@ -1303,167 +1437,148 @@ def solve(
         model.AddHint(circuit["empty"], int(not sequence))
         for arc_key, arc in circuit["arc_vars"].items():
             model.AddHint(arc, int(arc_key in selected_arcs))
-    hinted_makespan = 0
+    # The makespan follows from the rest and stays unhinted: OR-Tools 9.15 aborts the whole
+    # process when interleaved workers stop just after loading a hint with nothing missing.
     for order in orders:
         route = routes[order.id]
         if not route:
             continue
-        completion = hint_times[hint_order_nodes[(order.id, route[-1])]][1]
-        hinted_makespan = max(hinted_makespan, completion)
-        due_ticks = grid.hours_to_ticks(order.due_date_hours)
-        model.AddHint(late_vars[order.id], max(0, completion - due_ticks))
-    model.AddHint(makespan, hinted_makespan)
+        completion = planned_ticks[(order.id, route[-1])][1]
+        lateness = max(0, completion - grid.due_tick(order.due_date_hours))
+        model.AddHint(late_vars[order.id], lateness)
+        if order.id in late_order_vars:
+            model.AddHint(late_order_vars[order.id], int(lateness > 0))
 
     cp_solver = cp_model.CpSolver()
     effective_time_limit = max(0.1, min(time_limit_seconds, MAX_SOLVER_SECONDS))
-    cp_solver.parameters.num_search_workers = CP_SAT_SEARCH_WORKERS
     cp_solver.parameters.random_seed = CP_SAT_RANDOM_SEED
+    # Repeated presolve rounds and probing took longer than finding a first plan and
+    # rarely changed these models, so the time goes to the search instead.
+    cp_solver.parameters.max_presolve_iterations = 1
+    cp_solver.parameters.cp_model_probing_level = 0
+    clock_stopped = threading.Event()
     if deterministic:
-        # Interleaved workers with a work limit return the same solution on
-        # every run with the same model and runtime.
+        # An interleaved search with a work limit returns the same solution on every run with
+        # the same model and runtime. OR-Tools does not say which limit ended a search, so the
+        # clock is kept outside it and the flag is exact.
+        cp_solver.parameters.num_search_workers = 1
         cp_solver.parameters.interleave_search = True
-        cp_solver.parameters.max_deterministic_time = effective_time_limit
-        cp_solver.parameters.max_time_in_seconds = effective_time_limit * DETERMINISTIC_WALL_FACTOR
+        cp_solver.parameters.ignore_subsolvers.extend(DETERMINISTIC_SKIPPED_SEARCHES)
+        cp_solver.parameters.max_deterministic_time = effective_time_limit * DETERMINISTIC_WORK_PER_SECOND
+
+        def stop_on_clock() -> None:
+            clock_stopped.set()
+            cp_solver.StopSearch()
+
+        safety_stop = threading.Timer(deterministic_wall_seconds(effective_time_limit), stop_on_clock)
+        safety_stop.daemon = True
+        safety_stop.start()
+        try:
+            status = cp_solver.Solve(model)
+        finally:
+            safety_stop.cancel()
     else:
+        cp_solver.parameters.num_search_workers = CP_SAT_SEARCH_WORKERS
         cp_solver.parameters.max_time_in_seconds = effective_time_limit
-    status = cp_solver.Solve(model)
+        status = cp_solver.Solve(model)
     if status == cp_model.INFEASIBLE or status == cp_model.MODEL_INVALID:
         raise SchedulingError(f"CP-SAT could not find a schedule (status={cp_solver.StatusName(status)})")
-    use_greedy = status not in (cp_model.OPTIMAL, cp_model.FEASIBLE)
-    if use_greedy and any(
-        hint_times[hint_order_nodes[key]]
-        != (grid.hours_to_ticks(pin.start_hour), grid.hours_to_ticks(pin.end_hour), pin.resource_id)
-        for key, pin in pins.items()
-    ):
-        raise SchedulingError("The solver did not find a schedule that preserves every pin within the time limit")
+    found_plan = status in (cp_model.OPTIMAL, cp_model.FEASIBLE)
+    # Reproducible only when the search ended on proof or on its work limit, never on the clock.
+    reproducible = deterministic and not clock_stopped.is_set()
 
-    chosen_batch: dict[str, tuple[str, int, str]] = {}
-    for order_id, (recipe_id, slot) in order_batch_slots.items():
-        if use_greedy:
-            chosen_resource = hint_times[("batch", recipe_id, slot)][2]
-        else:
-            in_batch = task_vars[(order_id, "Sintering")].get("in_batch")
-            if in_batch is not None and not cp_solver.Value(in_batch):
-                continue
-            chosen_resource = next(
-                resource_id for resource_id, use in batch_resource[(recipe_id, slot)].items()
-                if cp_solver.Value(use)
-            )
-        chosen_batch[order_id] = (recipe_id, slot, chosen_resource)
+    def keep_start_plan(note: str | None = None) -> ScheduleResult:
+        start_plan.metrics.update(
+            solver_status="HEURISTIC_FALLBACK", cp_sat_status=cp_solver.StatusName(status),
+            solver_time_limit_seconds=effective_time_limit, solver_wall_time_seconds=round(cp_solver.WallTime(), 3),
+            search_mode="deterministic" if deterministic else "parallel_time_limit", reproducible=reproducible,
+            objective_lower_bound=None, optimality_gap_pct=None,
+        )
+        if note:
+            start_plan.metrics["continuous_note"] = note
+        return start_plan
+
+    if not found_plan:
+        starts = {(op.work_order_id, op.stage): op for op in start_plan.operations}
+        if any(
+            (starts[key].resource_id, starts[key].start_hour, starts[key].end_hour)
+            != (pin.resource_id, pin.start_hour, pin.end_hour)
+            for key, pin in pins.items()
+        ):
+            raise SchedulingError("The solver did not find a schedule that preserves every pin within the time limit")
+        return keep_start_plan()
+
+    # Number each group's furnace runs in start order.
+    runs: dict[tuple, dict[str, tuple[int, str]]] = {}
+    for order_id, lot in furnace_lots.items():
+        start_tick = cp_solver.Value(task_vars[(order_id, "Sintering")]["start"])
+        if "pin" in lot:
+            runs.setdefault(lot["group"], {})[order_id] = (start_tick, lot["pin"].resource_id)
+            continue
+        leader_id = next((other for other, join in lot["joins"].items() if cp_solver.Value(join)), order_id)
+        resource_id = next(
+            (rid for rid, use in furnace_lots[leader_id]["books"].items() if cp_solver.Value(use)), None,
+        )
+        if resource_id is not None:  # None: the lot runs on a continuous lane.
+            runs.setdefault(lot["group"], {})[order_id] = (start_tick, resource_id)
+    batch_ids: dict[str, tuple[str, str]] = {}
+    for (recipe_id, plant), placements in runs.items():
+        numbers = {placement: number for number, placement in enumerate(sorted(set(placements.values())), start=1)}
+        label = _safe_name(f"{recipe_id}@@{plant or ''}")
+        for order_id, placement in placements.items():
+            batch_ids[order_id] = (placement[1], f"{label}-{numbers[placement]:03d}")
 
     ops_by_order: dict[str, list[OperationResult]] = {order.id: [] for order in orders}
     for order in orders:
         for stage in routes[order.id]:
             task = task_vars[(order.id, stage)]
-            if use_greedy:
-                start_tick, end_tick, hinted_resource = hint_times[hint_order_nodes[(order.id, stage)]]
+            if stage == "Sintering" and order.id in batch_ids:
+                resource_id, batch_id = batch_ids[order.id]
             else:
-                start_tick = cp_solver.Value(task["start"])
-                end_tick = cp_solver.Value(task["end"])
-            if stage == "Sintering" and order.id in chosen_batch:
-                recipe_id, slot, resource_id = chosen_batch[order.id]
-                batch_id = f"{_safe_name(recipe_id)}-{slot + 1:03d}"
-            else:
-                resource_id = hinted_resource if use_greedy else next(
-                    rid for rid, use in task["assign"].items() if cp_solver.Value(use)
-                )
+                resource_id = next(rid for rid, use in task["assign"].items() if cp_solver.Value(use))
                 batch_id = None
             ops_by_order[order.id].append(OperationResult(
                 work_order_id=order.id,
                 resource_id=resource_id,
                 stage=stage,
-                start_hour=grid.ticks_to_hours(start_tick),
-                end_hour=grid.ticks_to_hours(end_tick),
+                start_hour=grid.ticks_to_hours(cp_solver.Value(task["start"])),
+                end_hour=grid.ticks_to_hours(cp_solver.Value(task["end"])),
                 batch_id=batch_id,
             ))
 
     all_ops = [op for order in orders for op in ops_by_order[order.id]]
     metrics, late_ids, completions = calculate_metrics(orders, resources, all_ops)
-    late_set = set(late_ids)
-    resource_name = {resource.id: resource.name for resource in resources}
-    explanations = {}
-    for order in orders:
-        ops = ops_by_order[order.id]
-        previous_end = 0.0
-        for op in ops:
-            wait = op.start_hour - previous_end
-            if wait > 0.24:
-                if op.stage == "Sintering":
-                    op.delay_reason = f"Sintering recipe batch wait on Furnace {resource_name[op.resource_id]}"
-                elif op.stage == "CNC Machining":
-                    op.delay_reason = f"Downstream {resource_name[op.resource_id]} setup queue"
-                else:
-                    op.delay_reason = f"Queue on {op.stage} resource {resource_name[op.resource_id]}"
-            op.is_late = order.id in late_set
-            previous_end = op.end_hour
-        if order.id in late_set:
-            reason = next((op.delay_reason for op in ops if op.delay_reason), None)
-            if reason is None:
-                # If no explicit idle gap exists, explain the route's active
-                # capacity constraint deterministically from the assigned ops.
-                cnc = next((op for op in ops if op.stage == "CNC Machining"), None)
-                sinter = next((op for op in ops if op.stage == "Sintering"), None)
-                if cnc:
-                    reason = f"Downstream {resource_name[cnc.resource_id]} capacity and setup sequence"
-                elif sinter:
-                    reason = f"Sintering recipe capacity on Furnace {resource_name[sinter.resource_id]}"
-                else:
-                    reason = "Upstream production capacity and stage precedence"
-            explanations[order.id] = reason
-
-    # Explicitly mark a resource outage when it is the only compatible option
-    # for an impacted stage; solve() raises instead of returning false claims.
-    metrics["solver_status"] = "HEURISTIC_FALLBACK" if use_greedy else cp_solver.StatusName(status)
-    metrics["cp_sat_status"] = cp_solver.StatusName(status)
+    explanations = explain_waits(orders, resources, all_ops, late_ids, grid)
+    metrics["solver_status"] = metrics["cp_sat_status"] = cp_solver.StatusName(status)
     metrics["solver_time_limit_seconds"] = effective_time_limit
     metrics["solver_wall_time_seconds"] = round(cp_solver.WallTime(), 3)
     metrics["search_mode"] = "deterministic" if deterministic else "parallel_time_limit"
-    # The greedy fallback ignores transport, so only a CP-SAT solution honours it.
-    metrics["transport_constrained"] = bool(joint_trips) and not use_greedy
-    if metrics["transport_constrained"]:
+    metrics["transport_constrained"] = bool(joint_trips)
+    if joint_trips:
         metrics["transport_trips_modeled"] = joint_trips
     if transport_note:
         metrics["transport_note"] = transport_note
-    # Reproducible only when the search ended on proof or on its work limit,
-    # never on the wall clock.
-    metrics["reproducible"] = deterministic and (
-        status == cp_model.OPTIMAL
-        or cp_solver.ResponseProto().deterministic_time >= effective_time_limit
-    )
+    metrics["reproducible"] = reproducible
     metrics["objective_profile"] = objective_profile
     # Score the plan actually returned. CP-SAT 9.15 can report an objective
     # from an earlier solution than the one its variable values describe.
-    metrics["objective_value"] = None if use_greedy else schedule_objective_value(
-        orders, all_ops, objective_profile=objective_profile, grid=grid,
-    )
-    if not use_greedy:
-        lower_bound = cp_solver.BestObjectiveBound()
-        achieved = metrics["objective_value"]
-        metrics["objective_lower_bound"] = lower_bound
-        metrics["optimality_gap_pct"] = 100 * max(0, achieved - lower_bound) / max(1, abs(achieved))
+    achieved = schedule_objective_value(orders, all_ops, objective_profile=objective_profile, grid=grid)
+    lower_bound = cp_solver.BestObjectiveBound()
+    metrics["objective_value"] = achieved
+    metrics["objective_lower_bound"] = lower_bound
+    metrics["optimality_gap_pct"] = 100 * max(0, achieved - lower_bound) / max(1, abs(achieved))
     if lane_lots:
         # Lanes are the newest part of the model: check the plan independently and
         # use the proven dispatch lane logic if it ever disagrees.
         from validator import ScheduleValidationError, validate_schedule_rows
 
-        fallback = _solve_scale_fallback(
-            orders, available, parts_by_id, time_limit_seconds=time_limit_seconds,
-            objective_profile=objective_profile, grid=grid, calendar_coverage_hours=calendar_coverage_hours,
-            continuous=True, transport=transport, transport_origin=transport_origin,
-        )
-        fallback.metrics.update(search_mode="dispatch", reproducible=True)
         try:
             validate_schedule_rows(all_ops, orders, list(parts_by_id.values()), available, grid=grid)
         except ScheduleValidationError as exc:
-            fallback.metrics["continuous_note"] = (
-                f"The CP-SAT lane plan failed independent validation ({exc}); dispatch was used"
-            )
-            return fallback
-        # The lane model is stricter than the validator, so the dispatch lane plan can
-        # occasionally score better. Keep whichever plan scores better on the objective.
-        achieved = metrics["objective_value"]
-        if achieved is None or fallback.metrics["objective_value"] < achieved:
-            fallback.metrics["continuous_note"] = "The dispatch lane plan scored better than the CP-SAT lane model"
-            return fallback
+            return keep_start_plan(f"The CP-SAT lane plan failed independent validation ({exc}); dispatch was used")
         metrics["continuous_lanes_modeled"] = len(lane_lots)
+    # The lane rules here are stricter than the validator's, and a search can stop before it
+    # has loaded its starting plan, so the dispatch plan can score better. Keep the better one.
+    if not pins and start_plan.metrics["objective_value"] < achieved:
+        return keep_start_plan("The dispatch lane plan scored better than the CP-SAT lane model" if lane_lots else None)
     return ScheduleResult("INDOFLOW_OPTIMIZED", all_ops, metrics, late_ids, completions, explanations)

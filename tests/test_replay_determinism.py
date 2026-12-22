@@ -27,6 +27,7 @@ def test_time_limited_parallel_search_is_not_marked_reproducible():
 def test_deterministic_search_stopped_by_the_wall_clock_is_not_reproducible(monkeypatch):
     specs, resources, parts = _compact_specs()
     monkeypatch.setattr(solver, "DETERMINISTIC_WALL_FACTOR", 0.001)
+    monkeypatch.setattr(solver, "DETERMINISTIC_MIN_WALL_SECONDS", 0)
     result = solver.solve(specs, resources, parts, time_limit_seconds=1, deterministic=True)
     assert result.metrics["search_mode"] == "deterministic"
     assert result.metrics["reproducible"] is False
@@ -124,10 +125,10 @@ async def test_deterministic_search_needs_a_deadline_for_every_objective(monkeyp
         async with lifespan(FastAPI()):
             pass
     monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")
-    with pytest.raises(RuntimeError, match="at least 33.8"):
+    with pytest.raises(RuntimeError, match="at least 59"):
         async with lifespan(FastAPI()):
             pass
-    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "40")
+    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "60")
     async with lifespan(FastAPI()):
         pass
 

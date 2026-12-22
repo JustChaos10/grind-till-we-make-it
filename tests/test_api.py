@@ -756,10 +756,24 @@ def test_optimize_preserves_a_saved_furnace_cohort_and_enforces_its_limit(client
     def placement(row):
         return row['resource_id'], row['start_hour'], row['end_hour']
 
-    for name in ('baseline', 'optimized'):
-        source_id = comparison[name]['schedule_version_id']
+    # Too much for one furnace together, so this plan needs two runs.
+    with sqlite3.connect(database) as connection:
+        capacities = connection.execute("SELECT capacity_units, id FROM resources WHERE stage = 'Sintering'").fetchall()
+        capacity = max(row[0] for row in capacities)
+        quantities = connection.execute('SELECT quantity, id FROM work_orders WHERE id IN (?, ?)', ids).fetchall()
+        connection.execute('UPDATE work_orders SET quantity = ? WHERE id = ?', (capacity, ids[0]))
+        connection.execute("UPDATE resources SET capacity_units = ? WHERE stage = 'Sintering'", (capacity,))
+    separate = client.post(endpoint, json={'time_limit_seconds': 3})
+    assert separate.status_code == 200, separate.text
+
+    for name, plans in (('optimized', separate.json()['comparison']), ('baseline', comparison), ('optimized', comparison)):
+        if plans is comparison:
+            with sqlite3.connect(database) as connection:
+                connection.executemany('UPDATE work_orders SET quantity = ? WHERE id = ?', quantities)
+                connection.executemany('UPDATE resources SET capacity_units = ? WHERE id = ?', capacities)
+        source_id = plans[name]['schedule_version_id']
         first, second = sintering(source_id)
-        same_cycle = name == 'optimized'
+        same_cycle = plans is comparison
         assert (placement(first) == placement(second)) == same_cycle
         response = client.post(endpoint, json={'pin_operation_ids': [first['id']], 'time_limit_seconds': 3})
         assert response.status_code == 200, response.text

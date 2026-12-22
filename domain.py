@@ -149,6 +149,10 @@ class PlanningGrid:
     def blackout_start_tick(self, hour: float) -> int:
         return math.floor(hour * self.ticks_per_hour + self.tick_tolerance)
 
+    def due_tick(self, hour: float) -> int:
+        """The last step that still meets a due hour; rounding up would hide late orders."""
+        return math.floor(hour * self.ticks_per_hour + self.tick_tolerance)
+
     def next_open_tick(self, start: int, duration: int, resource) -> int:
         for blackout_start, blackout_end in sorted(getattr(resource, "blackout_windows", None) or []):
             if (start < self.hours_to_ticks(blackout_end)
