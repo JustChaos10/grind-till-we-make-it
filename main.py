@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator,
+    BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator,
 )
 from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,7 +57,7 @@ from models import (
     ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
-from observed_time import in_utc
+from observed_time import ObservedTime, in_utc
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
 from replay_verification import REPLAY_VERIFICATION_VERSION, schedule_result_fingerprint, solver_runtime
@@ -346,27 +346,15 @@ class ProductionEventInput(StrictModel):
     wo_number: str = Field(min_length=1, max_length=40)
     stage: str = Field(min_length=1, max_length=32)
     event_type: Literal["STARTED", "COMPLETED", "BLOCKED", "QUALITY_HOLD", "QUALITY_RELEASED", "INSPECTION_RECORDED"]
-    event_at: datetime
+    event_at: ObservedTime
     resource_id: str | None = Field(default=None, max_length=80)
     lot_id: str | None = Field(default=None, max_length=100)
     batch_id: str | None = Field(default=None, max_length=100)
     quantity: int | None = Field(default=None, ge=1, le=1_000_000)
     readings: list[InspectionReading] = Field(default_factory=list, max_length=50)
 
-    @field_validator("event_at", mode="before")
-    @classmethod
-    def parse_rfc3339_event_time(cls, value):
-        if isinstance(value, str):
-            try:
-                return datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError("event_at must be an ISO 8601 timestamp") from exc
-        return value
-
     @model_validator(mode="after")
-    def require_timezone_and_inspection_readings(self):
-        if self.event_at.tzinfo is None or self.event_at.utcoffset() is None:
-            raise ValueError("event_at must include a timezone offset, for example 2026-12-07T10:30:00Z")
+    def require_inspection_readings(self):
         if self.event_type == "INSPECTION_RECORDED" and not self.readings:
             raise ValueError("INSPECTION_RECORDED requires at least one measurement reading")
         return self
@@ -546,7 +534,7 @@ class DispatchApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schedule_version_id: str = Field(min_length=1, max_length=80)
-    planning_origin: AwareDatetime
+    planning_origin: ObservedTime
 
 
 class DispatchExecution(BaseModel):
@@ -556,7 +544,7 @@ class DispatchExecution(BaseModel):
     event_id: str = Field(min_length=1, max_length=120)
     operation_id: str = Field(min_length=1, max_length=80)
     status: Literal["IN_PROGRESS", "COMPLETED", "CANCELED"]
-    occurred_at: AwareDatetime
+    occurred_at: ObservedTime
 
 
 async def require_dispatch_feed(
@@ -2224,7 +2212,8 @@ async def import_production_events(
                 raise HTTPException(status_code=422, detail=f"Event {index}: unknown resource_id '{event.resource_id}'.")
             if resource.stage != event.stage:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' is not a {event.stage} resource.")
-            if order.plant and resource.plant != order.plant:
+            plant = stage_plants(order.plant, route_by_order[order.id], order.stage_transfers)[event.stage]
+            if plant and resource.plant != plant:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' belongs to another plant.")
         if event.quantity is not None and event.quantity > order.quantity:
             raise HTTPException(

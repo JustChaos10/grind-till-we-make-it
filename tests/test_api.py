@@ -1218,3 +1218,27 @@ def test_incomplete_part_master_is_rejected_before_solver_runs(client, monkeypat
     assert "cycle time" in response.json()["detail"]
     with sqlite3.connect(database_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM schedule_versions").fetchone()[0] == 0
+
+
+def test_production_events_follow_planned_transfers_and_reject_extreme_times(client):
+    assert client.post("/api/seed?profile=compact").status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as db:
+        number, plant = db.execute(
+            "SELECT wo_number, plant FROM work_orders WHERE stage_transfers IS NOT NULL LIMIT 1").fetchone()
+        destination, origin = (db.execute(
+            f"SELECT id FROM resources WHERE stage = 'CNC Machining' AND plant {operator} ? LIMIT 1", (plant,),
+        ).fetchone()[0] for operator in ("!=", "="))
+    event = {
+        "source": "mes-transfer", "external_event_id": "cnc-1", "wo_number": number, "stage": "CNC Machining",
+        "event_type": "STARTED", "event_at": "2026-01-01T00:00:00Z", "resource_id": destination,
+    }
+    path = "/api/import/production-events"
+    accepted = client.post(path, json={"events": [event]})
+    assert accepted.status_code == 200, accepted.text
+    elsewhere = client.post(path, json={"events": [{**event, "external_event_id": "cnc-2", "resource_id": origin}]})
+    assert elsewhere.status_code == 422 and "another plant" in elsewhere.json()["detail"]
+
+    for event_at in ("0001-01-01T00:00:00+05:00", "9999-12-31T23:00:00-05:00", "2026-01-01T00:00:00"):
+        response = client.post(path, json={"events": [{**event, "external_event_id": "bad", "event_at": event_at}]})
+        assert response.status_code == 422, (event_at, response.text)
+    assert client.post("/api/seed").status_code == 200
