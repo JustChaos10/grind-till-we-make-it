@@ -74,7 +74,10 @@ def test_quality_hold_reports_age_and_escalates_when_past_due(quiet_factory):
     assert "hold start is not recorded" in items[f"quality_hold:{held_unstamped}"]["detail"]
     overdue = items[f"quality_hold:{held_overdue}"]
     assert overdue["severity"] == "high" and "2 h past due" in overdue["detail"]
-    assert overdue["action"]["target"] == "/admin#admin-floor"
+    # Inspections can only be recorded for a timestamped hold at Quality Inspection.
+    assert overdue["action"] == {"label": "Resolve the hold in your quality system or ERP", "target": None}
+    edit(quiet_factory, "UPDATE work_orders SET current_stage = 'Quality Inspection' WHERE id = ?", held)
+    assert items_by_id(quiet_factory)[f"quality_hold:{held}"]["action"]["target"] == "/admin#admin-floor"
     assert overdue["subject_id"] == held_overdue
 
 
@@ -235,3 +238,20 @@ def test_authentication_and_reviewer_access(quiet_factory, monkeypatch):
     reviewer = quiet_factory.get(PATH, headers={"Authorization": "Bearer test-reviewer-token"})
     assert planner.status_code == reviewer.status_code == 200
     assert planner.json()["items"] == reviewer.json()["items"] == []
+
+
+def test_items_of_unknown_age_list_the_soonest_due_first(quiet_factory):
+    orders = order_ids(quiet_factory, 3)
+    for order, due in zip(orders, (90, 7.5, 40)):
+        edit(quiet_factory, "UPDATE work_orders SET status = 'QUALITY_HOLD', due_date_hours = ?, priority = 4 "
+                            "WHERE id = ?", due, order)
+    body = quiet_factory.get(PATH).json()
+    assert [item["due_date_hours"] for item in body["items"]] == [7.5, 40, 90]
+    assert all(item["priority"] == 4 and item["quantity"] > 0 for item in body["items"])
+    board = quiet_factory.get("/api/flow-board").json()
+    assert board["needs_decision"] == {
+        "total": 3, "counts_by_kind": {"quality_hold": 3}, "items": body["items"],
+    }
+    assert board["orders_on_hold"] == 3
+    held = {item["title"].split()[0] for item in body["items"]}
+    assert len(board["due_next"]) == 5 and not held & {order["wo_number"] for order in board["due_next"]}

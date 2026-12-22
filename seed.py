@@ -15,7 +15,7 @@ import asyncio
 import os
 import random
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import delete
 
@@ -223,6 +223,10 @@ def make_compact_work_orders(parts: list[Part], rng: random.Random, resources: l
         ))
     for index in COMPACT_HOLD_INDEXES:
         orders[index].status = "QUALITY_HOLD"
+        # Within the order's own work-in-progress age, so the two never contradict each other.
+        orders[index].quality_hold_since = datetime.now(timezone.utc) - timedelta(
+            hours=round(orders[index].wip_age_hours / 2, 1),
+        )
     parts_by_id = {part.id: part for part in parts}
     locked = next(order for order in orders if order.status == "QUEUED" and order.current_stage == "Molding")
     locked.locked_resource_id = next(

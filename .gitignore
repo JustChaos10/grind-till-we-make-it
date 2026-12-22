@@ -4,6 +4,9 @@ __pycache__/
 indoflow.db
 indoflow-demo.db
 .test_indoflow.db
+*.db
+*.db-shm
+*.db-wal
 frontend/node_modules/
 frontend/dist/
 frontend/*.tsbuildinfo

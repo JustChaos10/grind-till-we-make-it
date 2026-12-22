@@ -45,7 +45,7 @@ from domain import (
 import factory_import  # noqa: F401 - register metadata before database initialization.
 from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync_interval, fetch_erp_csv
 from erp_lots import split_lots
-from exception_inbox import router as exception_inbox_router
+from exception_inbox import ExceptionItem, build_exceptions, router as exception_inbox_router
 from execution_wip import apply_execution_wip, preview_execution_wip
 from planning_insights import adherence, objective_option, promise_summary, release_change
 from factory_validation import FactoryDataError, validate_factory_data
@@ -268,6 +268,21 @@ class RouteMap(StrictModel):
     unassigned_orders: int
 
 
+class DueOrder(StrictModel):
+    wo_number: str
+    stage: str
+    plant: str | None
+    due_date_hours: float
+    priority: int
+
+
+class NeedsDecision(StrictModel):
+    """The first items of GET /api/exceptions, so the board agrees with that page."""
+    total: int
+    counts_by_kind: dict[str, int]
+    items: list[ExceptionItem]
+
+
 class FlowBoardResponse(StrictModel):
     total_wip_orders: int
     avg_wip_age_hours: float
@@ -276,6 +291,11 @@ class FlowBoardResponse(StrictModel):
     active_bottleneck_alerts: list[str]
     alerts: list[BoardAlert] = []
     route_map: RouteMap | None = None
+    # Orders on hold are open but not schedulable; the two due fields leave them out.
+    orders_on_hold: int = 0
+    due_within_72h: int = 0
+    due_next: list[DueOrder] = []
+    needs_decision: NeedsDecision | None = None
 
 
 class FreezeWindow(StrictModel):
@@ -2054,8 +2074,8 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
                 alerts.append(f"{queue.stage} queue has {highest} work orders")
                 typed_alerts.append(BoardAlert(
                     kind="stage_queue", title="Largest stage queue", subject_id=queue.stage,
-                    message=f"{queue.stage} has {highest} open work orders waiting. "
-                            "Queue depth shows where work waits; it does not prove a bottleneck.",
+                    message=f"{queue.stage} has {highest} of the {total} open work orders. "
+                            "A long queue does not prove a bottleneck.",
                 ))
     latest = await session.scalar(
         select(ScheduleVersion).order_by(ScheduleVersion.created_at.desc()).limit(1)
@@ -2069,8 +2089,20 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
                 message=f"The latest saved schedule gives {resource.name} the most modeled busy hours. "
                         "This is a model signal, not measured utilization or a proven bottleneck.",
             ))
+    active = [order for order in open_orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
+    due_next = sorted(active, key=lambda order: (order.due_date_hours, order.wo_number))
+    decisions = await build_exceptions(session)
     return FlowBoardResponse(
         total_wip_orders=total,
+        orders_on_hold=total - len(active),
+        due_within_72h=sum(order.due_date_hours <= 72 for order in active),
+        due_next=[DueOrder(
+            wo_number=order.wo_number, stage=order.current_stage, plant=order.plant,
+            due_date_hours=order.due_date_hours, priority=order.priority,
+        ) for order in due_next[:5]],
+        needs_decision=NeedsDecision(
+            total=decisions.total, counts_by_kind=decisions.counts_by_kind, items=decisions.items[:3],
+        ),
         avg_wip_age_hours=avg_age,
         queues=queues,
         active_bottleneck_alerts=alerts,
@@ -2925,6 +2957,7 @@ async def compare_objectives(
         return {
             "reference": objective_option("fifo_reference", reference)["metrics"],
             "options": options,
+            "reproducible": all(option["reproducible"] for option in options),
             "distinct_plans": len({option["plan_fingerprint"] for option in options}),
         }
 
@@ -3056,6 +3089,8 @@ def _solver_provenance(result, elapsed_ms, *, grid, validation: dict, baseline=F
         "solve_elapsed_ms": elapsed_ms,
         "planning_step_minutes": grid.step_minutes,
         "operation_count": len(result.operations),
+        # False when the clock ended the search: the same inputs may then give another plan.
+        "reproducible": baseline or bool(result.metrics.get("reproducible")),
         "objective_profile": profile,
         "objective_value": None if baseline else result.metrics.get("objective_value"),
         "objective_lower_bound": None if baseline else result.metrics.get("objective_lower_bound"),
@@ -3063,7 +3098,7 @@ def _solver_provenance(result, elapsed_ms, *, grid, validation: dict, baseline=F
         "solver_config": None if cp_status is None or cp_status.startswith("NOT_RUN_") else {
             "time_limit_seconds": result.metrics["solver_time_limit_seconds"],
             "random_seed": CP_SAT_RANDOM_SEED,
-            "search_workers": CP_SAT_SEARCH_WORKERS,
+            "search_workers": 1 if result.metrics.get("search_mode") == "deterministic" else CP_SAT_SEARCH_WORKERS,
             "objective_weights": OBJECTIVE_WEIGHTS.get(profile),
         },
     }
@@ -3416,10 +3451,12 @@ async def _simulate_run(
         delay_before = max(0.0, baseline_end - before_due)
         delay_after = max(0.0, scenario_end - after_due)
         if (order_id in rush_ids or order_id in order_overrides
-                or abs(delay_after - delay_before) >= 0.25 or abs(after_due - before_due) >= 0.25):
+                or abs(scenario_end - baseline_end) >= 0.25 or abs(delay_after - delay_before) >= 0.25 or abs(after_due - before_due) >= 0.25):
             due_impact.append({
                 "work_order_id": order_id,
                 "wo_number": original_by_id[order_id].wo_number,
+                "plant": original_by_id[order_id].plant,
+                "priority": scenario_by_id[order_id].priority,
                 "due_date_before_hours": before_due,
                 "due_date_scenario_hours": after_due,
                 "completion_before_hours": baseline_end,

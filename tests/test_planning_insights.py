@@ -2,11 +2,13 @@
 
 from datetime import datetime, timedelta, timezone
 import sqlite3
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
 
+from planning_insights import objective_option
 from planner_web import PlannerWeb, password_hash
 from tests.test_execution_wip import ADMIN, INTEGRATION, receipt, released_schedule
 
@@ -39,7 +41,10 @@ def test_order_promise_quotes_a_finish_and_the_orders_it_delays_without_saving(c
     assert body['late_by_hours'] == pytest.approx(max(0, body['planned_completion_hours'] - 48), abs=0.01)
     existing = body['existing_orders']
     assert existing['newly_late'] <= existing['late_after']
-    assert len(existing['delayed']) == min(existing['delayed_count'], 10)
+    assert len(existing['delayed']) == existing['delayed_count']
+    late_flags = [row['becomes_late'] for row in existing['delayed']]
+    assert late_flags == sorted(late_flags, reverse=True), 'newly late orders come first'
+    assert isinstance(body['reproducible'], bool)
     assert all(row['delay_hours'] > 0 for row in existing['delayed'])
     assert body['dataset_type'] == 'synthetic'
     assert schedule_count(client) == before, 'a quote never saves schedules'
@@ -73,6 +78,46 @@ def test_objective_comparison_solves_each_profile_without_saving(client):
     assert {'late_orders', 'weighted_tardiness_hours'} <= body['reference'].keys()
     assert all(option['metrics']['late_orders'] is not None for option in body['options'])
     assert schedule_count(client) == before
+    assert client.post('/api/seed').status_code == 200
+
+
+def test_the_same_plan_from_two_goals_counts_once():
+    def result(late, end=2.0):
+        op = SimpleNamespace(work_order_id='a', stage='Sintering', resource_id='F-1', start_hour=0.0, end_hour=end)
+        return SimpleNamespace(operations=[op], metrics={'late_orders': late, 'objective_value': late, 'reproducible': True})
+
+    same = {objective_option(goal, result(value))['plan_fingerprint'] for goal, value in (('balanced', 1), ('due_dates', 9))}
+    assert len(same) == 1
+    assert objective_option('balanced', result(1, end=3.0))['plan_fingerprint'] not in same
+
+
+async def test_a_decision_can_be_saved_while_another_request_reads(client):
+    """Compare objectives keeps its read open while it solves; saving a decision then failed with HTTP 500."""
+    from sqlalchemy import text
+
+    import main
+    from database import SessionLocal
+
+    compact(client)
+    plan = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1}).json()
+    schedule_id = plan['comparison']['optimized']['schedule_version_id']
+    async with SessionLocal() as reader, SessionLocal() as writer:
+        await main.factory_import.lock_factory(reader)
+        await reader.execute(text('SELECT COUNT(*) FROM work_orders'))
+        saved = await main.record_plan_decision(
+            main.PlanDecisionRequest(decision='accepted', reason='While comparing'), schedule_id, writer,
+        )
+        assert saved['reason'] == 'While comparing'
+    assert len(client.get(f'/api/schedules/{schedule_id}/decisions').json()['decisions']) == 1
+
+
+def test_an_outage_lists_orders_that_move_without_becoming_late(client):
+    compact(client)
+    body = client.post('/api/schedule/simulate', json={'down_resource_ids': ['F-1'], 'time_limit_seconds': 0.5}).json()
+    for row in body['due_date_impact']:
+        assert row['plant'] in ('Plant-A', 'Plant-B') and 1 <= row['priority'] <= 5
+        assert abs(row['completion_delta_hours']) >= 0.25
+    assert any(not row['late_before'] and not row['late_scenario'] for row in body['due_date_impact'])
     assert client.post('/api/seed').status_code == 200
 
 

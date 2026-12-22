@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import AsyncIterator
 
+from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 
@@ -27,6 +28,16 @@ engine = create_async_engine(
 SessionLocal = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
 
 
+if engine.dialect.name == "sqlite":
+    @event.listens_for(engine.sync_engine, "connect")
+    def _share_sqlite_file(connection, _record) -> None:
+        """Let a planner save a decision while a comparison reads, and wait for a running save."""
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=60000")
+        cursor.close()
+
+
 async def init_db() -> None:
     from models import Base
 
@@ -36,4 +47,9 @@ async def init_db() -> None:
 
 async def get_session() -> AsyncIterator[AsyncSession]:
     async with SessionLocal() as session:
-        yield session
+        try:
+            yield session
+        except BaseException:
+            # A failed save must not stay open on the pooled connection and commit later.
+            await session.rollback()
+            raise

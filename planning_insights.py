@@ -5,15 +5,15 @@ released manifests and execution receipts. Nothing is estimated or predicted.
 """
 
 from datetime import datetime, timedelta
+from hashlib import sha256
 
 from observed_time import in_utc
-from replay_verification import schedule_result_fingerprint
 
 MAX_LISTED = 10
 # Metrics shown when comparing objectives and quotes; all come from calculate_metrics.
 COMPARED_METRICS = (
     "late_orders", "weighted_tardiness_hours", "makespan_hours", "avg_wip_age_hours",
-    "throughput", "furnace_batch_efficiency_pct",
+    "throughput", "furnace_batch_efficiency_pct", "furnace_runs",
 )
 
 
@@ -44,7 +44,7 @@ def promise_summary(reference, quoted, specs, quotes, step_hours: float) -> dict
                 "after_completion_hours": after, "delay_hours": round(after - before, 2),
                 "becomes_late": spec.id in after_late and spec.id not in before_late,
             })
-    delayed.sort(key=lambda row: (-row["delay_hours"], row["wo_number"]))
+    delayed.sort(key=lambda row: (not row["becomes_late"], -row["delay_hours"], row["wo_number"]))
     exact = {result.metrics.get("solver_status") for result in (reference, quoted)} == {"OPTIMAL"}
     return {
         "planned_completion_hours": completion,
@@ -58,12 +58,19 @@ def promise_summary(reference, quoted, specs, quotes, step_hours: float) -> dict
             "weighted_lateness_before": _weighted_lateness(existing, reference.completion_hours),
             "weighted_lateness_after": _weighted_lateness(existing, quoted.completion_hours),
             "delayed_count": len(delayed),
-            "delayed": delayed[:MAX_LISTED],
+            "delayed": delayed,
         },
         "method": quoted.metrics.get("solver_status"),
         # Two time-limited searches can differ for reasons unrelated to the new order.
         "search_noise_possible": not exact,
+        "reproducible": all(result.metrics.get("reproducible") for result in (reference, quoted)),
     }
+
+
+def plan_fingerprint(result) -> str:
+    """Identify a plan by what runs where and when, whatever goal or search produced it."""
+    rows = sorted((op.work_order_id, op.stage, op.resource_id, op.start_hour, op.end_hour) for op in result.operations)
+    return "sha256:" + sha256(repr(rows).encode()).hexdigest()
 
 
 def objective_option(profile: str, result) -> dict:
@@ -72,7 +79,8 @@ def objective_option(profile: str, result) -> dict:
         "metrics": {name: result.metrics.get(name) for name in COMPARED_METRICS},
         "solver_status": result.metrics.get("solver_status"),
         "objective_value": result.metrics.get("objective_value"),
-        "plan_fingerprint": schedule_result_fingerprint(result),
+        "plan_fingerprint": plan_fingerprint(result),
+        "reproducible": bool(result.metrics.get("reproducible")),
     }
 
 
