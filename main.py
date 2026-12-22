@@ -535,6 +535,8 @@ class DispatchApproval(BaseModel):
 
     schedule_version_id: str = Field(min_length=1, max_length=80)
     planning_origin: ObservedTime
+    # Required to release a plan whose latest planner decision is against it.
+    override_reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)] | None = None
 
 
 class DispatchExecution(BaseModel):
@@ -582,6 +584,35 @@ def dispatch_event(row: ScheduleExecutionEvent) -> dict:
     }
 
 
+async def _latest_decision(session: AsyncSession, schedule_id: str) -> PlanDecision | None:
+    return await session.scalar(select(PlanDecision).where(
+        PlanDecision.schedule_version_id == schedule_id,
+    ).order_by(PlanDecision.id.desc()).limit(1))
+
+
+def _needs_override(decision: PlanDecision | None) -> bool:
+    return decision is not None and decision.decision in ("rejected", "needs_changes")
+
+
+@app.get("/api/admin/schedule-dispatch/preview")
+async def preview_schedule_dispatch(
+    schedule_version_id: Annotated[str, Query(min_length=1, max_length=80)],
+    session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
+) -> dict:
+    """What the administrator should know before releasing: the planner's latest decision."""
+    if actor_id is None:
+        raise HTTPException(403, "Named administrator required")
+    if await session.get(ScheduleVersion, schedule_version_id) is None:
+        raise HTTPException(404, "Saved schedule not found")
+    latest = await _latest_decision(session, schedule_version_id)
+    return {
+        "schedule_version_id": schedule_version_id,
+        "latest_decision": _decision_view(latest) if latest else None,
+        "override_reason_required": _needs_override(latest),
+    }
+
+
 @app.post("/api/admin/schedule-dispatch")
 async def approve_schedule_dispatch(
     request: DispatchApproval,
@@ -609,6 +640,12 @@ async def approve_schedule_dispatch(
     provenance = version.provenance or {}
     if version.archived_at or version.mode != "INDOFLOW_OPTIMIZED" or not provenance.get("feasible"):
         raise HTTPException(409, "Only active, feasible optimizer schedules can be released")
+    decision = await _latest_decision(session, version.id)
+    if _needs_override(decision) and request.override_reason is None:
+        verdict = "rejected this plan" if decision.decision == "rejected" else "asked for changes to this plan"
+        raise HTTPException(
+            409, f"{decision.actor} {verdict}: {decision.reason}. Give an override reason to release it anyway.",
+        )
     calendar_origin = provenance.get("model_hour_zero")
     if calendar_origin and utc_timestamp(factory_import.parse_timestamp(calendar_origin, "model_hour_zero")) != origin:
         raise HTTPException(409, "Planning origin must match the saved factory calendar")
@@ -662,6 +699,10 @@ async def approve_schedule_dispatch(
     manifest = {"schema_version": 1, "input_snapshot_id": provenance["input_snapshot_id"], "operations": operations}
     if transport_trips:
         manifest["transport_trips"] = transport_trips
+    if _needs_override(decision):
+        manifest["decision_override"] = {
+            "decision_id": decision.id, "decision": decision.decision, "reason": request.override_reason,
+        }
     release = ScheduleDispatch(
         schedule_version_id=version.id, source=source, actor_id=actor_id,
         released_at=datetime.now(timezone.utc), planning_origin=planning_origin, manifest=manifest,
@@ -691,6 +732,7 @@ async def schedule_dispatch_status(
     page = events[:100]
     return {
         **dispatch_summary(release),
+        "decision_override": release.manifest.get("decision_override"),
         "events": [dispatch_event(event) for event in page],
         "next_after_id": page[-1].id if page else after_id,
         "has_more": len(events) > len(page),
@@ -709,7 +751,9 @@ async def dispatch_feed(
         release = await session.scalar(statement.where(ScheduleDispatch.id == dispatch_id))
         if release is None:
             raise HTTPException(404, "Released schedule not found")
-        return {**dispatch_summary(release), **release.manifest}
+        # The override records an internal discussion; the receiving system gets only the release.
+        manifest = {key: value for key, value in release.manifest.items() if key != "decision_override"}
+        return {**dispatch_summary(release), **manifest}
     releases = (await session.scalars(
         statement.where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
     )).all()
