@@ -129,6 +129,13 @@ export function Gantt({
   maxHour: number
   provenance?: InputProvenance | null
   focusWorkOrderRequest?: { order: string; sequence: number }
+  /** Which plan is drawn, when the reader can switch between two. */
+  plan?: 'optimized' | 'baseline'
+  onPlanChange?: (plan: 'optimized' | 'baseline') => void
+  /** Due hour by work order id, for the marker shown when an order is selected. */
+  dueHours?: ReadonlyMap<string, number>
+  /** Machines marked unavailable in a scenario. A missing end hour means the whole plan. */
+  outages?: { resource_id: string; start_hour?: number; end_hour?: number }[]
   /** Lets the optimizer pin the selected placement for the next run. */
   pinAction?: {
     isPinned: (operation: Operation) => boolean
