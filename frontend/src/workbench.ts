@@ -49,45 +49,53 @@ type FactoryMetadata = {
   seed_safe: boolean
 }
 const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = {
+  empty: 'No factory data loaded',
   synthetic: 'Synthetic demo data',
   mixed: 'Synthetic and imported data',
-  import_activity: 'API data with recorded imports',
+  import_activity: 'Factory data with recorded imports',
 }
-type Page = 'board' | 'inbox' | 'optimizer' | 'scenario' | 'trace'
+const pages = ['board', 'inbox', 'optimizer', 'scenario', 'trace', 'data'] as const
+export type Page = (typeof pages)[number]
 // The founder demo uses the compact synthetic profile, sized for the exact CP-SAT model.
 const DEMO_SEED_PATH = '/api/seed?only_safe=true&profile=compact'
 const MAX_OPERATION_PINS = 100
 
 const FACTORY_READ_TIMEOUT_MS = 20_000
 
-const pageFromHash = (): Page => {
-  const hash = window.location.hash
-  return hash === '#optimizer'
-    ? 'optimizer'
-    : hash === '#scenario'
-      ? 'scenario'
-      : hash === '#inbox'
-        ? 'inbox'
-        : hash === '#trace'
-          ? 'trace'
-          : 'board'
+const pageFromHash = (): Page =>
+  pages.find((page) => window.location.hash === `#${page}`) ?? 'board'
+
+/** Links to one saved schedule (`?schedule=…`) open the page that shows it. */
+const firstPage = (): Page => {
+  const page = pageFromHash()
+  return page === 'board' && new URLSearchParams(window.location.search).has('schedule')
+    ? 'data'
+    : page
 }
 
 export function useWorkbench() {
   const [factoryMetadata, setFactoryMetadata] = useState<FactoryMetadata | null>(null)
+  // The label keeps the last confirmed dataset; the reset action needs a current answer.
+  const [metadataCurrent, setMetadataCurrent] = useState(false)
   const [access, setAccess] = useState<BrowserRole | null>(null)
   const [hasWorkspaceLinks, setHasWorkspaceLinks] = useState(false)
   const readOnly = access === 'reviewer' || access === 'admin'
   const demoSeedEnabled =
     access === null &&
     import.meta.env.VITE_ENABLE_DEMO_SEED === 'true' &&
+    metadataCurrent &&
     factoryMetadata?.seed_safe === true
   const datasetLabel =
     factoryMetadata?.dataset_type === 'synthetic' && factoryMetadata.dataset_profile === 'compact'
-      ? 'Synthetic MIM scenario · assumed values'
-      : ((factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ?? 'API data')
-  const [page, setPage] = useState<Page>(pageFromHash)
-  const destinationHeading = useRef<HTMLHeadingElement>(null)
+      ? 'Synthetic demo data · assumed values'
+      : ((factoryMetadata && datasetLabels[factoryMetadata.dataset_type]) ??
+        'Data source not confirmed')
+  const [page, setPage] = useState<Page>(firstPage)
+  // Pages stay mounted once opened, so a result is still there after looking elsewhere.
+  const [visited, setVisited] = useState<ReadonlySet<Page>>(() => new Set([page]))
+  // Changes when the dataset is replaced, which starts every page fresh.
+  const [datasetEpoch, setDatasetEpoch] = useState(0)
+  const pageRoot = useRef<HTMLDivElement>(null)
   const refreshButton = useRef<HTMLButtonElement>(null)
   const focusDestination = useRef(false)
   const [board, setBoard] = useState<Board | null>(null)
@@ -101,6 +109,9 @@ export function useWorkbench() {
   const [scenarioAnnouncement, setScenarioAnnouncement] = useState('')
   const [optimizationAnnouncement, setOptimizationAnnouncement] = useState('')
   const [busy, setBusy] = useState<'seed' | 'optimize' | 'simulate' | null>(null)
+  // Searches started inside a page. Only one search runs at a time across the app.
+  const [pageSolve, setPageSolve] = useState<'objectives' | 'quote' | null>(null)
+  const solving = busy ?? pageSolve
   const [error, setError] = useState('')
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -134,35 +145,40 @@ export function useWorkbench() {
     { order: string; sequence: number } | undefined
   >()
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null)
+  const focusHeading = () =>
+    pageRoot.current?.querySelector<HTMLElement>(':scope > :not([hidden]) h1')?.focus()
+
+  const showPage = useCallback((destination: Page) => {
+    focusDestination.current = true
+    setPage(destination)
+    setVisited((current) => new Set([...current, destination]))
+  }, [])
+
   useEffect(() => {
     if (focusDestination.current) {
-      destinationHeading.current?.focus()
       focusDestination.current = false
+      window.scrollTo?.(0, 0)
+      focusHeading()
     }
   }, [page])
 
   useEffect(() => {
     function onHashChange() {
       const destination = pageFromHash()
-      if (destination !== page) {
-        focusDestination.current = true
-        setPage(destination)
-      }
+      if (destination !== page) showPage(destination)
     }
     window.addEventListener('hashchange', onHashChange)
     return () => window.removeEventListener('hashchange', onHashChange)
-  }, [page])
+  }, [page, showPage])
 
   function navigateTo(destination: Page) {
-    if (pageFromHash() !== destination) {
-      window.history.pushState(null, '', `#${destination}`)
-    }
     if (page === destination) {
-      destinationHeading.current?.focus()
-    } else {
-      focusDestination.current = true
-      setPage(destination)
+      focusHeading()
+      return
     }
+    // Leaving the page also drops a `?schedule=` link, so a reload opens the page shown.
+    window.history.pushState(null, '', `${window.location.pathname}#${destination}`)
+    showPage(destination)
   }
   const refreshSequence = useRef(0)
   const refreshController = useRef<AbortController | null>(null)
@@ -266,7 +282,8 @@ export function useWorkbench() {
       setBoard(b)
       setAccess(catalogAccess)
       setHasWorkspaceLinks(canSwitchWorkspace)
-      setFactoryMetadata(metadata)
+      if (metadata) setFactoryMetadata(metadata)
+      setMetadataCurrent(metadata !== null)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
       const nextPlanningStep = catalog.planning_step_minutes ?? 15
@@ -289,7 +306,7 @@ export function useWorkbench() {
       if (sequence !== refreshSequence.current) return
       const failure = controller.signal.aborted ? controller.signal.reason : e
       if (failure instanceof Error && failure.name === 'AbortError') return
-      setFactoryMetadata(null)
+      setMetadataCurrent(false)
       setRefreshFailed(true)
       setError(
         failure instanceof Error ? failure.message : 'Could not connect to the IndoFlow API.',
@@ -310,7 +327,8 @@ export function useWorkbench() {
     }
   }, [refresh])
 
-  const canRunScenario = !readOnly && busy === null && orders.length > 0 && !invalidScenarioChange
+  const canRunScenario =
+    !readOnly && solving === null && orders.length > 0 && !invalidScenarioChange
   const bottleneckQueue = board?.queues.reduce<Queue | null>(
     (top, queue) => (!top || queue.queue_depth > top.queue_depth ? queue : top),
     null,
@@ -444,10 +462,10 @@ export function useWorkbench() {
       : []
 
   async function seedDemo() {
-    if (!demoSeedEnabled || loading || busy) return
+    if (!demoSeedEnabled || loading || solving) return
     if (
       !window.confirm(
-        'Load the synthetic demo dataset? This resets factory rows in the database currently configured for the API.',
+        'Load the synthetic demo data? This replaces the factory data in the connected database and clears the plans shown here.',
       )
     )
       return
@@ -455,8 +473,29 @@ export function useWorkbench() {
     setError('')
     try {
       await api(DEMO_SEED_PATH, { method: 'POST' })
+      // Everything on screen came from the replaced data.
       setOptimization(null)
       setScenarioRun(null)
+      setProfilePlans({})
+      setOperationPins([])
+      setFreezeWindow(null)
+      setTimelinePinStatus('')
+      setFocusWorkOrderRequest(undefined)
+      setScheduleTab('optimized')
+      setOptimizationProfile('balanced')
+      setOptimizationFailed(false)
+      setScenarioFailed(false)
+      setOptimizationAnnouncement('')
+      setScenarioAnnouncement('')
+      setScenarioName('')
+      resetScenarioInputs()
+      savedOperations.current.clear()
+      pendingOptimizationKey.current = null
+      pendingOptimizationRevision.current = null
+      pendingScenarioSave.current = null
+      setFactoryMetadata(null)
+      setVisited(new Set([page]))
+      setDatasetEpoch((epoch) => epoch + 1)
       await refresh()
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Could not load demo data.')
@@ -466,7 +505,7 @@ export function useWorkbench() {
   }
 
   async function optimize() {
-    if (readOnly || scheduleRequestInFlight.current || orders.length === 0) return
+    if (readOnly || solving || scheduleRequestInFlight.current || orders.length === 0) return
     scheduleRequestInFlight.current = true
     const submittedSnapshot = pendingOptimizationRevision.current ?? snapshotRevision.current
     pendingOptimizationRevision.current = submittedSnapshot
@@ -474,7 +513,7 @@ export function useWorkbench() {
     pendingOptimizationKey.current = key
     navigateTo('optimizer')
     setBusy('optimize')
-    setOptimizationAnnouncement('The model is running. Results will appear when the API responds.')
+    setOptimizationAnnouncement('Searching for a plan. Results appear here when it finishes.')
     setError('')
     try {
       const result = await api<Optimization>('/api/schedule/optimize', {
@@ -523,9 +562,19 @@ export function useWorkbench() {
     }
   }
 
+  /** Give up on retrying the last request, so the next run uses current data. */
+  function startNewOptimization() {
+    pendingOptimizationKey.current = null
+    pendingOptimizationRevision.current = null
+    setOptimizationFailed(false)
+  }
+
+  const nextScenarioRowKey = () => nextScenarioRow.current++
+
   async function runScenario(saveName?: string, replayId?: string, verifyReplay?: boolean) {
     if (
       readOnly ||
+      solving ||
       scheduleRequestInFlight.current ||
       (replayId ? loading || refreshFailed : !canRunScenario)
     ) {
@@ -666,14 +715,20 @@ export function useWorkbench() {
   }
 
   return {
-    factoryMetadata,
     access,
     hasWorkspaceLinks,
     readOnly,
     demoSeedEnabled,
     datasetLabel,
     page,
-    destinationHeading,
+    visited,
+    datasetEpoch,
+    pageRoot,
+    solving,
+    setPageSolve,
+    allSynthetic: factoryMetadata?.dataset_type === 'synthetic',
+    hasSyntheticData:
+      factoryMetadata?.dataset_type === 'synthetic' || factoryMetadata?.dataset_type === 'mixed',
     refreshButton,
     board,
     resources,
@@ -691,13 +746,12 @@ export function useWorkbench() {
     loading,
     refreshFailed,
     optimizationFailed,
-    setOptimizationFailed,
     scenarioFailed,
     outageRows,
     setOutageRows,
     orderRows,
     setOrderRows,
-    nextScenarioRow,
+    nextScenarioRowKey,
     addOutageButton,
     addOrderButton,
     demand,
@@ -719,8 +773,7 @@ export function useWorkbench() {
     setFocusWorkOrderRequest,
     lastUpdated,
     navigateTo,
-    pendingOptimizationKey,
-    pendingOptimizationRevision,
+    startNewOptimization,
     simulation,
     resultPlanningStep,
     describeResources,

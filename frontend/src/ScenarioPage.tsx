@@ -11,7 +11,6 @@ export function ScenarioPage({ w }: { w: Workbench }) {
   const {
     readOnly,
     demoSeedEnabled,
-    destinationHeading,
     resources,
     orders,
     planningStep,
@@ -19,13 +18,14 @@ export function ScenarioPage({ w }: { w: Workbench }) {
     setScenarioName,
     scenarioAnnouncement,
     busy,
+    solving,
     fieldErrors,
     scenarioFailed,
     outageRows,
     setOutageRows,
     orderRows,
     setOrderRows,
-    nextScenarioRow,
+    nextScenarioRowKey,
     addOutageButton,
     addOrderButton,
     demand,
@@ -53,9 +53,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
   return readOnly ? (
     <div className="page-heading">
       <div>
-        <h1 ref={destinationHeading} tabIndex={-1}>
-          Scenario lab
-        </h1>
+        <h1 tabIndex={-1}>Scenario lab</h1>
         <p className="heading-sub">Open a saved scenario in Data details to review its results.</p>
       </div>
     </div>
@@ -63,9 +61,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
     <>
       <div className="page-heading">
         <div>
-          <h1 ref={destinationHeading} tabIndex={-1}>
-            Scenario lab
-          </h1>
+          <h1 tabIndex={-1}>Scenario lab</h1>
           <p className="heading-sub">
             Model how a change in capacity or demand affects scheduled work.
           </p>
@@ -91,7 +87,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
           <ObjectiveSelect
             value={scenarioProfile}
             onChange={setScenarioProfile}
-            disabled={busy !== null || orders.length === 0}
+            disabled={solving !== null || orders.length === 0}
           />
           {outageRows.map((row, index) => (
             <OutageRow
@@ -131,7 +127,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
             ref={addOutageButton}
             disabled={outageRows.length >= scenarioChangeLimit || activeResources.length === 0}
             onClick={() => {
-              const key = nextScenarioRow.current++
+              const key = nextScenarioRowKey()
               setOutageRows((rows) => [...rows, { ...firstOutage, key }])
               requestAnimationFrame(() => document.getElementById('machine-down-' + key)?.focus())
             }}
@@ -173,7 +169,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
             ref={addOrderButton}
             disabled={orderRows.length >= scenarioChangeLimit || orders.length === 0}
             onClick={() => {
-              const key = nextScenarioRow.current++
+              const key = nextScenarioRowKey()
               setOrderRows((rows) => [...rows, { ...firstOrder, key }])
               requestAnimationFrame(() => document.getElementById('rush-order-' + key)?.focus())
             }}
@@ -270,7 +266,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
               className="secondary-button"
               onClick={resetScenarioInputs}
               disabled={
-                busy !== null ||
+                solving !== null ||
                 (outageRows.length === 1 &&
                   !outageRows[0].machine &&
                   orderRows.length === 1 &&
@@ -300,7 +296,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
                 maxLength={80}
                 value={scenarioName}
                 onChange={(event) => setScenarioName(event.target.value)}
-                disabled={busy !== null}
+                disabled={solving !== null}
               />
             </label>
             <button

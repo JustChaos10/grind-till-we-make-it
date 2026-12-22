@@ -1,44 +1,90 @@
 import {
   Activity,
   AlertTriangle,
+  Database,
   Factory,
+  FlaskConical,
   GitCompareArrows,
   History,
   Layers3,
+  ListChecks,
   Play,
   RefreshCw,
   ShieldCheck,
-  GitBranch,
-  ListChecks,
   X,
+  type LucideIcon,
 } from 'lucide-react'
-import { DataDetails } from './DataDetails'
-import { WorkspaceSwitcher } from './WorkspaceSwitcher'
-import { ExceptionInbox } from './ExceptionInbox'
-import { OrderTrace } from './OrderTrace'
-import { togglePinGroup } from './appHelpers'
-export { Gantt } from './Gantt'
-import { useWorkbench } from './workbench'
 import { BoardPage } from './BoardPage'
+import { DataDetails } from './DataDetails'
+import { ExceptionInbox } from './ExceptionInbox'
 import { OptimizerPage } from './OptimizerPage'
+import { OrderTrace } from './OrderTrace'
 import { ScenarioPage } from './ScenarioPage'
+import { WorkspaceSwitcher } from './WorkspaceSwitcher'
+import { togglePinGroup } from './appHelpers'
+import { useWorkbench, type Page } from './workbench'
+import './Shell.css'
+
+/** Navigation order, and what each page needs when there is no data to show yet. */
+const pages: { id: Page; label: string; icon: LucideIcon; purpose: string }[] = [
+  {
+    id: 'board',
+    label: 'Flow board',
+    icon: Layers3,
+    purpose: 'to see open work orders and where they are',
+  },
+  {
+    id: 'inbox',
+    label: 'Needs decision',
+    icon: ListChecks,
+    purpose: 'to see the exceptions that need a decision',
+  },
+  {
+    id: 'optimizer',
+    label: 'Schedule optimizer',
+    icon: GitCompareArrows,
+    purpose: 'to generate a proposed schedule',
+  },
+  {
+    id: 'scenario',
+    label: 'Scenario lab',
+    icon: FlaskConical,
+    purpose: 'to check a delivery date or plan for a disruption',
+  },
+  {
+    id: 'trace',
+    label: 'Order trace',
+    icon: History,
+    purpose: 'to compare a saved plan with production events',
+  },
+  {
+    id: 'data',
+    label: 'Factory data',
+    icon: Database,
+    purpose: 'to inspect orders, saved schedules and definitions',
+  },
+]
 
 function App() {
   const w = useWorkbench()
   const {
-    factoryMetadata,
     access,
     hasWorkspaceLinks,
     readOnly,
     demoSeedEnabled,
     datasetLabel,
+    hasSyntheticData,
+    allSynthetic,
     page,
-    destinationHeading,
+    visited,
+    datasetEpoch,
+    pageRoot,
     refreshButton,
     board,
     resources,
     orders,
     busy,
+    solving,
     error,
     setError,
     loading,
@@ -54,117 +100,77 @@ function App() {
     seedDemo,
     runScenario,
   } = w
-  const activePageLabel =
-    page === 'board'
-      ? 'Flow board'
-      : page === 'inbox'
-        ? 'Needs decision'
-        : page === 'optimizer'
-          ? 'Schedule optimizer'
-          : page === 'trace'
-            ? 'Order trace'
-            : 'Scenario lab'
+  const activePage = pages.find((item) => item.id === page) ?? pages[0]
+  const decisions = board?.needs_decision?.total ?? 0
+  const seedButton = (className: string, describedBy: string) => (
+    <button
+      className={className}
+      onClick={() => void seedDemo()}
+      disabled={solving !== null || loading || !lastUpdated}
+      aria-describedby={describedBy}
+    >
+      <Play size={16} aria-hidden="true" />
+      {busy === 'seed' ? 'Loading demo data…' : 'Load synthetic demo data'}
+    </button>
+  )
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
         <a
           className="brand"
           href="#board"
-          onClick={(e) => {
-            e.preventDefault()
+          onClick={(event) => {
+            event.preventDefault()
             navigateTo('board')
           }}
         >
           <span className="brand-mark">
-            <Factory size={19} strokeWidth={2.4} />
+            <Factory size={19} strokeWidth={2.4} aria-hidden="true" />
           </span>
           <span className="brand-name">
             indo<span>flow</span>
           </span>
         </a>
-        <div className="side-label">WORKSPACE</div>
-        <nav className="nav-list">
-          <button
-            className={page === 'board' ? 'nav-item selected' : 'nav-item'}
-            aria-current={page === 'board' ? 'page' : undefined}
-            onClick={() => navigateTo('board')}
-          >
-            <Layers3 size={17} />
-            <span>Flow board</span>
-          </button>
-          <button
-            className={page === 'inbox' ? 'nav-item selected' : 'nav-item'}
-            aria-current={page === 'inbox' ? 'page' : undefined}
-            onClick={() => navigateTo('inbox')}
-          >
-            <ListChecks size={17} />
-            <span>Needs decision</span>
-          </button>
-          <button
-            className={page === 'optimizer' ? 'nav-item selected' : 'nav-item'}
-            aria-current={page === 'optimizer' ? 'page' : undefined}
-            onClick={() => navigateTo('optimizer')}
-          >
-            <GitCompareArrows size={17} />
-            <span>Schedule optimizer</span>
-          </button>
-          <button
-            className={page === 'scenario' ? 'nav-item selected' : 'nav-item'}
-            aria-current={page === 'scenario' ? 'page' : undefined}
-            onClick={() => navigateTo('scenario')}
-          >
-            <GitBranch size={17} />
-            <span>Scenario lab</span>
-          </button>
-          <button
-            className={page === 'trace' ? 'nav-item selected' : 'nav-item'}
-            aria-current={page === 'trace' ? 'page' : undefined}
-            onClick={() => navigateTo('trace')}
-          >
-            <History size={17} />
-            <span>Order trace</span>
-          </button>
+        <nav className="nav-list" aria-label="Pages">
+          {pages.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              className={page === id ? 'nav-item selected' : 'nav-item'}
+              aria-current={page === id ? 'page' : undefined}
+              aria-label={
+                id === 'inbox' && decisions > 0 ? `${label}, ${decisions} open` : undefined
+              }
+              onClick={() => navigateTo(id)}
+            >
+              <Icon size={18} aria-hidden="true" />
+              <span>{label}</span>
+              {id === 'inbox' && decisions > 0 && <span className="nav-badge">{decisions}</span>}
+            </button>
+          ))}
         </nav>
-        <div className="sidebar-bottom">
-          <div className="plant-card">
-            <span className="plant-icon">
-              <Factory size={16} />
-            </span>
-            <div>
-              <b>Factory data</b>
-              <small>API catalog</small>
-            </div>
-          </div>
-          <div className="side-user">
-            <div className="avatar">IF</div>
-            <div>
-              <b>IndoFlow</b>
-              <small>Operations workspace</small>
-            </div>
-          </div>
-        </div>
+        <p className="sidebar-note">
+          IndoFlow proposes plans. A named administrator releases them.
+        </p>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
-          <div className="crumb">
-            Workspace <span>/</span> <b>{activePageLabel}</b>
-          </div>
+          <span className="topbar-page">{activePage.label}</span>
+          <span className={hasSyntheticData ? 'data-chip synthetic' : 'data-chip'}>
+            {datasetLabel}
+          </span>
           <div className="top-actions">
-            <span className="live-indicator">
-              <i /> {datasetLabel} · no live ERP
-            </span>
-            <span className="top-divider" />
             <span className="updated" role="status">
               {loading
                 ? lastUpdated
-                  ? 'Refreshing API data…'
-                  : 'Loading API data'
+                  ? 'Refreshing data…'
+                  : 'Loading data'
                 : refreshFailed && lastUpdated
                   ? 'Refresh failed · previous data'
                   : lastUpdated
-                    ? `Fetched ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} · source age unknown`
-                    : 'API unavailable'}
+                    ? `Loaded ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    : 'Not connected'}
             </span>
             <button
               ref={refreshButton}
@@ -173,31 +179,25 @@ function App() {
               aria-label="Refresh data"
               title="Refresh data"
             >
-              <RefreshCw size={16} className={loading ? 'spin' : ''} />
+              <RefreshCw size={17} className={loading ? 'spin' : ''} aria-hidden="true" />
             </button>
-            <div className="avatar top-avatar">IF</div>
           </div>
         </header>
         <div className="page-content">
           {hasWorkspaceLinks && <WorkspaceSwitcher />}
-          {factoryMetadata?.dataset_type === 'synthetic' &&
-            factoryMetadata.dataset_profile === 'compact' && (
-              <aside className="demo-assumption-note" role="note">
-                <b>Synthetic MIM-style demonstration</b>
-                <span>
-                  Work orders, alloy recipes, processing times, capacities, due dates and outages
-                  are illustrative assumptions. They are not Indo MIM production records or
-                  validated machine settings.
-                </span>
-              </aside>
-            )}
+          {allSynthetic && (page === 'board' || page === 'data') && (
+            <p className="demo-note" role="note">
+              <b>Synthetic demonstration.</b> Every value is an illustrative assumption, not
+              production records or validated machine settings from any company.
+            </p>
+          )}
           {readOnly && (
             <div className="trust-note">
               <ShieldCheck size={16} aria-hidden="true" />
               {access === 'admin' ? (
                 <a href="/admin">Open factory administration</a>
               ) : (
-                <span>Read-only reviewer access. Open Data details to review saved schedules.</span>
+                <span>Read-only reviewer access. Open Factory data to review saved schedules.</span>
               )}
             </div>
           )}
@@ -212,7 +212,7 @@ function App() {
           )}
           {error && (
             <div className="error-banner" role="alert">
-              <AlertTriangle size={17} />
+              <AlertTriangle size={17} aria-hidden="true" />
               <div>
                 <b>Something needs attention</b>
                 <span>{error}</span>
@@ -228,105 +228,108 @@ function App() {
               </button>
             </div>
           )}
-          {!board && loading && (
-            <section className="welcome-panel" role="status">
-              <h1 ref={destinationHeading} tabIndex={-1}>
-                Loading factory data
-              </h1>
-              <p>Connecting to the API and loading the latest snapshot.</p>
-            </section>
-          )}
-          {!board && !loading && (
-            <section className="welcome-panel">
-              <div className="welcome-icon">
-                <Activity size={24} />
-              </div>
-              <h1 ref={destinationHeading} tabIndex={-1}>
-                {page === 'optimizer'
-                  ? 'Schedule optimizer'
-                  : page === 'scenario'
-                    ? 'Scenario lab'
-                    : page === 'inbox'
-                      ? 'Needs decision'
-                      : page === 'trace'
-                        ? 'Order trace'
-                        : 'Connect to the IndoFlow API'}
-              </h1>
-              <p className="welcome-copy">
-                {page === 'optimizer'
-                  ? 'Connect to the IndoFlow API and load factory data to generate a proposed schedule.'
-                  : page === 'scenario'
-                    ? 'Connect to the IndoFlow API and load factory data to explore operational what-if scenarios.'
-                    : page === 'inbox'
-                      ? 'Connect to the IndoFlow API to see the exceptions that need a decision.'
-                      : page === 'trace'
-                        ? 'Connect to the IndoFlow API to compare saved plans with production events.'
-                        : 'Connect to the IndoFlow API to view work orders and resource availability.'}
-              </p>
-              <div className="welcome-actions">
-                {demoSeedEnabled && (
+
+          <div ref={pageRoot} key={datasetEpoch}>
+            {!board && loading && (
+              <section className="welcome-panel" role="status">
+                <h1 tabIndex={-1}>Loading factory data</h1>
+                <p>Connecting to IndoFlow and loading the latest data.</p>
+              </section>
+            )}
+            {!board && !loading && (
+              <section className="welcome-panel">
+                <div className="welcome-icon">
+                  <Activity size={24} aria-hidden="true" />
+                </div>
+                <h1 tabIndex={-1}>
+                  {page === 'board' ? 'Connect to the IndoFlow API' : activePage.label}
+                </h1>
+                <p>Connect to the IndoFlow API {activePage.purpose}.</p>
+                <div className="welcome-actions">
+                  {demoSeedEnabled && seedButton('primary-button', 'welcome-seed-help')}
                   <button
-                    className="primary-button"
-                    onClick={seedDemo}
-                    disabled={busy !== null || !lastUpdated}
-                    aria-describedby="welcome-seed-help"
+                    className={demoSeedEnabled ? 'text-button' : 'primary-button'}
+                    onClick={() => {
+                      refreshButton.current?.focus()
+                      void refresh()
+                    }}
                   >
-                    <Play size={16} fill="currentColor" />
-                    {busy === 'seed' ? 'Loading demo data…' : 'Load synthetic demo data'}
+                    <RefreshCw size={15} aria-hidden="true" /> Retry API connection
                   </button>
+                </div>
+                {demoSeedEnabled && (
+                  <p className="field-help" id="welcome-seed-help">
+                    Connect to the API before loading demo records. Use a dedicated local demo
+                    database.
+                  </p>
                 )}
-                <button
-                  className={demoSeedEnabled ? 'text-button' : 'primary-button'}
-                  onClick={() => {
-                    refreshButton.current?.focus()
-                    void refresh()
-                  }}
-                >
-                  <RefreshCw size={15} /> Retry API connection
-                </button>
+              </section>
+            )}
+
+            {board && visited.has('board') && (
+              <div hidden={page !== 'board'}>
+                <BoardPage w={w} board={board} />
               </div>
-              {demoSeedEnabled && (
-                <p className="field-help" id="welcome-seed-help">
-                  Connect to the API before loading demo records. Use a dedicated local demo
-                  database.
-                </p>
-              )}
-            </section>
-          )}
-
-          {board && page === 'board' && <BoardPage w={w} board={board} />}
-          {board && page === 'trace' && (
-            <OrderTrace orders={orders} headingRef={destinationHeading} />
-          )}
-
-          {board && page === 'inbox' && (
-            <ExceptionInbox
-              headingRef={destinationHeading}
-              refreshToken={lastUpdated}
-              canOpenAdmin={access === null || access === 'admin'}
-            />
-          )}
-
-          {board && page === 'optimizer' && <OptimizerPage w={w} />}
-          {board && page === 'scenario' && <ScenarioPage w={w} />}
-          {board && (
-            <DataDetails
-              resources={resources}
-              onReplay={(id, verify) => void runScenario(undefined, id, verify)}
-              canReplay={!readOnly && !busy && !loading && !refreshFailed}
-              pins={operationPins}
-              freezeWindow={freezeWindow}
-              canEditPins={!readOnly && !busy && !optimizationFailed}
-              onSetFreezeWindow={setFreezeWindow}
-              onTogglePin={(group) => setOperationPins((current) => togglePinGroup(current, group))}
-              onOpenOptimizer={() => navigateTo('optimizer')}
-            />
-          )}
+            )}
+            {board && visited.has('inbox') && (
+              <div hidden={page !== 'inbox'}>
+                <ExceptionInbox
+                  refreshToken={lastUpdated}
+                  canOpenAdmin={access === null || access === 'admin'}
+                />
+              </div>
+            )}
+            {board && visited.has('optimizer') && (
+              <div hidden={page !== 'optimizer'}>
+                <OptimizerPage w={w} />
+              </div>
+            )}
+            {board && visited.has('scenario') && (
+              <div hidden={page !== 'scenario'}>
+                <ScenarioPage w={w} />
+              </div>
+            )}
+            {board && visited.has('trace') && (
+              <div hidden={page !== 'trace'}>
+                <OrderTrace orders={orders} />
+              </div>
+            )}
+            {board && visited.has('data') && (
+              <div hidden={page !== 'data'}>
+                <div className="page-heading">
+                  <div>
+                    <h1 tabIndex={-1}>Factory data</h1>
+                    <p className="heading-sub">
+                      Orders, saved schedules and the definitions behind every number.
+                    </p>
+                  </div>
+                  {demoSeedEnabled && seedButton('secondary-button', 'data-seed-help')}
+                </div>
+                {demoSeedEnabled && (
+                  <p className="field-help" id="data-seed-help">
+                    Loading the demo data replaces the factory data in the connected database. Use a
+                    dedicated local demo database.
+                  </p>
+                )}
+                <DataDetails
+                  resources={resources}
+                  onReplay={(id, verify) => void runScenario(undefined, id, verify)}
+                  canReplay={!readOnly && !solving && !loading && !refreshFailed}
+                  pins={operationPins}
+                  freezeWindow={freezeWindow}
+                  canEditPins={!readOnly && !solving && !optimizationFailed}
+                  onSetFreezeWindow={setFreezeWindow}
+                  onTogglePin={(group) =>
+                    setOperationPins((current) => togglePinGroup(current, group))
+                  }
+                  onOpenOptimizer={() => navigateTo('optimizer')}
+                />
+              </div>
+            )}
+          </div>
           <footer className="page-footer">
-            <span>
-              INDOFLOW <i>·</i> FACTORY FLOW INTELLIGENCE
-            </span>
-            <span>DECISION SUPPORT · PLANNER-APPROVED RELEASE</span>
+            Plans are model results for decision support. Scheduling never changes source work
+            orders.
           </footer>
         </div>
       </main>

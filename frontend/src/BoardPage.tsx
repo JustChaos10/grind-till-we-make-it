@@ -11,6 +11,7 @@ import {
   GitBranch,
 } from 'lucide-react'
 import { fmt } from './api'
+import './Board.css'
 import { StageFlow } from './StageFlow'
 import { RouteMap } from './RouteMap'
 import { StatCard } from './MetricCards'
@@ -21,10 +22,10 @@ export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
   const {
     readOnly,
     demoSeedEnabled,
-    destinationHeading,
     resources,
     orders,
     busy,
+    solving,
     loading,
     lastUpdated,
     navigateTo,
@@ -38,9 +39,7 @@ export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
     <>
       <div className="page-heading">
         <div>
-          <h1 ref={destinationHeading} tabIndex={-1}>
-            Production flow overview
-          </h1>
+          <h1 tabIndex={-1}>Production flow overview</h1>
           <p className="heading-sub">
             Work orders and resource queues from the latest API snapshot.
           </p>
@@ -104,7 +103,7 @@ export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
               <button
                 className="primary-button"
                 onClick={seedDemo}
-                disabled={busy !== null || loading || !lastUpdated}
+                disabled={solving !== null || loading || !lastUpdated}
               >
                 <GitBranch size={16} />{' '}
                 {busy === 'seed' ? 'Loading example…' : 'Load synthetic example'}
@@ -182,7 +181,7 @@ export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
           <button
             className="secondary-button"
             onClick={optimize}
-            disabled={readOnly || busy !== null || orders.length === 0}
+            disabled={readOnly || solving !== null || orders.length === 0}
           >
             {busy === 'optimize' ? 'Working…' : 'Run comparison'} <ArrowRight size={14} />
           </button>

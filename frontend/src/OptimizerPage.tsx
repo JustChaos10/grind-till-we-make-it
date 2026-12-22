@@ -10,13 +10,12 @@ export function OptimizerPage({ w }: { w: Workbench }) {
   const {
     readOnly,
     datasetLabel,
-    destinationHeading,
     orders,
     optimization,
     optimizationAnnouncement,
     busy,
+    solving,
     optimizationFailed,
-    setOptimizationFailed,
     optimizationProfile,
     setOptimizationProfile,
     operationPins,
@@ -30,8 +29,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
     focusWorkOrderRequest,
     setFocusWorkOrderRequest,
     navigateTo,
-    pendingOptimizationKey,
-    pendingOptimizationRevision,
+    startNewOptimization,
     shownOperations,
     maxHour,
     timelinePinAction,
@@ -44,9 +42,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
     <>
       <div className="page-heading">
         <div>
-          <h1 ref={destinationHeading} tabIndex={-1}>
-            Schedule optimizer
-          </h1>
+          <h1 tabIndex={-1}>Schedule optimizer</h1>
           <p className="heading-sub">
             Compare an illustrative FIFO reference with a proposed model schedule.
           </p>
@@ -54,7 +50,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
         <button
           className="primary-button"
           onClick={optimize}
-          disabled={readOnly || busy !== null || orders.length === 0}
+          disabled={readOnly || solving !== null || orders.length === 0}
         >
           <RefreshCw size={15} className={busy === 'optimize' ? 'spin' : ''} />
           {busy === 'optimize'
@@ -67,9 +63,9 @@ export function OptimizerPage({ w }: { w: Workbench }) {
       <ObjectiveSelect
         value={optimizationProfile}
         onChange={setOptimizationProfile}
-        disabled={readOnly || busy !== null || optimizationFailed || orders.length === 0}
+        disabled={readOnly || solving !== null || optimizationFailed || orders.length === 0}
       />
-      {!readOnly && <ObjectiveCompare disabled={busy !== null || orders.length === 0} />}
+      {!readOnly && <ObjectiveCompare disabled={solving !== null || orders.length === 0} />}
       {operationPins.length > 0 && (
         <div className="panel" aria-label="Operation pins">
           <h2>Operation pins</h2>
@@ -88,7 +84,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
                         ? `Remove batch pin for ${pin.work_order_id}`
                         : `Remove pin for ${pin.stage} on ${pin.work_order_id}`
                     }
-                    disabled={busy !== null || optimizationFailed}
+                    disabled={solving !== null || optimizationFailed}
                     onClick={() =>
                       setOperationPins((current) =>
                         current.filter((item) =>
@@ -106,7 +102,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
           <button
             type="button"
             className="link-button"
-            disabled={busy !== null || optimizationFailed}
+            disabled={solving !== null || optimizationFailed}
             onClick={() => setOperationPins([])}
           >
             Clear pins
@@ -120,7 +116,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
           <button
             type="button"
             className="link-button"
-            disabled={busy !== null || optimizationFailed}
+            disabled={solving !== null || optimizationFailed}
             onClick={() => setFreezeWindow(null)}
           >
             Clear freeze window
@@ -133,14 +129,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
       {optimizationFailed && busy !== 'optimize' && (
         <p>
           Retry checks the same request. To run with current data,{' '}
-          <button
-            className="link-button"
-            onClick={() => {
-              pendingOptimizationKey.current = null
-              pendingOptimizationRevision.current = null
-              setOptimizationFailed(false)
-            }}
-          >
+          <button className="link-button" onClick={startNewOptimization}>
             start a new optimization
           </button>
           .
@@ -176,7 +165,7 @@ export function OptimizerPage({ w }: { w: Workbench }) {
                   : 'Run the model to compare late orders, WIP age, and flow time against an illustrative FIFO reference.'}
               </p>
               {!readOnly && (
-                <button className="primary-button" onClick={optimize} disabled={busy !== null}>
+                <button className="primary-button" onClick={optimize} disabled={solving !== null}>
                   <Play size={15} fill="currentColor" />
                   {busy === 'optimize' ? 'Running…' : 'Optimize now'}
                 </button>

@@ -20,6 +20,26 @@ export type Board = {
   active_bottleneck_alerts: string[]
   alerts?: BoardAlert[]
   route_map?: RouteMap | null
+  /** Open orders on quality hold. They are not schedulable, so the due fields leave them out. */
+  orders_on_hold?: number
+  due_within_72h?: number
+  due_next?: DueOrder[]
+  /** First items of GET /api/exceptions, so the board agrees with the Needs decision page. */
+  needs_decision?: NeedsDecision | null
+}
+
+export type DueOrder = {
+  wo_number: string
+  stage: string
+  plant: string | null
+  due_date_hours: number
+  priority: number
+}
+
+export type NeedsDecision = {
+  total: number
+  counts_by_kind: Partial<Record<ExceptionKind, number>>
+  items: ExceptionItem[]
 }
 
 /** Open orders by plant and current stage, and the cross-plant moves still ahead of them. */
@@ -43,7 +63,11 @@ export type ExceptionItem = {
   subject_id: string | null
   /** Hours the condition is known to have lasted; null when the records give no start time. */
   age_hours: number | null
-  action: { label: string; target: string }
+  /** Null target: the step happens in another system, so there is nothing to link to. */
+  action: { label: string; target: string | null }
+  due_date_hours?: number | null
+  priority?: number | null
+  quantity?: number | null
 }
 
 export type ExceptionsResponse = {
@@ -159,6 +183,7 @@ export type Metrics = {
   throughput: number
   throughput_horizon_hours?: number | null
   furnace_batch_efficiency_pct: number
+  furnace_runs?: number
   makespan_hours: number
   bottleneck_resource_id: string | null
   resource_busy_hours: Record<string, number>
@@ -178,7 +203,8 @@ export type InputProvenance = {
   continuous_furnace_resource_ids?: string[]
 }
 
-export type ObjectiveProfile = 'balanced' | 'due_dates' | 'earlier_completion' | 'on_time_delivery'
+export type ObjectiveProfile =
+  'balanced' | 'due_dates' | 'earlier_completion' | 'on_time_delivery' | 'fewer_furnace_runs'
 
 export type ValidationRuleFamily = {
   id: string
@@ -203,6 +229,8 @@ export type SolverProvenance = {
   feasible: boolean
   validation?: ValidationReceipt
   solve_elapsed_ms: number
+  /** True when the same inputs and settings give the same plan again. */
+  reproducible?: boolean
   objective_profile?: ObjectiveProfile | null
   objective_value?: number | null
   objective_lower_bound?: number | null
@@ -275,7 +303,8 @@ export type CompareMetrics = Partial<
     | 'makespan_hours'
     | 'avg_wip_age_hours'
     | 'throughput'
-    | 'furnace_batch_efficiency_pct',
+    | 'furnace_batch_efficiency_pct'
+    | 'furnace_runs',
     number | null
   >
 >
@@ -288,8 +317,10 @@ export type ObjectiveComparisonResponse = {
     solver_status: string | null
     objective_value: number | null
     plan_fingerprint: string
+    reproducible?: boolean
   }[]
   distinct_plans: number
+  reproducible?: boolean
 }
 
 export type OrderPromiseResponse = {
@@ -323,6 +354,7 @@ export type OrderPromiseResponse = {
   }
   method: string | null
   search_noise_possible: boolean
+  reproducible?: boolean
   validation_passed: boolean
   dataset_type: string
 }
@@ -384,6 +416,8 @@ export type DueDateImpact = {
   late_before: boolean
   late_scenario: boolean
   delay_delta_hours: number
+  plant?: string | null
+  priority?: number
 }
 
 export type ScenarioModifiers = {

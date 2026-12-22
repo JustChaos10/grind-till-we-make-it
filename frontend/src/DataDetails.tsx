@@ -8,6 +8,7 @@ import { StageQueueHistory } from './StageQueueHistory'
 import { ResourceUtilization } from './ResourceUtilization'
 import { FactoryReadiness } from './FactoryReadiness'
 import type { InputProvenance, Resource, ScenarioModifiers, SolverProvenance } from './types'
+import './DataDetails.css'
 
 const MAX_OPERATION_PINS = 100
 const MAX_FREEZE_OPERATIONS = 3000
@@ -240,9 +241,7 @@ export function DataDetails({
       setVersions,
     )
   return (
-    <section className="panel data-details" aria-label="Data details">
-      <h2>Data details</h2>
-      <p>Inspect recorded orders, stored schedule outputs, and metric definitions.</p>
+    <section className="panel data-details" aria-label="Factory data records">
       <FactoryReadiness />
       <div className="scenario-actions">
         <button
@@ -296,8 +295,8 @@ export function DataDetails({
           ) : (
             batches.map((batch) => (
               <p key={batch.id}>
-                {batch.source} � Received: {batch.received_at} � Source time:{' '}
-                {batch.source_timestamp ?? 'Unknown'} � Created: {batch.created}, updated:{' '}
+                {batch.source} · Received: {batch.received_at} · Source time:{' '}
+                {batch.source_timestamp ?? 'Unknown'} · Created: {batch.created}, updated:{' '}
                 {batch.updated}, unchanged: {batch.unchanged}, rejected: {batch.rejected}. Batch ID{' '}
                 <code>{batch.id}</code>. Imported by {batch.actor_id ?? 'Unknown'}.
               </p>
@@ -478,7 +477,7 @@ export function DataDetails({
             </a>
             {detail.provenance?.scenario_name && (
               <>
-                <a href={`?schedule=${encodeURIComponent(detail.id)}#board`}>
+                <a href={`?schedule=${encodeURIComponent(detail.id)}#data`}>
                   Shareable scenario link
                 </a>
                 <button
@@ -571,7 +570,7 @@ export function DataDetails({
                 <>Cutoff hour {fmt(detail.provenance.operation_pins.freeze_before_hour)} · </>
               )}
               <a
-                href={`?schedule=${encodeURIComponent(detail.provenance.operation_pins.source_schedule_id)}`}
+                href={`?schedule=${encodeURIComponent(detail.provenance.operation_pins.source_schedule_id)}#data`}
               >
                 Open pin source
               </a>

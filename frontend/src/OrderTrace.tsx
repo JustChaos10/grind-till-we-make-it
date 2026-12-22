@@ -10,6 +10,7 @@ import {
 } from 'lucide-react'
 import { api, fmt } from './api'
 import type { WorkOrder, WorkOrderTrace } from './types'
+import './OrderTrace.css'
 
 const fmtDate = (value: string | null | undefined) =>
   value

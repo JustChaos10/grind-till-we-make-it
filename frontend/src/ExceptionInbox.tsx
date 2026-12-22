@@ -36,6 +36,7 @@ function ageText(item: ExceptionItem) {
 
 function Action({ item, canOpenAdmin }: { item: ExceptionItem; canOpenAdmin: boolean }) {
   const { label, target } = item.action
+  if (target === null) return <p className="inbox-admin-only">{label}</p>
   if (target.startsWith('/admin') && !canOpenAdmin) {
     return (
       <p className="inbox-admin-only">

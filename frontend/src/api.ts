@@ -25,6 +25,7 @@ export const objectiveLabels: Record<ObjectiveProfile, string> = {
   due_dates: 'Prioritize due dates',
   earlier_completion: 'Prioritize earlier completion',
   on_time_delivery: 'Maximize on-time orders',
+  fewer_furnace_runs: 'Use fewer furnace loads',
 }
 
 export const fmt = (value: number | null | undefined, digits = 1) =>
@@ -180,6 +181,7 @@ const metrics = (value: unknown) =>
       'throughput',
       'throughput_horizon_hours',
       'furnace_batch_efficiency_pct',
+      'furnace_runs',
       'makespan_hours',
       'weighted_tardiness_hours',
     ],
@@ -271,7 +273,9 @@ const impact = (value: unknown) =>
     number,
   ) &&
   typeof value.late_before === 'boolean' &&
-  typeof value.late_scenario === 'boolean'
+  typeof value.late_scenario === 'boolean' &&
+  optional(string)(value.plant) &&
+  optional(number)(value.priority)
 
 const exceptionKinds = [
   'resource_down',
@@ -280,6 +284,20 @@ const exceptionKinds = [
   'stale_data',
   'transfer_awaiting_receipt',
 ]
+
+const exceptionItem = (item: unknown) =>
+  fields(item, ['id', 'title', 'detail'], string) &&
+  record(item) &&
+  typeof item.kind === 'string' &&
+  exceptionKinds.includes(item.kind) &&
+  typeof item.severity === 'string' &&
+  ['high', 'medium', 'low'].includes(item.severity) &&
+  optional(string)(item.subject_id) &&
+  fields(item, ['age_hours', 'due_date_hours', 'priority', 'quantity'], optional(number)) &&
+  record(item.action) &&
+  string(item.action.label) &&
+  optional(string)(item.action.target)
+const kindCounts = (value: unknown) => record(value) && Object.values(value).every(number)
 
 const responseValidators: Record<string, (value: unknown) => boolean> = {
   '/api/flow-board': (value) =>
@@ -320,27 +338,31 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
             fields(move, ['origin', 'destination', 'stage'], string) &&
             fields(move, ['orders'], number),
         ),
-    )(value.route_map),
+    )(value.route_map) &&
+    fields(value, ['orders_on_hold', 'due_within_72h'], optional(number)) &&
+    optional((orders) =>
+      list(
+        orders,
+        (order) =>
+          fields(order, ['wo_number', 'stage'], string) &&
+          fields(order, ['plant'], optional(string)) &&
+          fields(order, ['due_date_hours', 'priority'], number),
+      ),
+    )(value.due_next) &&
+    optional(
+      (decisions) =>
+        record(decisions) &&
+        number(decisions.total) &&
+        kindCounts(decisions.counts_by_kind) &&
+        list(decisions.items, exceptionItem),
+    )(value.needs_decision),
   '/api/exceptions': (value) =>
     record(value) &&
     number(value.total) &&
     string(value.dataset_type) &&
     string(value.generated_at) &&
-    record(value.counts_by_kind) &&
-    Object.values(value.counts_by_kind).every(number) &&
-    list(
-      value.items,
-      (item) =>
-        fields(item, ['id', 'title', 'detail'], string) &&
-        record(item) &&
-        typeof item.kind === 'string' &&
-        exceptionKinds.includes(item.kind) &&
-        typeof item.severity === 'string' &&
-        ['high', 'medium', 'low'].includes(item.severity) &&
-        (item.subject_id == null || string(item.subject_id)) &&
-        (item.age_hours == null || number(item.age_hours)) &&
-        fields(item.action, ['label', 'target'], string),
-    ),
+    kindCounts(value.counts_by_kind) &&
+    list(value.items, exceptionItem),
   '/api/catalog': (value) =>
     record(value) &&
     list(value.resources, (resource) =>

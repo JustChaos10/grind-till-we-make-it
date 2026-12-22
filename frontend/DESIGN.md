@@ -22,12 +22,25 @@ The visual review also uses ideas from [Taste](https://github.com/Leonxlnx/taste
 
 ## Type and density
 
-- Use the existing DM Sans/system sans stack and Georgia only for intentional display emphasis.
-- Use readable body text. Do not shrink chart, table, or control text to fit a fixed width.
-- Use the shared compact and secondary type sizes for table text, chart labels, and supporting copy. These sizes scale with the browser's default text size.
+- DM Sans Variable ships with the app (`@fontsource-variable/dm-sans`, OFL-1.1). Do not load fonts from a CDN.
+- Use the scale in `src/styles.css`: compact 13px (the floor: labels, tables, chart text), secondary 15px (body), title 17px (panel headings), verdict 24px (the sentence that answers the page's question), page 28px, figure 32px. Nothing on screen goes below compact, except phone navigation labels.
+- One verdict per page, at most. Panel headings are always larger than their descriptions.
 - Use the shared spacing and border-radius tokens for recurring control and panel shapes. Keep chart geometry and touch target sizes tied to their interaction requirements.
-- Preserve manufacturing units (hours, orders, percent) beside their values.
+- Preserve manufacturing units (hours, orders, percent) beside their values. Format hours with `src/format.ts`: quarter hours stay exact, averages get one decimal.
 - Show unknown or absent metrics as an em dash; do not render unknown as zero.
+
+## Shared parts
+
+- `src/ui.tsx` holds the shared parts: `Tile` (one figure, or a change between two plans), `Chip` (a state in words), `SolveProgress` (elapsed seconds, never an invented percentage). `src/ui.css` also styles `.data-table` and `.disclosure`.
+- `src/format.ts` holds one name for each plan and measure. Every page and the report use those names.
+- Each page has its own stylesheet; `src/styles.css` is only for tokens, controls and panels that several pages share.
+- Pages stay mounted once visited, so results survive navigation. One plan search runs at a time: use `solving` to disable every other search button.
+
+## Words
+
+- Write for a planner or a plant manager. Do not show "API", "snapshot", "payload", solver status codes or internal ids in the main reading path; technical detail goes in a disclosure.
+- Name the two plans "FIFO reference" and "Proposed plan". Say "furnace load", not "batch" or "cycle".
+- The synthetic label in the top bar is always visible and keeps its last confirmed value if a refresh fails.
 
 ## Components and behavior
 
