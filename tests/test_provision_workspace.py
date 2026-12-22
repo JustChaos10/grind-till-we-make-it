@@ -1,6 +1,7 @@
 """Operator workspace provisioning writes a configuration the gateway and API accept."""
 
 import json
+import os
 from hashlib import sha256
 from pathlib import Path
 
@@ -109,3 +110,27 @@ def test_command_line_reports_without_printing_secrets(tmp_path, capsys):
                                      str(tmp_path / "out"), "--origin", "https://north.factory.test",
                                      "--database-url", "sqlite:///n.db", "--user", "sam:planner"]) == 1
     assert "already exists" in capsys.readouterr().err
+
+
+def test_tenants_file_is_replaced_by_a_private_file(tmp_path, monkeypatch):
+    tenants = tmp_path / "tenants.json"
+    # Left behind by an interrupted run, readable by everyone.
+    stale = tmp_path / "tenants.json.new"
+    stale.write_text("stale", encoding="utf-8")
+    stale.chmod(0o644)
+    created = {}
+    real_open = os.open
+
+    def recording_open(path, flags, mode=0o777, **kwargs):
+        if flags & os.O_EXCL:
+            created[Path(path).name] = mode
+        return real_open(path, flags, mode, **kwargs)
+
+    monkeypatch.setattr(provision_workspace.os, "open", recording_open)
+    provision_workspace.provision(
+        tenants, tmp_path / "secrets", "https://north.factory.test", ["sam:planner"],
+        "postgresql+asyncpg://north@db.invalid/north",
+    )
+    assert created["tenants.json.new"] == 0o600 and not stale.exists()
+    if os.name == "posix":
+        assert tenants.stat().st_mode & 0o777 == 0o600

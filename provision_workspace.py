@@ -164,7 +164,8 @@ def provision(tenants_file: Path, out_dir: Path, origin: str, user_specs: list[s
     _write_private(paths["credentials.json"], json.dumps(credentials, indent=2) + "\n")
 
     staged = tenants_file.with_name(tenants_file.name + ".new")
-    staged.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+    staged.unlink(missing_ok=True)  # From an interrupted run; _write_private never reuses a file.
+    _write_private(staged, json.dumps(candidate, indent=2) + "\n")
     os.replace(staged, tenants_file)
     return {
         "origin": origin,
