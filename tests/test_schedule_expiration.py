@@ -5,12 +5,12 @@ import json
 import sqlite3
 
 import pytest
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import main
 import schedule_expiration
-from models import Base, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion
+from models import Base, PlanDecision, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion
 
 
 @pytest.mark.parametrize("days,interval", [("", "1"), ("30", "8761"), ("30", "٣")])
@@ -155,3 +155,41 @@ def test_expiration_protects_references_and_preserves_named_audit(client, monkey
     assert result.status_code == 200, result.text
     with sqlite3.connect(client.app.state.database_path) as connection:
         assert connection.execute('SELECT 1 FROM factory_snapshots WHERE id = ?', (snapshot_id,)).fetchone() is None
+
+
+def test_expiration_keeps_plans_with_a_recorded_decision(monkeypatch, tmp_path):
+    monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_DAYS", "30")
+
+    def enforce_foreign_keys(connection, _record):
+        cursor = connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
+    async def exercise():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'decided.db').as_posix()}")
+        event.listen(engine.sync_engine, "connect", enforce_foreign_keys)
+        sessions = async_sessionmaker(engine)
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            now = datetime.now(timezone.utc)
+            old = now - timedelta(days=35)
+            async with sessions() as session:
+                session.add_all([
+                    ScheduleVersion(id=name, mode="INDOFLOW_OPTIMIZED", created_at=old, archived_at=old)
+                    for name in ("decided", "undecided")
+                ])
+                await session.flush()
+                session.add(PlanDecision(schedule_version_id="decided", decision="rejected", reason="Too late",
+                                         actor="alex", decided_at=old))
+                await session.commit()
+            async with sessions() as session:
+                batch = await schedule_expiration.expire_scheduled_batch(session, now - timedelta(days=30), 30)
+            assert [item["id"] for item in batch["items"]] == ["undecided"]
+            async with sessions() as session:
+                assert list(await session.scalars(select(ScheduleVersion.id))) == ["decided"]
+                assert list(await session.scalars(select(PlanDecision.schedule_version_id))) == ["decided"]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())

@@ -10,7 +10,10 @@ from sqlalchemy import delete, or_, select, update
 from sqlalchemy.orm import aliased
 
 from factory_import import lock_factory
-from models import FactorySnapshot, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, SolveRequest
+from models import (
+    FactorySnapshot, PlanDecision, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation,
+    SolveRequest,
+)
 from provenance import utc_timestamp
 from solve_controls import EXPIRED_SCHEDULE_RECEIPT
 
@@ -61,6 +64,7 @@ async def _process_batch(session, cutoff: datetime, minimum_days: int | None, ac
 
     related = aliased(ScheduleVersion)
     dispatched = select(ScheduleDispatch.id).where(ScheduleDispatch.schedule_version_id == ScheduleVersion.id).exists()
+    decided = select(PlanDecision.id).where(PlanDecision.schedule_version_id == ScheduleVersion.id).exists()
     referenced = select(related.id).where(
         related.provenance["reference_schedule_version_id"].as_string() == ScheduleVersion.id,
     ).exists()
@@ -68,7 +72,7 @@ async def _process_batch(session, cutoff: datetime, minimum_days: int | None, ac
     rows = (await session.execute(
         select(ScheduleVersion.id, ScheduleVersion.mode, ScheduleVersion.archived_at,
                snapshot_id.label("snapshot_id"))
-        .where(ScheduleVersion.archived_at <= cutoff, ~dispatched, ~referenced)
+        .where(ScheduleVersion.archived_at <= cutoff, ~dispatched, ~decided, ~referenced)
         .order_by(ScheduleVersion.archived_at, ScheduleVersion.id)
         .limit(BATCH_SIZE + 1)
     )).all()
