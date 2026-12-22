@@ -7,9 +7,12 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import sqlite3
+import sys
 from types import SimpleNamespace
 
-from planning_insights import adherence
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from planning_insights import adherence  # noqa: E402
 
 
 def load_report(database: Path, dispatch_id: int, tolerance_minutes: int, as_of: datetime | None = None) -> dict:
@@ -62,8 +65,9 @@ def main() -> None:
         parser.error("dispatch ID must be positive and tolerance must be between 0 and 1440 minutes")
     report = load_report(args.database, args.dispatch_id, args.tolerance_minutes)
     if args.redact_orders:
-        for index, row in enumerate(report["operations"], 1):
-            row["wo_number"] = f"Order {index}"
+        aliases: dict[str, str] = {}
+        for row in report["operations"]:
+            row["wo_number"] = aliases.setdefault(row["wo_number"], f"Order {len(aliases) + 1}")
     rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(rendered, encoding="utf-8")
