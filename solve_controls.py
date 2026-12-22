@@ -46,10 +46,14 @@ class SolvePool:
 solve_pool = SolvePool(max(1, int(os.getenv("INDOFLOW_SOLVE_CONCURRENCY", "2"))))
 
 
+def solve_deadline_seconds() -> float:
+    return float(os.getenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "30"))
+
+
 @asynccontextmanager
 async def request_deadline(session):
     """Cover DB load, model construction, solve, validation and persistence."""
-    deadline = asyncio.get_running_loop().time() + float(os.getenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "30"))
+    deadline = asyncio.get_running_loop().time() + solve_deadline_seconds()
     try:
         async with asyncio.timeout_at(deadline):
             yield deadline

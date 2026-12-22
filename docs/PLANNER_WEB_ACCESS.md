@@ -4,7 +4,7 @@
 
 ## Access model
 
-Only named users present in an operator-owned JSON file can sign in. Choose HTTP Basic or Google Identity-Aware Proxy (IAP) for each workspace. With Basic, each user has a unique long password, stored as a salted scrypt hash. The browser uses its native sign-in dialog. Authentication protects both the UI assets and APIs.
+Only named users present in an operator-owned JSON file can sign in. An account name starts with a letter or digit and has at most 64 letters, digits, dots, hyphens, underscores or `@`; the gateway refuses to start with any other name. Planner decisions are recorded under that name. Choose HTTP Basic or Google Identity-Aware Proxy (IAP) for each workspace. With Basic, each user has a unique long password, stored as a salted scrypt hash. The browser uses its native sign-in dialog. Authentication protects both the UI assets and APIs.
 
 Basic authentication is cached by the browser and has no reliable application logout. Use a dedicated browser profile, close the full browser session after use, and do not use shared profiles. Remove a user from the file and restart all workers to revoke access. Never put passwords, the users file, or tokens in Git, frontend environment variables, URLs, or build assets.
 
@@ -29,7 +29,7 @@ Each worker limits failed password checks to five per minute for each configured
 
 `planner_web:multi_tenant_app` serves multiple HTTPS hostnames from one frontend build. Set `INDOFLOW_PLANNER_TENANTS_FILE` to a restricted JSON file outside the repository and web root. Supply 1 to 64 records. Each record has `origin`, `api_port`, `api_token`, and `users`, and may add `reviewer_api_token` (the value of that workspace API's `INDOFLOW_REVIEWER_TOKEN`). Use a distinct lowercase hostname, private port, and API token for each record. The `users` value has the same account and role format as the single-factory users file. Startup fails if any workspace has invalid access settings.
 
-Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. Each workspace checks its own credentials and request origin. A workspace with browser administrators must also supply `admin_tokens` in its tenant record. Register those named tokens with its own backend. Each token must be unique across the gateway.
+Run a private `main:app` instance for each workspace. Give each instance its own database, database account, and planner API token. Bind each instance to `127.0.0.1` at its assigned port. Use the exact same site token in its gateway entry and backend configuration. The gateway picks the workspace from the HTTPS Host header and rejects requests to unknown hosts. The gateway waits 10 seconds longer than `INDOFLOW_SOLVE_DEADLINE_SECONDS` for a workspace API, and at least 30 seconds. If any workspace API raises that setting, set it on the gateway too, to the largest value in use. Each workspace checks its own credentials and request origin. A workspace with browser administrators must also supply `admin_tokens` in its tenant record. Register those named tokens with its own backend. Each token must be unique across the gateway.
 
 To add a workspace without editing these files by hand, run the operator command `provision_workspace.py` on the gateway host:
 

@@ -188,7 +188,7 @@ The repository includes a Render Blueprint (`render.yaml`), Dockerfile, PostgreS
 
 The Render Blueprint starts with only local development CORS origins. Set `CORS_ORIGINS` to the exact trusted frontend or proxy origin when you deploy that layer. A browser app cannot safely hold the shared API bearer token: put a trusted server-side proxy or proper user authentication in front of browser requests before exposing the API to a public frontend.
 
-The [planner gateway](docs/PLANNER_WEB_ACCESS.md) serves the built frontend and allowlisted API routes on the same origin. It authenticates named planners and keeps backend credentials on the server. Before shop-floor use, verify approved accounts, import approved production data, and validate plant routings, calendars and model outputs with a plant planner.
+The [planner gateway](docs/PLANNER_WEB_ACCESS.md) serves the built frontend and allowlisted API routes on the same origin. It authenticates named planners and keeps backend credentials on the server. `main:app` takes the planner name on a recorded decision from the `X-IndoFlow-User` header and does not verify it, so anyone who holds the API token and can reach `main:app` can record any name. If the names matter, do not expose `main:app` directly: keep it private behind the gateway, which sets the header from the signed-in account. Before shop-floor use, verify approved accounts, import approved production data, and validate plant routings, calendars and model outputs with a plant planner.
 
 ## Configuration
 
