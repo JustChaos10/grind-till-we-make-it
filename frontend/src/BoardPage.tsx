@@ -1,201 +1,265 @@
-import {
-  Activity,
-  AlertTriangle,
-  ArrowRight,
-  Boxes,
-  Check,
-  Clock3,
-  Gauge,
-  GitCompareArrows,
-  ShieldCheck,
-  GitBranch,
-} from 'lucide-react'
-import { fmt } from './api'
+import { ArrowRight, Play } from 'lucide-react'
 import './Board.css'
 import { StageFlow } from './StageFlow'
-import { RouteMap } from './RouteMap'
-import { StatCard } from './MetricCards'
-import type { Board } from './types'
+import { decisionKinds, dueText, heldFact } from './decisions'
+import { plural } from './format'
+import type { Board, NeedsDecision, Queue } from './types'
+import { Tile } from './ui'
 import type { Workbench } from './workbench'
 
+/** Plants that hold at least one open order. */
+const plantsWithOrders = (board: Board) =>
+  board.route_map
+    ? board.route_map.plants.filter((plant) =>
+        board.route_map?.cells.some((cell) => cell.plant === plant && cell.orders > 0),
+      )
+    : []
+
+function headline(board: Board, largest: Queue | null) {
+  const plants = plantsWithOrders(board)
+  const unassigned = board.route_map?.unassigned_orders ?? 0
+  const where =
+    plants.length > 1 ? ` across ${plants.length} plants` : plants.length ? ` at ${plants[0]}` : ''
+  const count = (orders: number) =>
+    orders === 0 ? 'none are' : orders === 1 ? '1 is' : `${orders.toLocaleString()} are`
+  const facts = [
+    largest && largest.queue_depth > 0 && `${count(largest.queue_depth)} at ${largest.stage}`,
+    board.orders_on_hold != null && `${count(board.orders_on_hold)} on quality hold`,
+  ].filter(Boolean)
+  const second = facts.join(', ')
+  return [
+    plural(board.total_wip_orders, 'open order'),
+    where,
+    unassigned > 0 ? `, ${unassigned.toLocaleString()} with no plant recorded` : '',
+    '.',
+    second && ` ${second.charAt(0).toUpperCase()}${second.slice(1)}.`,
+  ].join('')
+}
+
 export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
-  const {
-    readOnly,
-    demoSeedEnabled,
-    resources,
-    orders,
-    busy,
-    solving,
-    loading,
-    lastUpdated,
-    navigateTo,
-    activeResources,
-    bottleneckQueue,
-    boardAlerts,
-    seedDemo,
-    optimize,
-  } = w
+  const { readOnly, orders, busy, solving, navigateTo, optimize } = w
+  const total = board.total_wip_orders
   return (
     <>
-      <div className="page-heading">
-        <div>
-          <h1 tabIndex={-1}>Production flow overview</h1>
-          <p className="heading-sub">
-            Work orders and resource queues from the latest API snapshot.
-          </p>
-        </div>
-      </div>
-      <div className="stat-grid">
-        <StatCard
-          label="Open work orders"
-          value={fmt(board.total_wip_orders, 0)}
-          icon={<Boxes size={18} />}
-          foot="Includes quality holds"
-          tone="blue"
-        />
-        <StatCard
-          label="Average WIP age"
-          value={
-            board.total_wip_orders && board.avg_wip_age_hours != null
-              ? `${fmt(board.avg_wip_age_hours)}h`
-              : '—'
-          }
-          icon={<Clock3 size={18} />}
-          foot="Average age of open orders in this snapshot"
-          tone="amber"
-        />
-        <StatCard
-          label="Largest stage queue"
-          value={board.total_wip_orders ? (bottleneckQueue?.stage ?? '—') : '—'}
-          icon={<Gauge size={18} />}
-          foot={
-            board.total_wip_orders
-              ? bottleneckQueue
-                ? `${bottleneckQueue.queue_depth} open work orders in this API snapshot`
-                : 'Stage queue data unavailable'
-              : 'No queued work orders'
-          }
-          tone="violet"
-          compact
-        />
-        <StatCard
-          label="Configured resources"
-          value={`${activeResources.length} / ${resources.length}`}
-          icon={<Activity size={18} />}
-          foot="Marked active in the resource catalog"
-          tone="green"
-        />
-      </div>
-      {board.total_wip_orders === 0 ? (
-        <section className="panel empty-board">
-          <span className="placeholder-orbit">
-            <Boxes size={22} />
-          </span>
-          <h2>No open work orders</h2>
-          {orders.length > 0 ? (
-            <p>The catalog contains work orders. Select Refresh data to check for updates.</p>
-          ) : demoSeedEnabled ? (
-            <>
-              <p>
-                Loading the synthetic example resets factory data. Use only a dedicated local demo
-                database.
-              </p>
-              <button
-                className="primary-button"
-                onClick={seedDemo}
-                disabled={solving !== null || loading || !lastUpdated}
-              >
-                <GitBranch size={16} />{' '}
-                {busy === 'seed' ? 'Loading example…' : 'Load synthetic example'}
-              </button>
-            </>
-          ) : (
-            <p>
-              Ask your factory data administrator to add work orders to the connected API. Then
-              select Refresh data.
-            </p>
-          )}
-        </section>
-      ) : (
-        <div className="content-grid board-grid">
-          <StageFlow queues={board.queues} onSchedule={() => navigateTo('optimizer')} />
-          <section className="panel alerts-panel">
-            <div className="panel-heading">
-              <div>
-                <h2>Needs attention</h2>
-                <p>Model signals from this data snapshot; validate constraints with a planner</p>
-              </div>
-              <span className="alert-count">{boardAlerts.length}</span>
-            </div>
-            {boardAlerts.length ? (
-              <div className="alert-list">
-                {boardAlerts.map((alert) => (
-                  <div className="alert-row" key={`${alert.title}:${alert.message}`}>
-                    <span className="alert-symbol">
-                      <AlertTriangle size={15} />
-                    </span>
-                    <div>
-                      <b>{alert.title}</b>
-                      <span>{alert.message}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="empty-alert">
-                <span>
-                  <Check size={18} />
-                </span>
-                <div>
-                  <b>Clear for now</b>
-                  <small>No planning alerts in this API snapshot.</small>
-                </div>
-              </div>
-            )}
-            <button className="scenario-shortcut" onClick={() => navigateTo('scenario')}>
-              <span className="shortcut-icon">
-                <GitBranch size={16} />
-              </span>
-              <span>
-                <b>Plan for a disruption</b>
-                <small>Try a machine outage or rush order</small>
-              </span>
-              <ArrowRight size={15} />
-            </button>
-          </section>
-        </div>
-      )}
-      {board.route_map && <RouteMap map={board.route_map} />}
-      <div className="bottom-grid">
-        <section className="panel capability-panel">
-          <div className="capability-icon">
-            <GitCompareArrows size={19} />
-          </div>
-          <div>
-            <h2>Compare production schedules</h2>
-            <p>
-              Compare an illustrative FIFO baseline with a proposed schedule based on the resource
-              constraints supplied by the API.
-            </p>
-          </div>
+      <div className="page-heading board-heading">
+        <h1 tabIndex={-1}>Production flow overview</h1>
+        <div className="board-actions">
+          <button className="secondary-button" onClick={() => navigateTo('scenario')}>
+            Plan for a disruption
+          </button>
           <button
-            className="secondary-button"
+            className="primary-button"
             onClick={optimize}
             disabled={readOnly || solving !== null || orders.length === 0}
+            aria-describedby="run-comparison-help"
           >
-            {busy === 'optimize' ? 'Working…' : 'Run comparison'} <ArrowRight size={14} />
+            {busy === 'optimize' ? 'Working…' : 'Run comparison'}
+            <ArrowRight size={15} aria-hidden="true" />
           </button>
-        </section>
-        <div className="trust-note">
-          <ShieldCheck size={16} />
-          <span>
-            <b>Planners decide</b>
-            <br />
-            Scheduling never changes source work orders. Only a named administrator can release a
-            plan.
-          </span>
+          <span id="run-comparison-help">Compare first-in, first-out with a proposed plan</span>
         </div>
+        {total > 0 && (
+          <p className="board-headline">{headline(board, w.bottleneckQueue ?? null)}</p>
+        )}
+      </div>
+      {total === 0 ? <EmptyBoard w={w} /> : <PopulatedBoard w={w} board={board} />}
+    </>
+  )
+}
+
+function PopulatedBoard({ w, board }: { w: Workbench; board: Board }) {
+  const { bottleneckQueue: largest, boardAlerts } = w
+  const total = board.total_wip_orders
+  const plants = plantsWithOrders(board)
+  const unassigned = board.route_map?.unassigned_orders ?? 0
+  const held = board.orders_on_hold
+  return (
+    <>
+      <div className="tile-row board-tiles">
+        <Tile
+          label="Open orders"
+          value={total.toLocaleString()}
+          note={
+            plants.length > 0 &&
+            plants
+              .map((plant) => {
+                const count = board.route_map?.cells
+                  .filter((cell) => cell.plant === plant)
+                  .reduce((sum, cell) => sum + cell.orders, 0)
+                return `${plant} ${count?.toLocaleString()}`
+              })
+              .concat(unassigned > 0 ? `no plant ${unassigned.toLocaleString()}` : [])
+              .join(', ')
+          }
+        />
+        <Tile
+          label={largest?.queue_depth ? `At ${largest.stage}` : 'Largest stage'}
+          value={largest?.queue_depth ? largest.queue_depth.toLocaleString() : '—'}
+          note={
+            largest?.queue_depth
+              ? `${Math.round((largest.queue_depth / total) * 100)}% of open orders`
+              : 'Stage counts are not available'
+          }
+        />
+        <Tile
+          label="On quality hold"
+          value={held?.toLocaleString() ?? '—'}
+          note={
+            held == null ? (
+              'Not reported'
+            ) : held > 0 ? (
+              <a href="#inbox">See what is needed</a>
+            ) : (
+              'No order is waiting on quality'
+            )
+          }
+        />
+        <Tile
+          label="Due within 72 h"
+          value={board.due_within_72h?.toLocaleString() ?? '—'}
+          note={
+            board.due_within_72h == null
+              ? 'Not reported'
+              : (board.due_next?.[0]?.due_date_hours ?? 0) < 0
+                ? 'Includes past-due orders, not orders on hold'
+                : 'Orders on hold are not counted'
+          }
+        />
+      </div>
+      <StageFlow
+        queues={board.queues}
+        routeMap={board.route_map}
+        averageAge={board.avg_wip_age_hours}
+      >
+        {boardAlerts.length > 0 && (
+          <div>
+            <h3>Signals to check with a planner</h3>
+            <ul>
+              {boardAlerts.map((alert) => (
+                <li key={`${alert.title}:${alert.message}`}>
+                  <span>{alert.title}</span>: <span>{alert.message}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </StageFlow>
+      <div className="board-next">
+        {board.needs_decision && <DecisionList decisions={board.needs_decision} />}
+        {board.due_next && <DueNext orders={board.due_next} />}
       </div>
     </>
+  )
+}
+
+function DecisionList({ decisions }: { decisions: NeedsDecision }) {
+  return (
+    <section className="panel" aria-labelledby="board-decisions-heading">
+      <div className="panel-heading">
+        <h2 id="board-decisions-heading">Needs a decision</h2>
+        {decisions.total > 0 && (
+          <a className="board-link" href="#inbox">
+            {decisions.total > 1 ? `See all ${decisions.total.toLocaleString()}` : 'See details'}
+            <ArrowRight size={14} aria-hidden="true" />
+          </a>
+        )}
+      </div>
+      {decisions.total === 0 ? (
+        <p className="board-none">Nothing needs a decision right now.</p>
+      ) : (
+        <ul className="board-decisions">
+          {decisions.items.map((item) => {
+            const since = heldFact(item)
+            const facts = [
+              item.due_date_hours != null && `Due ${dueText(item.due_date_hours)}`,
+              item.priority != null && `priority ${item.priority}`,
+              item.quantity != null && plural(item.quantity, 'part'),
+            ].filter(Boolean)
+            return (
+              <li key={item.id}>
+                <b>{item.title}</b>
+                <span>{facts.join(', ') || decisionKinds[item.kind][0]}</span>
+                <span className="board-held">
+                  {since.label} {since.value}
+                </span>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+    </section>
+  )
+}
+
+function DueNext({ orders }: { orders: NonNullable<Board['due_next']> }) {
+  return (
+    <section className="panel" aria-labelledby="board-due-heading">
+      <div className="panel-heading">
+        <h2 id="board-due-heading">Due next</h2>
+        <p>Hour 0 is the start of the plan. Priority 5 is highest.</p>
+      </div>
+      {orders.length === 0 ? (
+        <p className="board-none">Every open order is on hold, so none can be scheduled.</p>
+      ) : (
+        <div className="data-table-wrap">
+          <table className="data-table board-due">
+            <thead>
+              <tr>
+                <th scope="col">Order</th>
+                <th scope="col">Now at</th>
+                <th scope="col">Due</th>
+                <th scope="col" className="numeric">
+                  Priority
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {orders.map((order) => (
+                <tr key={order.wo_number}>
+                  <th scope="row">{order.wo_number}</th>
+                  <td>
+                    {order.stage}, {order.plant ?? 'plant not recorded'}
+                  </td>
+                  <td>{dueText(order.due_date_hours)}</td>
+                  <td className="numeric">{order.priority}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function EmptyBoard({ w }: { w: Workbench }) {
+  const { demoSeedEnabled, orders, busy, solving, loading, lastUpdated, seedDemo } = w
+  return (
+    <section className="panel empty-board">
+      <h2>No open work orders</h2>
+      {orders.length > 0 ? (
+        <p>
+          The order list has work orders, but none are open on the board. Select Refresh data to
+          check for updates.
+        </p>
+      ) : demoSeedEnabled ? (
+        <>
+          <p>
+            Load a synthetic example to look around. It replaces the factory data in the connected
+            database, so use only a dedicated local demo database.
+          </p>
+          <button
+            className="primary-button"
+            onClick={seedDemo}
+            disabled={solving !== null || loading || !lastUpdated}
+          >
+            <Play size={16} aria-hidden="true" />
+            {busy === 'seed' ? 'Loading demo data…' : 'Load synthetic demo data'}
+          </button>
+        </>
+      ) : (
+        <p>Ask your factory data administrator to add work orders. Then select Refresh data.</p>
+      )}
+    </section>
   )
 }

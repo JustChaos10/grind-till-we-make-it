@@ -1,36 +1,5 @@
-import type { ReactNode } from 'react'
 import { ArrowDownRight, ArrowRight, ArrowUpRight } from 'lucide-react'
 import { fmt } from './api'
-
-export function StatCard({
-  label,
-  value,
-  icon,
-  foot,
-  tone,
-  compact = false,
-}: {
-  label: string
-  value: string
-  icon: ReactNode
-  foot: string
-  tone: string
-  compact?: boolean
-}) {
-  return (
-    <article className="stat-card">
-      <div className="stat-label">
-        {label}
-        <span className={`stat-icon ${tone}`}>{icon}</span>
-      </div>
-      <div className={compact ? 'stat-value compact' : 'stat-value'}>{value}</div>
-      <div className="stat-foot">
-        <span className="tiny-status" />
-        {foot}
-      </div>
-    </article>
-  )
-}
 
 export function CompareCard({
   title,

@@ -108,7 +108,7 @@ with sync_playwright() as p:
     page.goto(os.environ.get('INDOFLOW_FRONTEND_URL', 'http://127.0.0.1:5187'), wait_until='networkidle')
     expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
     failures += check('Populated Flow board', page.locator('body'))
-    for label in ('Run comparison', 'View schedule'):
+    for label in ('Run comparison', 'Plan for a disruption'):
         control = page.get_by_role('button', name=label, exact=True)
         control.hover()
         failures += check(f'Flow board control hover: {label}', control)

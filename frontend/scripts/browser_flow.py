@@ -129,7 +129,7 @@ with sync_playwright() as playwright:
     expect(help_button).to_have_attribute('aria-expanded', 'true')
     page.keyboard.press('Escape')
     expect(help_button).to_have_attribute('aria-expanded', 'false')
-    page.get_by_role('button', name='View schedule').click()
+    page.get_by_role('button', name='Schedule optimizer').click()
     expect(page.get_by_role('heading', name='Schedule optimizer', exact=True)).to_be_focused()
     expect(page.get_by_role('heading', name='Generate a proposed schedule')).to_be_visible()
     assert not any(path == '/api/schedule/optimize' for _, path, _ in requests)

@@ -376,8 +376,9 @@ def check_site_stage(page, api_url):
     page.get_by_role('button', name='Flow board', exact=True).click()
     page.get_by_role('button', name='Help for Site: LASER-MARK').focus()
     expect(page.get_by_text('This work center is assigned by the part route.')).to_be_visible()
-    expect(page.locator('.stage-column', has_text='LASER-MARK').locator('.stage-count')).to_have_text('1')
-    expect(page.locator('.stage-connector')).to_have_count(0)
+    column = next(i for i, text in enumerate(page.locator('.stage-column').all_inner_texts()) if 'LASER-MARK' in text)
+    expect(page.locator('.stage-count').nth(column)).to_have_text('1')
+    expect(page.locator('.fixed-order')).to_have_count(0)
     print('PASS: a site-defined work center appears with its live queue and keyboard help')
 
 
@@ -1358,7 +1359,7 @@ def main():
                         lambda response: response.url.endswith('/api/seed?only_safe=true&profile=compact')
                         and response.request.method == 'POST',
                     ) as seed:
-                        page.get_by_role('button', name='Load synthetic example').click()
+                        page.get_by_role('button', name='Load synthetic demo data').click()
                     assert seed.value.ok
                     install_synthetic_calendar(api_url)
                 screenshots = args.screenshots

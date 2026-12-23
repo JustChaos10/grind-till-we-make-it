@@ -64,7 +64,7 @@ it('lists exceptions by severity with their actions and filters by kind', async 
     'WO-DEMO-005 is on quality hold',
     'WO-DEMO-009 is late or at risk',
   ])
-  expect(items[0]).toHaveTextContent('High severity')
+  expect(items[0]).toHaveTextContent('Severity High')
   expect(items[0]).toHaveTextContent('Start time not recorded')
   expect(items[1]).toHaveTextContent('On hold 12.5 h')
   expect(
@@ -72,13 +72,19 @@ it('lists exceptions by severity with their actions and filters by kind', async 
   ).toHaveAttribute('href', '/admin#admin-floor')
   expect(screen.getByText('Synthetic demo data')).toBeInTheDocument()
 
+  expect(
+    screen.getByRole('heading', {
+      name: '3 items need a decision: 1 machine down, 1 order on quality hold, 1 order late or at risk.',
+    }),
+  ).toBeInTheDocument()
+
   fireEvent.click(screen.getByRole('button', { name: 'Quality hold (1)' }))
   expect(screen.getByRole('button', { name: 'Quality hold (1)' })).toHaveAttribute(
     'aria-pressed',
     'true',
   )
   expect(within(list).getAllByRole('listitem')).toHaveLength(1)
-  expect(screen.getByText('Showing 1 of 3 exceptions')).toBeInTheDocument()
+  expect(screen.getByText('Showing 1 of 3 items')).toBeInTheDocument()
 })
 
 it('tells non-administrators who can act on administrator-only items', async () => {
@@ -104,9 +110,45 @@ it('reports a failure and retries', async () => {
   render(<ExceptionInbox canOpenAdmin />)
   const alert = await screen.findByRole('alert')
   expect(alert).toHaveTextContent('API unavailable')
-  fireEvent.click(within(alert).getByRole('button', { name: 'Retry loading exceptions' }))
+  fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
   expect(
     await screen.findByRole('list', { name: 'Exceptions needing a decision' }),
   ).toBeInTheDocument()
   expect(api).toHaveBeenCalledTimes(2)
+})
+
+it('shows the facts of each hold and plain guidance when the next step is elsewhere', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...response,
+    total: 2,
+    counts_by_kind: { quality_hold: 2 },
+    items: [
+      {
+        ...response.items[1],
+        detail: 'WO-DEMO-005 at Molding is on quality hold since 2025-12-02T09:11:36.818573+00:00.',
+        due_date_hours: 70.7,
+        priority: 1,
+        quantity: 68,
+        action: { label: 'Resolve the hold in your quality system or ERP', target: null },
+      },
+      { ...response.items[1], id: 'quality_hold:wo-6', due_date_hours: -4, age_hours: null },
+    ],
+  })
+  render(<ExceptionInbox canOpenAdmin />)
+  expect(
+    await screen.findByRole('heading', { name: '2 orders on quality hold need a decision.' }),
+  ).toBeInTheDocument()
+  // One kind of item leaves nothing to filter.
+  expect(screen.queryByRole('group', { name: 'Filter by kind' })).toBeNull()
+
+  const [first, second] = screen.getAllByRole('listitem')
+  expect(first).toHaveTextContent('Due hour 70.7')
+  expect(first).toHaveTextContent('Priority 1')
+  expect(first).toHaveTextContent('Quantity 68')
+  expect(first).not.toHaveTextContent('2025-12-02T')
+  expect(within(first).getByText('Resolve the hold in your quality system or ERP')).toBeVisible()
+  expect(within(first).queryByRole('link')).toBeNull()
+  expect(second).toHaveTextContent('Due 4 h past due')
+  expect(second).toHaveTextContent('Priority —')
+  expect(second).toHaveTextContent('Start time not recorded')
 })
