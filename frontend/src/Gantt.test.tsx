@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Gantt } from './Gantt'
@@ -713,5 +714,31 @@ describe('Gantt routes, loads and plans', () => {
     openFilters()
     fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-X-002' } })
     expect(container.querySelectorAll('.gantt-row')).toHaveLength(3)
+  })
+})
+
+describe('Gantt on the optimizer page', () => {
+  it('keeps the stage headings on their row when the page styles its own headings', () => {
+    // The optimizer sheet loads last here: the order that once pushed the headings out of view.
+    const style = document.createElement('style')
+    style.textContent = ['src/Gantt.css', 'src/Optimizer.css']
+      .map((path) => readFileSync(path, 'utf8'))
+      .join('\n')
+      .replaceAll('var(--space-4)', '16px')
+    document.head.append(style)
+    try {
+      render(
+        <div className="optimizer-results">
+          <h3>Page heading</h3>
+          <Gantt operations={[first]} maxHour={24} />
+        </div>,
+      )
+      const top = (name: string) =>
+        getComputedStyle(screen.getByRole('heading', { level: 3, name })).marginTop
+      expect(top('Page heading')).toBe('16px')
+      expect(top('Sintering')).toMatch(/^0(px)?$/)
+    } finally {
+      style.remove()
+    }
   })
 })

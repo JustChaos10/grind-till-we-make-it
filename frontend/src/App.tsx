@@ -170,7 +170,7 @@ function App() {
                 : refreshFailed && lastUpdated
                   ? 'Refresh failed · previous data'
                   : lastUpdated
-                    ? `Loaded ${lastUpdated.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                    ? `Loaded ${lastUpdated.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`
                     : 'Not connected'}
             </span>
             <button

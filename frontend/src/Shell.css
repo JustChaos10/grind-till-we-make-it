@@ -98,7 +98,8 @@
   align-items: center;
   gap: var(--space-4);
   height: var(--topbar-height);
-  padding: 0 40px;
+  /* Lines up with the page below, which stops growing at 1440px. */
+  padding: 0 max(40px, calc((100% - 1360px) / 2));
   background: var(--surface);
   border-bottom: 1px solid var(--line);
 }
@@ -147,6 +148,10 @@
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-secondary-strong);
+}
+.top-actions > .icon-button {
+  /* Lines up the icon, not its touch target, with the page edge. */
+  margin-right: -13px;
 }
 .icon-button:hover {
   background: var(--surface-muted);
@@ -295,6 +300,9 @@
   }
   .top-actions {
     gap: var(--space-1);
+  }
+  .top-actions > .icon-button {
+    margin-right: 0;
   }
   .updated {
     text-align: right;

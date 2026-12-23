@@ -19,6 +19,8 @@ The visual review also uses ideas from [Taste](https://github.com/Leonxlnx/taste
 - Stage colors distinguish manufacturing stages and must always have text labels.
 - Late status uses a dashed outline and a text label as well as color.
 - Never use green or red alone to imply success, failure, or schedule status.
+- In a comparison, show a lower figure as a gain only when the search supports it. Two searches that are not both proven best can differ by chance.
+- On the timeline, the route of a selected order is solid and its due hour is dashed.
 
 ## Type and density
 
@@ -31,7 +33,7 @@ The visual review also uses ideas from [Taste](https://github.com/Leonxlnx/taste
 
 ## Shared parts
 
-- `src/ui.tsx` holds the shared parts: `Tile` (one figure, or a change between two plans), `Chip` (a state in words), `SolveProgress` (elapsed seconds, never an invented percentage). `src/ui.css` also styles `.data-table` and `.disclosure`.
+- `src/ui.tsx` holds the shared parts: `Tile` (one figure, or a change between two plans), `Chip` (a state in words), `SolveProgress` (elapsed seconds, never an invented percentage). `src/ui.css` also styles `.data-table`, `.disclosure`, `.fact-list` (label and value pairs) and `.tile-extra` (what a figure counts, under its note).
 - `src/format.ts` holds one name for each plan and measure. Every page and the report use those names.
 - Each page has its own stylesheet; `src/styles.css` is only for tokens, controls and panels that several pages share.
 - Pages stay mounted once visited, so results survive navigation. One plan search runs at a time: use `solving` to disable every other search button.

@@ -205,7 +205,7 @@ function DueNext({ orders }: { orders: NonNullable<Board['due_next']> }) {
     <section className="panel" aria-labelledby="board-due-heading">
       <div className="panel-heading">
         <h2 id="board-due-heading">Due next</h2>
-        <p>Hour 0 is the start of the plan. Priority 5 is highest.</p>
+        <p>Orders not on hold. Hour 0 is the start of the plan. Priority 5 is highest.</p>
       </div>
       {orders.length === 0 ? (
         <p className="board-none">Every open order is on hold, so none can be scheduled.</p>

@@ -55,6 +55,28 @@
   color: var(--status-negative);
   font-weight: 600;
 }
+.nowrap {
+  white-space: nowrap;
+}
+.tile-extra {
+  display: block;
+  color: var(--text-secondary);
+  font-weight: 400;
+}
+/* Label and value pairs in a disclosure. */
+.fact-list {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  max-width: 100ch;
+  margin: 0 0 var(--space-2);
+}
+.fact-list dt {
+  color: var(--text-secondary);
+}
+.fact-list dd {
+  margin: 0;
+}
 .chip {
   display: inline-flex;
   align-items: center;

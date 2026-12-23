@@ -421,11 +421,14 @@ function DateResult({
           from={hourNumber(existing.weighted_lateness_before)}
           value={hourNumber(existing.weighted_lateness_after)}
           unit="h"
-          note={`${
-            Math.abs(weightedChange) < 1e-6
-              ? 'No change'
-              : `${hours(Math.abs(weightedChange))} ${weightedChange > 0 ? 'more' : 'fewer'}`
-          }. Hours late × order priority.`}
+          note={
+            <>
+              {Math.abs(weightedChange) < 1e-6
+                ? 'No change'
+                : `${hours(Math.abs(weightedChange))} ${weightedChange > 0 ? 'more' : 'less'}`}
+              <span className="tile-extra">Late hours times order priority</span>
+            </>
+          }
           tone={toneOf(weightedChange)}
         />
         <Tile
@@ -433,8 +436,12 @@ function DateResult({
           value={existing.delayed_count}
           note={
             largest &&
-            listed === existing.delayed_count &&
-            `Largest delay ${hours(largest.delay_hours)}, ${largest.wo_number}`
+            listed === existing.delayed_count && (
+              <>
+                Largest delay {hours(largest.delay_hours)},{' '}
+                <span className="nowrap">{largest.wo_number}</span>
+              </>
+            )
           }
         />
       </div>
@@ -563,4 +570,5 @@ function lotSummary(lots: number[]) {
         .join(' and ')} parts`
 }
 
-const toneOf = (change: number) => (change > 1e-6 ? 'worse' : change < -1e-6 ? 'better' : undefined)
+/** One more order cannot help the others, so a lower figure comes from the search and stays plain. */
+const toneOf = (change: number) => (change > 1e-6 ? 'worse' : undefined)

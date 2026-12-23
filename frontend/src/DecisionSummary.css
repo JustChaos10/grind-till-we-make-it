@@ -16,11 +16,6 @@
   grid-template-columns: repeat(4, minmax(0, 1fr));
   margin-top: var(--space-4);
 }
-.tile-extra {
-  display: block;
-  color: var(--text-secondary);
-  font-weight: 400;
-}
 .plan-status {
   display: flex;
   flex-wrap: wrap;

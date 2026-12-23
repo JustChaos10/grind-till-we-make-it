@@ -78,7 +78,7 @@ export function PlanningClock({ provenance }: { provenance?: InputProvenance | n
   if (!origin && !coverageEnd && !step) return null
 
   return (
-    <dl>
+    <dl className="fact-list">
       {step && (
         <>
           <dt>Planning resolution</dt>
