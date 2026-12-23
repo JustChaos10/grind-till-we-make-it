@@ -18,7 +18,13 @@ type Measurement = {
   utilization_pct: number | null
 }
 
-function ResourceMeasurements({ resourceId }: { resourceId: string }) {
+function ResourceMeasurements({
+  resourceId,
+  refreshKey,
+}: {
+  resourceId: string
+  refreshKey?: number
+}) {
   const [offset, setOffset] = useState(0)
   const query = new URLSearchParams({
     resource_id: resourceId,
@@ -28,6 +34,7 @@ function ResourceMeasurements({ resourceId }: { resourceId: string }) {
   const { data, busy, error, reload } = useLoaded<Page<Measurement>>(
     `/api/resource-utilization?${query}`,
     isPage,
+    refreshKey,
   )
 
   return (
@@ -71,7 +78,8 @@ function ResourceMeasurements({ resourceId }: { resourceId: string }) {
                 {data.items.map((window) => (
                   <tr key={JSON.stringify([window.source, window.window_id])}>
                     <th scope="row">
-                      <ObservedTimestamp value={window.coverage_start} /> to{' '}
+                      <ObservedTimestamp value={window.coverage_start} /> to
+                      <br />
                       <ObservedTimestamp value={window.coverage_end} />
                     </th>
                     <td className="numeric">
@@ -99,7 +107,13 @@ function ResourceMeasurements({ resourceId }: { resourceId: string }) {
   )
 }
 
-export function ResourceUtilization({ resources }: { resources: Resource[] }) {
+export function ResourceUtilization({
+  resources,
+  refreshKey,
+}: {
+  resources: Resource[]
+  refreshKey?: number
+}) {
   const selectId = useId()
   const [selection, setSelection] = useState('')
   const resource = resources.find(({ id }) => id === selection)
@@ -130,7 +144,9 @@ export function ResourceUtilization({ resources }: { resources: Resource[] }) {
           </select>
         </div>
       )}
-      {resource && <ResourceMeasurements key={resource.id} resourceId={resource.id} />}
+      {resource && (
+        <ResourceMeasurements key={resource.id} resourceId={resource.id} refreshKey={refreshKey} />
+      )}
     </section>
   )
 }

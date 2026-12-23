@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight } from 'lucide-react'
 import { fmt } from './api'
 import { LoadState } from './DataPage'
 import { atHour, hourNumber } from './format'
-import { inWords, localTime } from './labels'
+import { inWords, localTime, timeZoneName } from './labels'
 import type { TraceEvent, WorkOrder, WorkOrderTrace } from './types'
 import { useLoaded } from './useLoaded'
 import './OrderTrace.css'
@@ -37,14 +37,22 @@ const qualityLabels: Record<string, string> = {
   QUALITY_HOLD_RECORDED: 'Hold recorded',
   QUALITY_RELEASE_EVENT_RECORDED: 'Release recorded',
   INSPECTION_EVIDENCE_RECORDED_NO_DISPOSITION: 'Inspection recorded, no hold or release',
-  NO_QUALITY_EVENT_RECORDED: 'No quality event recorded',
+  NO_QUALITY_EVENT_RECORDED: 'None recorded',
 }
+
+/** Orders at one of these stages still have several steps ahead. */
+const EARLY_STAGES = ['Molding', 'Debinding', 'Sintering']
 
 /** Route stages in order, each with its planned operation and the times recorded for it. */
 function stageLines(trace: WorkOrderTrace): StageLine[] {
   const { operations } = trace.schedule
   const route = [
-    ...new Set([...trace.work_order.process_route, ...operations.map((item) => item.stage)]),
+    ...new Set([
+      ...trace.work_order.process_route,
+      ...operations.map((item) => item.stage),
+      // A custom step or an inspection outside the route still has recorded times to show.
+      ...trace.events.map((event) => event.stage),
+    ]),
   ]
   return route.flatMap((stage): StageLine[] => {
     const planned = operations.filter((operation) => operation.stage === stage)
@@ -108,6 +116,8 @@ function PlanAndActual({ trace }: { trace: WorkOrderTrace }) {
   const hasPlan = schedule.operations.length > 0
   const route = order.process_route
   const hasEvents = events.length > 0
+  const held = order.status === 'QUALITY_HOLD'
+  const hasTimes = hasEvents || (hasPlan && schedule.planning_origin_at !== null)
   return (
     <section className="panel" aria-labelledby="trace-plan-heading">
       <div className="panel-heading">
@@ -117,10 +127,17 @@ function PlanAndActual({ trace }: { trace: WorkOrderTrace }) {
             {!schedule.schedule_version_id
               ? 'No proposed plan has been saved yet.'
               : !hasPlan
-                ? 'The latest saved plan does not include this order.'
+                ? held
+                  ? 'The latest saved plan leaves this order out because it is on quality hold.'
+                  : 'The latest saved plan does not include this order.'
                 : schedule.planning_origin_at
                   ? `From the latest saved plan, which starts ${localTime(schedule.planning_origin_at)}.`
                   : 'From the latest saved plan. It has no calendar start, so actual times cannot be compared with it.'}
+            {held &&
+              (hasPlan
+                ? ' The order is on quality hold now, so a new plan would leave it out until it is released.'
+                : ' It can be planned again once the hold is released.')}
+            {hasTimes && ` Times are in your time zone (${timeZoneName()}).`}
             {!schedule.schedule_version_id && (
               <>
                 {' '}
@@ -292,10 +309,13 @@ function EventHistory({ trace }: { trace: WorkOrderTrace }) {
 /** The latest saved plan for one order beside the production events other systems recorded. */
 export function OrderTrace({
   orders,
+  heldOrders = [],
   active = true,
   refreshKey,
 }: {
   orders: WorkOrder[]
+  /** Orders on quality hold: plans leave them out, but their history can be read here. */
+  heldOrders?: WorkOrder[]
   /** False while another page is shown: nothing loads until this page is opened again. */
   active?: boolean
   refreshKey?: number
@@ -304,12 +324,18 @@ export function OrderTrace({
     () => orders.toSorted((a, b) => a.due_date_hours - b.due_date_hours),
     [orders],
   )
+  const heldByDueHour = useMemo(
+    () => heldOrders.toSorted((a, b) => a.due_date_hours - b.due_date_hours),
+    [heldOrders],
+  )
   const [choice, setChoice] = useState('')
-  // The catalog does not say which orders have events, so the most urgent one comes first.
-  const selected = byDueHour.find((order) => order.wo_number === choice) ?? byDueHour[0]
-  const path = selected
-    ? `/api/work-orders/${encodeURIComponent(selected.wo_number)}/traceability`
-    : null
+  // The first order due is often almost finished, with next to nothing left to follow.
+  const early = byDueHour.find((order) => EARLY_STAGES.includes(order.stage))
+  const first = early ?? byDueHour[0] ?? heldByDueHour[0]
+  // A chosen order stays open after it leaves the list: a finished order still has a history.
+  const selected = choice || first?.wo_number
+  const listed = [...byDueHour, ...heldByDueHour].some((order) => order.wo_number === selected)
+  const path = selected ? `/api/work-orders/${encodeURIComponent(selected)}/traceability` : null
   const { data, dataPath, busy, error, reload } = useLoaded<WorkOrderTrace>(
     active ? path : null,
     isTrace,
@@ -317,6 +343,12 @@ export function OrderTrace({
   )
   // Never show one order's history under another order's number.
   const trace = dataPath === path ? data : null
+
+  const option = (order: WorkOrder) => (
+    <option key={order.id} value={order.wo_number}>
+      {order.wo_number} · {order.sku_code} · due {atHour(order.due_date_hours)}
+    </option>
+  )
 
   return (
     <>
@@ -338,18 +370,29 @@ export function OrderTrace({
               <div className="select-wrap">
                 <select
                   id="trace-work-order"
-                  value={selected.wo_number}
+                  aria-describedby="trace-order-help"
+                  value={selected}
                   onChange={(event) => setChoice(event.target.value)}
                 >
-                  {byDueHour.map((order) => (
-                    <option key={order.id} value={order.wo_number}>
-                      {order.wo_number} · {order.sku_code} · due {atHour(order.due_date_hours)}
-                      {order.status === 'QUALITY_HOLD' ? ' · on quality hold' : ''}
-                    </option>
-                  ))}
+                  {!listed && <option value={selected}>{selected} · no longer open</option>}
+                  {byDueHour.length > 0 && (
+                    <optgroup label="Open orders, first due first">
+                      {byDueHour.map(option)}
+                    </optgroup>
+                  )}
+                  {heldByDueHour.length > 0 && (
+                    <optgroup label="On quality hold, left out of plans">
+                      {heldByDueHour.map(option)}
+                    </optgroup>
+                  )}
                 </select>
                 <ChevronDown size={16} aria-hidden="true" />
               </div>
+              <p className="trace-help" id="trace-order-help">
+                {!choice && early
+                  ? 'Shown first: the order due soonest that has not finished sintering, so several steps are still ahead.'
+                  : 'The list holds open orders by due hour, then orders on quality hold.'}
+              </p>
             </div>
             {trace && (
               <dl className="trace-facts">
@@ -374,7 +417,7 @@ export function OrderTrace({
                   <dd>{inWords(trace.work_order.status)}</dd>
                 </div>
                 <div>
-                  <dt>Quality</dt>
+                  <dt>Quality events</dt>
                   <dd>
                     {qualityLabels[trace.quality_disposition] ?? inWords(trace.quality_disposition)}
                   </dd>
@@ -399,7 +442,7 @@ export function OrderTrace({
       ) : (
         <section className="panel">
           <p className="trace-note">
-            No open work orders are loaded. Orders appear here after an import.
+            No work orders are loaded. Orders appear here after an import.
           </p>
         </section>
       )}

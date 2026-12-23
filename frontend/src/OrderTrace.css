@@ -16,6 +16,12 @@
   font-size: var(--font-size-secondary);
   font-weight: 600;
 }
+.trace-help {
+  margin: var(--space-2) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+  line-height: 1.5;
+}
 .trace-facts {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 170px), 1fr));

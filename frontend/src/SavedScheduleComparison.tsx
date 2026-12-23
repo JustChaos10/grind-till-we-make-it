@@ -14,6 +14,7 @@ const coverageLabels = {
 type Coverage = keyof typeof coverageLabels
 type Comparison = Page<{
   work_order_id: string
+  wo_number?: string | null
   coverage: Coverage
   selected_end_hour: number | null
   reference_end_hour: number | null
@@ -107,7 +108,7 @@ export function SavedScheduleComparison({
                 <tbody>
                   {comparison.items.map((order) => (
                     <tr key={order.work_order_id}>
-                      <th scope="row">{orderName(order.work_order_id)}</th>
+                      <th scope="row">{order.wo_number ?? orderName(order.work_order_id)}</th>
                       <td>{coverageLabels[order.coverage]}</td>
                       <td className="numeric">{hourNumber(order.reference_end_hour)}</td>
                       <td className="numeric">{hourNumber(order.selected_end_hour)}</td>

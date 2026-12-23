@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent } from 'react'
+import { useRef, useState, type FocusEvent, type KeyboardEvent } from 'react'
 import { FactoryReadiness } from './FactoryReadiness'
 import { ImportHistory } from './ImportHistory'
 import { MetricDefinitions } from './MetricDefinitions'
@@ -70,6 +70,11 @@ export function DataDetails({
     tabs.current?.querySelectorAll<HTMLElement>('[role="tab"]')[next]?.focus()
   }
 
+  /** On a phone the tabs scroll sideways: focus alone can leave one half outside the screen. */
+  function showTab(event: FocusEvent<HTMLElement>) {
+    event.target.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  }
+
   const shared = (id: Section) => ({ active: active && section === id, refreshKey })
   const content = {
     orders: <WorkOrderList {...shared('orders')} />,
@@ -92,6 +97,7 @@ export function DataDetails({
             orders={orders}
             reference={reference}
             onReference={setReference}
+            onOpen={openSchedule}
             onBack={() => {
               openSchedule(null)
               // The opened plan goes away, so focus returns to the section it came from.
@@ -115,6 +121,7 @@ export function DataDetails({
         role="tablist"
         aria-label="Factory data sections"
         onKeyDown={moveTab}
+        onFocus={showTab}
       >
         {sections.map(({ id, label }) => (
           <button

@@ -83,6 +83,7 @@ function App() {
     board,
     resources,
     orders,
+    heldOrders,
     busy,
     solving,
     error,
@@ -293,6 +294,7 @@ function App() {
               <div hidden={page !== 'trace'}>
                 <OrderTrace
                   orders={orders}
+                  heldOrders={heldOrders}
                   active={page === 'trace'}
                   refreshKey={lastUpdated?.getTime()}
                 />

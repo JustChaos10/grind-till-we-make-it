@@ -171,3 +171,46 @@ it('reports a failed or malformed trace and lets the reader try again', async ()
   fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
   expect(await screen.findByText('Bracket')).toBeInTheDocument()
 })
+
+it('starts with the first order due that has not finished sintering, and says so', async () => {
+  vi.mocked(api).mockResolvedValue(trace)
+  const nearlyDone = { ...orders[0], id: 'w0', wo_number: 'WO-0', stage: 'Finishing' }
+  const { rerender } = render(
+    <OrderTrace orders={[{ ...nearlyDone, due_date_hours: 1 }, ...orders]} />,
+  )
+  const select = screen.getByLabelText('Work order')
+  expect(select).toHaveValue('WO-1')
+  expect(select).toHaveAccessibleDescription(/due soonest that has not finished sintering/)
+  expect(within(select).getAllByRole('option')[0]).toHaveTextContent('WO-0')
+  rerender(<OrderTrace orders={[nearlyDone]} />)
+  expect(select).toHaveValue('WO-0')
+  expect(select).not.toHaveAccessibleDescription(/sintering/)
+  expect(await screen.findByText('Bracket')).toBeInTheDocument()
+})
+
+it('opens an order on quality hold and says why plans leave it out', async () => {
+  const held = { ...orders[1], id: 'w9', wo_number: 'WO-9', status: 'QUALITY_HOLD' }
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (!String(path).includes('WO-9')) return trace as never
+    const answer = traceFor('WO-9', { schedule: { ...trace.schedule, operations: [] } })
+    return { ...answer, work_order: { ...answer.work_order, status: 'QUALITY_HOLD' } } as never
+  })
+  render(<OrderTrace orders={orders} heldOrders={[held]} />)
+  const group = screen.getByRole('group', { name: /On quality hold/ })
+  expect(within(group).getByRole('option')).toHaveTextContent('WO-9')
+  fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-9' } })
+  expect(
+    await screen.findByText(/leaves this order out because it is on quality hold/),
+  ).toBeVisible()
+})
+
+it('keeps the chosen order open after it leaves the list of open orders', async () => {
+  vi.mocked(api).mockResolvedValue(trace)
+  const { rerender } = render(<OrderTrace orders={orders} />)
+  const select = screen.getByLabelText('Work order')
+  fireEvent.change(select, { target: { value: 'WO-2' } })
+  rerender(<OrderTrace orders={[orders[0]]} />)
+  expect(select).toHaveValue('WO-2')
+  expect(screen.getByRole('option', { name: 'WO-2 · no longer open' })).toBeInTheDocument()
+  expect(await screen.findByText('Bracket')).toBeInTheDocument()
+})
