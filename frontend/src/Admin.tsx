@@ -9,6 +9,8 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { AdminDataset } from './AdminDataset'
+import { downloadFile } from './api'
+import { Feedback, useAction } from './AdminShared'
 import { ImportForm, ImportRejections } from './AdminIntake'
 import { ScheduleRetention, ScheduleExpiration, ScheduleArchive } from './AdminHistory'
 import { ScheduleDispatch, TransportPreview, ExecutionAdherence } from './AdminRelease'
@@ -70,6 +72,47 @@ function AdminGroup({
   )
 }
 
+function ReplayExport() {
+  const action = useAction<string>()
+  const [schedule, setSchedule] = useState('')
+  return (
+    <section className="admin-card" aria-labelledby="replay-export-heading">
+      <h3 id="replay-export-heading">Export scenario replay</h3>
+      <p>
+        Download the saved factory inputs and result fingerprints for verification with the original
+        solver.
+      </p>
+      <form
+        onSubmit={(event) => {
+          event.preventDefault()
+          const params = new URLSearchParams({ schedule_id: schedule.trim() })
+          void action.run(() => downloadFile(`/api/admin/schedule-replay-bundle?${params}`))
+        }}
+      >
+        <fieldset disabled={action.busy}>
+          <label>
+            Saved scenario ID
+            <input
+              value={schedule}
+              required
+              maxLength={128}
+              pattern={'[A-Za-z0-9_\\-]+'}
+              onChange={(event) => {
+                setSchedule(event.target.value)
+                action.clear()
+              }}
+            />
+          </label>
+          <button type="submit" disabled={!schedule.trim()}>
+            Download replay bundle
+          </button>
+        </fieldset>
+      </form>
+      <Feedback {...action}>{action.result && <p>Downloaded {action.result}.</p>}</Feedback>
+    </section>
+  )
+}
+
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
   // An import can change where the records come from, so the label is read again after one.
@@ -98,7 +141,7 @@ export default function Admin() {
         </p>
       </aside>
       <main className="main-area">
-        <header className="topbar">
+        <header className="topbar admin-topbar">
           <span className="topbar-page">Factory administration</span>
           <AdminDataset refreshKey={imports} />
           <div className="top-actions">
@@ -131,20 +174,7 @@ export default function Admin() {
             <TransportPreview />
             <ScheduleDispatch />
             <ExecutionAdherence />
-            <section className="admin-card" aria-labelledby="replay-export-heading">
-              <h3 id="replay-export-heading">Export scenario replay</h3>
-              <p>
-                Download the saved factory inputs and result fingerprints for verification with the
-                original solver.
-              </p>
-              <form action="/api/admin/schedule-replay-bundle" method="get">
-                <label>
-                  Saved scenario ID
-                  <input name="schedule_id" required maxLength={128} pattern="[A-Za-z0-9_\\-]+" />
-                </label>
-                <button type="submit">Download replay bundle</button>
-              </form>
-            </section>
+            <ReplayExport />
           </AdminGroup>
           <AdminGroup id="admin-floor">
             <QualityInspections />

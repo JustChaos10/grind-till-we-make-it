@@ -68,13 +68,15 @@ export class ApiError extends Error {
   }
 }
 
-async function apiResponse<T>(path: string, options?: RequestInit) {
+/** Sends a request and turns every failure into a message a person can act on. */
+async function send(path: string, options?: RequestInit): Promise<Response> {
   let response: Response
+  const given = options?.headers
+  // Spreading a Headers instance would drop everything in it, so one is sent as it is.
+  const headers =
+    given instanceof Headers ? given : { 'Content-Type': 'application/json', ...given }
   try {
-    response = await fetch(path, {
-      ...options,
-      headers: { 'Content-Type': 'application/json', ...options?.headers },
-    })
+    response = await fetch(path, { ...options, headers })
   } catch (error) {
     if (error instanceof Error && error.name === 'AbortError') throw error
     if (error instanceof TypeError) {
@@ -101,6 +103,11 @@ async function apiResponse<T>(path: string, options?: RequestInit) {
     }
     throw new ApiError(message, detail)
   }
+  return response
+}
+
+async function apiResponse<T>(path: string, options?: RequestInit) {
+  const response = await send(path, options)
   let body: unknown
   try {
     body = await response.json()
@@ -115,6 +122,19 @@ async function apiResponse<T>(path: string, options?: RequestInit) {
 
 export async function api<T>(path: string, options?: RequestInit): Promise<T> {
   return (await apiResponse<T>(path, options)).data
+}
+
+/** Saves an attachment exactly as it was sent, and returns the name it was given. */
+export async function downloadFile(path: string): Promise<string> {
+  const response = await send(path)
+  const named = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') ?? '')
+  const link = document.createElement('a')
+  link.download = named?.[1] ?? 'indoflow-download'
+  link.href = URL.createObjectURL(await response.blob())
+  link.click()
+  // The browser reads the file after the click, so its address is released a little later.
+  window.setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
+  return link.download
 }
 
 export type BrowserRole = 'planner' | 'reviewer' | 'admin'
@@ -299,6 +319,10 @@ const exceptionItem = (item: unknown) =>
   optional(string)(item.action.target)
 const kindCounts = (value: unknown) => record(value) && Object.values(value).every(number)
 
+const workOrder = (order: unknown) =>
+  fields(order, ['id', 'wo_number', 'sku_code', 'stage', 'status'], string) &&
+  fields(order, ['due_date_hours', 'priority'], number)
+
 const responseValidators: Record<string, (value: unknown) => boolean> = {
   '/api/flow-board': (value) =>
     record(value) &&
@@ -368,12 +392,8 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
     list(value.resources, (resource) =>
       fields(resource, ['id', 'name', 'plant', 'stage', 'status'], string),
     ) &&
-    list(
-      value.work_orders,
-      (order) =>
-        fields(order, ['id', 'wo_number', 'sku_code', 'stage', 'status'], string) &&
-        fields(order, ['due_date_hours', 'priority'], number),
-    ),
+    list(value.work_orders, workOrder) &&
+    optional((orders) => list(orders, workOrder))(value.held_work_orders),
   '/api/schedule/optimize': (value) =>
     record(value) &&
     record(value.comparison) &&

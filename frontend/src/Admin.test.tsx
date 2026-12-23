@@ -1,9 +1,9 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import Admin from './Admin'
-import { api } from './api'
+import { api, downloadFile } from './api'
 
-vi.mock('./api', () => ({ api: vi.fn() }))
+vi.mock('./api', () => ({ api: vi.fn(), downloadFile: vi.fn() }))
 // The label reads the API on its own; these tests script the answers to each form in order.
 vi.mock('./AdminDataset', () => ({ AdminDataset: () => null }))
 
@@ -110,7 +110,10 @@ it('requires a fresh ERP preview and confirmation, then opens the applied batch 
     })
     .mockResolvedValueOnce({ created: 2, rejected: 1 })
     .mockResolvedValueOnce({ batch_id: 'erp-batch', created: 2, rejected: 1 })
-    .mockResolvedValueOnce({ total: 1, items: [{ line: 4, reason: 'Unknown SKU' }] })
+    .mockResolvedValueOnce({
+      total: 1,
+      items: [{ row: 4, work_order_id: 'BAD-4', errors: ['unknown SKU'] }],
+    })
   render(<Admin />)
   const file = new File(['order_id\nA'], 'orders.csv', { type: 'text/csv' })
   expect(
@@ -144,7 +147,8 @@ it('requires a fresh ERP preview and confirmation, then opens the applied batch 
   )
   expect(screen.getByLabelText('Import batch ID')).toHaveValue('erp-batch')
   fireEvent.click(screen.getByRole('button', { name: 'Review rejected rows' }))
-  await screen.findByText('1 rejected rows in batch erp-batch.')
+  await screen.findByText('1 rejected row in batch erp-batch.')
+  expect(screen.getByText('Row 4 (BAD-4): unknown SKU')).toBeVisible()
   expect(request.mock.calls[3]?.[0]).toBe(
     '/api/import/batches/erp-batch/rejections?offset=0&limit=50',
   )
@@ -160,16 +164,16 @@ it('requires a positive retention preview and clears confirmation when the cutof
   const apply = screen.getByRole('button', { name: 'Archive eligible batch' })
   fireEvent.change(cutoff, { target: { value: '2026-02-01T00:00:00Z' } })
   fireEvent.click(preview)
-  await screen.findByText('1 schedules found in this batch.')
+  await screen.findByText('1 schedule found in this batch.')
   fireEvent.click(approve)
   expect(apply).toBeEnabled()
   fireEvent.change(cutoff, { target: { value: '2026-02-02T00:00:00Z' } })
   expect(apply).toBeDisabled()
   fireEvent.click(preview)
-  await screen.findByText('1 schedules found in this batch.')
+  await screen.findByText('1 schedule found in this batch.')
   fireEvent.click(approve)
   fireEvent.click(apply)
-  await screen.findByText('1 schedules archived in this batch.')
+  await screen.findByText('1 schedule archived in this batch.')
   expect(request.mock.calls[2]?.[1]?.body).toBe(
     JSON.stringify({ created_through: '2026-02-02T00:00:00Z', apply: true, limit: 50 }),
   )
@@ -189,11 +193,11 @@ it('deletes only the batch the administrator previewed and confirmed', async () 
   const apply = screen.getByRole('button', { name: 'Permanently delete previewed schedules' })
   expect(confirm).toBeDisabled()
   fireEvent.click(screen.getByRole('button', { name: 'Preview permanent deletion' }))
-  await screen.findByText('1 schedules eligible for deletion.')
+  await screen.findByText('1 schedule eligible for deletion.')
   expect(apply).toBeDisabled()
   fireEvent.click(confirm)
   fireEvent.click(apply)
-  await screen.findByText('1 schedules permanently deleted.')
+  await screen.findByText('1 schedule permanently deleted.')
   expect(request.mock.calls[1]?.[1]?.body).toBe(
     JSON.stringify({ archived_through: cutoff, preview_token: 'preview-hash' }),
   )
@@ -315,7 +319,7 @@ it('shows the approved destination and records a quality transfer arrival', asyn
   await screen.findByText('Arrival must follow approval')
   expect(arrival).toHaveValue(arrivedAt)
   fireEvent.click(submit)
-  await screen.findByText('WO-01 · Site: PACK · QUEUED')
+  await screen.findByText('WO-01 · Site: PACK · Queued')
   expect(screen.queryByRole('button', { name: 'Confirm transfer arrival' })).toBeNull()
   expect(screen.getByRole('list', { name: 'Recent inspections' })).toHaveTextContent(
     /Received at Factory B.*Delivery 01.*receiving-admin/,
@@ -679,4 +683,58 @@ it('reports plan versus actual for a release', async () => {
   const row = screen.getByRole('row', { name: /WO-1/ })
   expect(row).toHaveTextContent('5 min late')
   expect(row).toHaveTextContent('40 min late')
+})
+
+it('names the exported replay file, and says on the page why an export failed', async () => {
+  const download = vi.mocked(downloadFile)
+  download
+    .mockRejectedValueOnce(new Error('Saved scenario not found'))
+    .mockResolvedValueOnce('indoflow-replay-run_1.json')
+  render(<Admin />)
+  const id = screen.getByLabelText<HTMLInputElement>('Saved scenario ID')
+  fireEvent.change(id, { target: { value: 'run_1' } })
+  // An invalid pattern is ignored by browsers, so check that it still refuses a bad ID.
+  expect(new RegExp(`^(?:${id.pattern})$`, 'v').test('../run')).toBe(false)
+  const submit = screen.getByRole('button', { name: 'Download replay bundle' })
+  fireEvent.click(submit)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Saved scenario not found')
+  fireEvent.click(submit)
+  expect(await screen.findByText('Downloaded indoflow-replay-run_1.json.')).toBeVisible()
+  expect(download).toHaveBeenLastCalledWith('/api/admin/schedule-replay-bundle?schedule_id=run_1')
+})
+
+it('checks the recorded decision for the newest schedule ID, not an earlier one', async () => {
+  const waiting = new Map<string, (value: unknown) => void>()
+  vi.mocked(api).mockImplementation(
+    (path) => new Promise((answer) => waiting.set(String(path), answer)) as never,
+  )
+  const answer = (id: string, reason: string) => ({
+    schedule_version_id: id,
+    latest_decision: { actor: 'rev', decision: 'rejected', reason },
+    override_reason_required: true,
+  })
+  const url = '/api/admin/schedule-dispatch/preview?schedule_version_id='
+  render(<Admin />)
+  const id = screen.getByLabelText('Optimized schedule ID')
+  fireEvent.change(id, { target: { value: 'plan-1' } })
+  fireEvent.blur(id)
+  fireEvent.change(id, { target: { value: 'plan-2' } })
+  fireEvent.blur(id)
+  await act(async () => {
+    waiting.get(`${url}plan-2`)!(answer('plan-2', 'Wrong furnace'))
+    waiting.get(`${url}plan-1`)!(answer('plan-1', 'Old reason'))
+  })
+  expect(screen.getByText(/rejected this plan: Wrong furnace/)).toBeVisible()
+  expect(screen.queryByText(/Old reason/)).toBeNull()
+  expect(screen.getByLabelText('Override reason')).toBeRequired()
+})
+
+it('says how to write a time when the API refuses one', async () => {
+  vi.mocked(api).mockRejectedValueOnce(
+    new Error('created_through must be an ISO 8601 timestamp with timezone'),
+  )
+  render(<Admin />)
+  fireEvent.change(screen.getByLabelText('Cutoff with UTC offset'), { target: { value: 'May' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Preview archive by creation date' }))
+  expect(await screen.findByRole('alert')).toHaveTextContent(/UTC offset or Z, for example 2026/)
 })

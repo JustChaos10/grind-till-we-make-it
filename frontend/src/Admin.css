@@ -63,6 +63,10 @@
   margin-bottom: var(--space-3);
   color: var(--text-secondary);
 }
+/* A result in words, below the form that asked for it. */
+.admin-grid > section > form ~ p {
+  margin-top: var(--space-3);
+}
 .admin-grid form,
 .admin-grid fieldset {
   display: grid;
@@ -258,8 +262,30 @@
   color: var(--status-negative);
 }
 .admin-table {
+  max-height: 430px;
   margin-top: var(--space-3);
-  overflow-x: auto;
+  overflow: auto;
+}
+.admin-table thead th {
+  position: sticky;
+  top: 0;
+  background: var(--surface);
+}
+.admin-table tbody th {
+  white-space: nowrap;
+}
+.admin-grid .admin-list {
+  max-height: 22rem;
+  overflow: auto;
+}
+.admin-list + .admin-actions {
+  margin-top: var(--space-3);
+}
+.admin-list code {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+  overflow-wrap: anywhere;
 }
 .admin-table table {
   width: 100%;
@@ -293,6 +319,16 @@
   }
 }
 @media (max-width: 620px) {
+  /* The data label stays on one line beside the way back. */
+  .admin-topbar {
+    padding-right: 14px;
+  }
+  .admin-topbar .data-chip {
+    flex: none;
+  }
+  .admin-topbar .secondary-button > svg {
+    display: none;
+  }
   .admin-grid > section {
     padding: var(--space-4) 14px;
   }

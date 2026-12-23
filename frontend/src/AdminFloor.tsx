@@ -1,6 +1,9 @@
 import { Fragment, useState } from 'react'
 import { api } from './api'
 import { jsonRequest, useAction, Feedback, ResultDetails } from './AdminShared'
+import { plural } from './format'
+import { inWords } from './labels'
+import { ObservedTimestamp } from './PlanningClock'
 
 export type InspectionHistory = {
   wo_number: string
@@ -121,7 +124,7 @@ export function QualityInspections() {
       <Feedback {...action}>
         {history && (
           <p>
-            {history.wo_number} · {history.stage} · {history.status}
+            {history.wo_number} · {history.stage} · {inWords(history.status)}
           </p>
         )}
       </Feedback>
@@ -169,9 +172,7 @@ export function QualityInspections() {
                   {' · Received at '}
                   {item.transfer.destination_plant}
                   {' on '}
-                  <time dateTime={item.transfer.receipt.arrived_at}>
-                    {item.transfer.receipt.arrived_at}
-                  </time>
+                  <ObservedTimestamp value={item.transfer.receipt.arrived_at} />
                   {' · '}
                   {item.transfer.receipt.reference}
                   {' · '}
@@ -221,8 +222,7 @@ export function QualityInspections() {
             </p>
             {pending.released_at && (
               <p>
-                Transfer approved at{' '}
-                <time dateTime={pending.released_at}>{pending.released_at}</time>.
+                Transfer approved on <ObservedTimestamp value={pending.released_at} />.
               </p>
             )}
             <label>
@@ -497,9 +497,9 @@ export function WorkOrderLotSplit() {
       {plan && lots && (
         <>
           <p>
-            {plan.source_order_number} has {plan.quantity} units in{' '}
-            {plan.previous_lots?.length ?? 0} current{' '}
-            {plan.previous_lots?.length === 1 ? 'lot' : 'lots'}.
+            {plan.source_order_number} {plan.actor_id ? 'had' : 'has'}{' '}
+            {plural(plan.quantity, 'unit')} in {plural(plan.previous_lots?.length ?? 0, 'lot')}
+            {plan.actor_id ? ' before the split' : ' now'}.
           </p>
           <h4>Replacement lots</h4>
           <ul>
@@ -760,6 +760,61 @@ export type MasterDataResult = {
   after: object
 }
 
+const fieldNames: Record<string, string> = {
+  id: 'Machine ID',
+  cycle_times_mins: 'Cycle times (minutes)',
+  sintering_recipe_id: 'Sintering recipe',
+  debinding_recipe_id: 'Debinding recipe',
+}
+const fieldValue = (value: unknown): string =>
+  value == null || value === '' || (Array.isArray(value) && !value.length)
+    ? '—'
+    : Array.isArray(value)
+      ? value.join(' → ')
+      : typeof value === 'object'
+        ? Object.entries(value)
+            .map(([key, item]) => `${key} ${String(item)}`)
+            .join(', ')
+        : typeof value === 'boolean'
+          ? value
+            ? 'Yes'
+            : 'No'
+          : /^[A-Z]+(_[A-Z]+)*$/.test(String(value))
+            ? inWords(String(value))
+            : String(value)
+
+/** Only the fields that differ; the full records stay under Result details. */
+function ChangedFields({ before, after }: Pick<MasterDataResult, 'before' | 'after'>) {
+  const old = before as Record<string, unknown>
+  const next = after as Record<string, unknown>
+  const changed = Object.keys({ ...old, ...next }).filter(
+    (key) => fieldValue(old[key]) !== fieldValue(next[key]),
+  )
+  if (!changed.length) return <p>No field changes.</p>
+  return (
+    <div className="admin-table" role="region" aria-label="Changed fields" tabIndex={0}>
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Field</th>
+            <th scope="col">Before</th>
+            <th scope="col">After</th>
+          </tr>
+        </thead>
+        <tbody>
+          {changed.map((key) => (
+            <tr key={key}>
+              <th scope="row">{fieldNames[key] ?? inWords(key)}</th>
+              <td>{fieldValue(old[key])}</td>
+              <td>{fieldValue(next[key])}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  )
+}
+
 export function MasterDataChange() {
   const action = useAction<MasterDataResult>()
   const [kind, setKind] = useState('sku_process')
@@ -896,7 +951,10 @@ export function MasterDataChange() {
           : preview && 'Master data preview ready.'}
       </Feedback>
       {action.result && (
-        <ResultDetails value={{ before: action.result.before, after: action.result.after }} />
+        <>
+          <ChangedFields before={action.result.before} after={action.result.after} />
+          <ResultDetails value={{ before: action.result.before, after: action.result.after }} />
+        </>
       )}
       {preview && (
         <>

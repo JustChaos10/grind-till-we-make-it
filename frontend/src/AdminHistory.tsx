@@ -7,11 +7,13 @@ import {
   jsonRequest,
   useAction,
   Feedback,
-  ResultDetails,
+  ScheduleItems,
+  type ScheduleSummary,
 } from './AdminShared'
+import { plural } from './format'
 
 export function ScheduleRetention() {
-  const action = useAction<AdminResult>()
+  const action = useAction<AdminResult & { items?: ScheduleSummary[] }>()
   const [cutoff, setCutoff] = useState('')
   const [offset, setOffset] = useState(0)
   const [previewed, setPreviewed] = useState(false)
@@ -32,9 +34,9 @@ export function ScheduleRetention() {
           offset: String(page),
           limit: String(pageSize),
         })
-        return api<AdminResult>(`${path}?${query}`)
+        return api<AdminResult & { items?: ScheduleSummary[] }>(`${path}?${query}`)
       }
-      return api<AdminResult>(
+      return api<AdminResult & { items?: ScheduleSummary[] }>(
         path,
         jsonRequest('POST', {
           created_through: cutoff.trim(),
@@ -49,6 +51,10 @@ export function ScheduleRetention() {
   return (
     <section aria-labelledby="retention-heading">
       <h3 id="retention-heading">Schedule retention</h3>
+      <p>
+        Archives older plans in batches. The newest plan of each kind always stays active, and an
+        archived plan can still be opened and restored.
+      </p>
       <fieldset disabled={action.busy}>
         <label>
           Cutoff with UTC offset
@@ -88,14 +94,14 @@ export function ScheduleRetention() {
       <Feedback {...action}>
         {action.result && (
           <p>
-            {action.result.items?.length ?? 0} schedules {mode === 'archive' ? 'archived' : 'found'}{' '}
-            in this batch.
+            {plural(action.result.items?.length ?? 0, 'schedule')}{' '}
+            {mode === 'archive' ? 'archived' : 'found'} in this batch.
           </p>
         )}
       </Feedback>
       {action.result && (
         <>
-          <ResultDetails value={action.result.items} />
+          {Boolean(action.result.items?.length) && <ScheduleItems items={action.result.items!} />}
           {mode === 'list' && (
             <div className="admin-actions">
               <button
@@ -139,6 +145,10 @@ export function ScheduleExpiration() {
   return (
     <section aria-labelledby="expiration-heading">
       <h3 id="expiration-heading">Permanent schedule expiration</h3>
+      <p>
+        Deletes plans that were archived before the cutoff. This cannot be undone. Plans that were
+        released, that have a recorded decision or that another plan refers to are kept.
+      </p>
       <fieldset disabled={action.busy}>
         <label>
           Archive cutoff with UTC offset
@@ -178,12 +188,12 @@ export function ScheduleExpiration() {
       <Feedback {...action}>
         {action.result && (
           <p>
-            {action.result.items?.length ?? 0} schedules{' '}
+            {plural(action.result.items?.length ?? 0, 'schedule')}{' '}
             {action.result.applied ? 'permanently deleted' : 'eligible for deletion'}.
           </p>
         )}
       </Feedback>
-      {action.result && <ResultDetails value={action.result.items} />}
+      {Boolean(action.result?.items?.length) && <ScheduleItems items={action.result!.items!} />}
     </section>
   )
 }
@@ -197,6 +207,7 @@ export function ScheduleArchive() {
   return (
     <section aria-labelledby="archive-heading">
       <h3 id="archive-heading">Archive or restore a schedule</h3>
+      <p>The schedule ID is under Technical details when a plan is open in Factory data.</p>
       <form
         onSubmit={(event) => {
           event.preventDefault()
