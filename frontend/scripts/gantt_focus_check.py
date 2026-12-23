@@ -12,7 +12,10 @@ metrics = dict(late_orders=1, avg_wip_age_hours=12, throughput=2, throughput_hor
 board = dict(total_wip_orders=1, avg_wip_age_hours=4, queues=[dict(stage='Molding', queue_depth=1, avg_wip_age_hours=4)], active_bottleneck_alerts=[])
 catalog = dict(resources=[dict(id='res-1', name='Molding Cell 1', plant='Synthetic plant', stage='Molding', status='ACTIVE')], work_orders=[dict(id='wo-1', wo_number='WO-001', sku_code='SKU-1', stage='Molding', status='QUEUED', due_date_hours=24, priority=2)])
 optimize = dict(comparison=dict(baseline=metrics, optimized=metrics, delta=dict(late_orders=0, avg_wip_age_hours=0, throughput=0, furnace_batch_efficiency_pct=0)), gantt=dict(baseline=[operation], optimized=[operation]), why_late=dict(baseline=[], optimized=[]))
-responses = {'/api/flow-board': board, '/api/catalog': catalog, '/api/schedule/optimize': optimize}
+responses = {'/api/flow-board': board, '/api/catalog': catalog, '/api/schedule/optimize': optimize,
+    '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
+    # The optimizer loads the decision log of the plan it shows.
+    '/api/schedules/test-1/decisions': {'schedule_version_id': 'test-1', 'decisions': []}}
 
 with sync_playwright() as playwright:
     browser = playwright.chromium.launch(channel=os.environ.get('BROWSER_CHANNEL', 'msedge'), headless=True)
@@ -24,6 +27,7 @@ with sync_playwright() as playwright:
     page.route('**/api/**', api)
     page.goto(os.environ.get('INDOFLOW_FRONTEND_URL', 'http://127.0.0.1:5187'), wait_until='networkidle')
     page.get_by_role('button', name='Run comparison').click()
+    page.get_by_role('button', name='Filter', exact=True).click()
     page.get_by_label('Zoom').select_option('2')
     timeline = page.locator('.gantt').first
     timeline.focus()

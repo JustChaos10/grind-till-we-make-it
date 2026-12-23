@@ -60,7 +60,7 @@ with sync_playwright() as playwright:
     page.keyboard.press('Enter')
     expect(page.get_by_role('heading', name='Schedule optimizer', exact=True)).to_be_focused()
     expect(page.get_by_role('status', name='Optimization run status')).to_have_text('Optimization complete. Results are available below.')
-    bar = page.get_by_role('button', name='Molding · WO-001, SKU-1, Molding Cell 1, 0 to 1 hours, late, batch B-42')
+    bar = page.get_by_role('button', name='Molding · WO-001, SKU-1, Molding Cell 1, 0 to 1 hours, late, load code B-42')
     tab_to(page, bar)
     if os.environ.get('INDOFLOW_FORCED_COLORS') == 'active':
         assert bar.evaluate("element => getComputedStyle(element).outlineStyle === 'solid'"), 'Late operation focus must be distinct from its dashed late-status outline in forced colors'
