@@ -1,20 +1,3 @@
-.optimizer-progress {
-  color: var(--muted);
-  margin: 12px 0;
-}
-.optimizer-metadata {
-  color: var(--muted);
-  font-size: var(--font-size-secondary);
-  margin: 12px 0;
-}
-.optimizer-metadata summary {
-  cursor: pointer;
-  font-weight: 700;
-}
-.optimizer-metadata p {
-  margin: 6px 0;
-  overflow-wrap: anywhere;
-}
 .optimizer-heading {
   align-items: flex-start;
 }

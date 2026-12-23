@@ -419,22 +419,3 @@
   margin-top: 8px;
 }
 /* Also used by the empty state of the order trace page. */
-.scenario-placeholder {
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  min-height: 420px;
-  padding: 35px;
-}
-.scenario-placeholder h2 {
-  margin: 0;
-  color: var(--text-body);
-  font: 700 23px var(--font-sans);
-  letter-spacing: -0.6px;
-}
-.scenario-placeholder > p:not(.eyebrow) {
-  max-width: 340px;
-  color: var(--text-secondary);
-  font-size: 14px;
-  line-height: 1.65;
-}
