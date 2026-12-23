@@ -106,6 +106,7 @@ function limitsText({ lower_limit, upper_limit, unit }: TraceEvent['readings'][n
 function PlanAndActual({ trace }: { trace: WorkOrderTrace }) {
   const { schedule, events, work_order: order } = trace
   const hasPlan = schedule.operations.length > 0
+  const route = order.process_route
   const hasEvents = events.length > 0
   return (
     <section className="panel" aria-labelledby="trace-plan-heading">
@@ -156,6 +157,7 @@ function PlanAndActual({ trace }: { trace: WorkOrderTrace }) {
               {stageLines(trace).map((line) => {
                 const { key, stage, planned } = line
                 const current = stage === order.current_stage
+                const passed = route.indexOf(stage) < route.indexOf(order.current_stage)
                 return (
                   <tr key={key} className={current ? 'trace-current' : undefined}>
                     <th scope="row">
@@ -166,7 +168,9 @@ function PlanAndActual({ trace }: { trace: WorkOrderTrace }) {
                     {hasPlan && (
                       <td>
                         {!planned
-                          ? 'Not in this plan'
+                          ? passed && route.includes(stage)
+                            ? 'Before this plan'
+                            : 'Not in this plan'
                           : planned.planned_start_at && planned.planned_end_at
                             ? timeRange(planned.planned_start_at, planned.planned_end_at)
                             : 'No calendar time'}

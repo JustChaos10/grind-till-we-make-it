@@ -119,7 +119,7 @@ it('loads the first order due, then the chosen order, with plan, events and read
   expect(within(plan).getByRole('row', { name: /Sintering/ })).toHaveTextContent(
     'Started 0.5 h late',
   )
-  expect(within(plan).getByRole('row', { name: /Molding/ })).toHaveTextContent('Not in this plan')
+  expect(within(plan).getByRole('row', { name: /Molding/ })).toHaveTextContent('Before this plan')
   const events = screen.getByRole('region', { name: 'Event history' })
   expect(within(events).getByText(/Density/)).toHaveTextContent(
     'Density 7.6 g/cm3, limit at least 7.5 g/cm3',

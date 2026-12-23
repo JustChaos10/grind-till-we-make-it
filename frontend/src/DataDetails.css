@@ -35,7 +35,7 @@
 /* Sections */
 .data-tabs {
   display: flex;
-  gap: var(--space-1);
+  gap: var(--space-5);
   margin: var(--space-5) 0 var(--space-4);
   overflow-x: auto;
   border-bottom: 1px solid var(--line);
@@ -45,24 +45,23 @@
   position: relative;
   flex: none;
   min-height: 44px;
-  padding: 0 var(--space-4);
+  padding: 0 2px;
   border: 0;
   background: transparent;
   color: var(--text-secondary);
-  font-size: var(--font-size-secondary);
+  font-size: var(--font-size-title);
   font-weight: 600;
 }
 .data-tabs button:hover {
   color: var(--ink);
 }
 .data-tabs button[aria-selected='true'] {
-  color: var(--green-dark);
+  color: var(--ink);
 }
 .data-tabs button[aria-selected='true']::after {
   position: absolute;
-  inset: auto var(--space-3) 0;
+  inset: auto 0 0;
   height: 3px;
-  border-radius: 3px 3px 0 0;
   background: var(--green);
   content: '';
 }
@@ -417,11 +416,12 @@
     max-width: calc(100vw - 88px);
   }
   .data-tabs {
+    gap: var(--space-4);
     margin-inline: -14px;
-    padding-inline: 6px;
+    padding-inline: 14px;
   }
   .data-tabs button {
-    padding: 0 10px;
+    font-size: var(--font-size-secondary);
   }
   .data-search {
     width: 100%;

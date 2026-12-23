@@ -430,6 +430,10 @@ summary {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
+/* Headings take focus after navigation so screen readers announce the page. They are not controls. */
+:is(h1, h2)[tabindex='-1']:focus-visible {
+  outline: 0;
+}
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
