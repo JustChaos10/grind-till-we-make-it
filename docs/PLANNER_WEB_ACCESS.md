@@ -4,7 +4,7 @@
 
 ## Access model
 
-Only named users present in an operator-owned JSON file can sign in. An account name starts with a letter or digit and has at most 64 letters, digits, dots, hyphens, underscores or `@`; the gateway refuses to start with any other name. Planner decisions are recorded under that name. Choose HTTP Basic or Google Identity-Aware Proxy (IAP) for each workspace. With Basic, each user has a unique long password, stored as a salted scrypt hash. The browser uses its native sign-in dialog. Authentication protects both the UI assets and APIs.
+Only named users present in an operator-owned JSON file can sign in. An account name starts with a letter or digit and has at most 64 letters, digits, dots, hyphens, underscores or `@`; planner decisions are recorded under that name. An account with any other name can still sign in, but the gateway logs a warning at startup and decisions are recorded without the name. Choose HTTP Basic or Google Identity-Aware Proxy (IAP) for each workspace. With Basic, each user has a unique long password, stored as a salted scrypt hash. The browser uses its native sign-in dialog. Authentication protects both the UI assets and APIs.
 
 Basic authentication is cached by the browser and has no reliable application logout. Use a dedicated browser profile, close the full browser session after use, and do not use shared profiles. Remove a user from the file and restart all workers to revoke access. Never put passwords, the users file, or tokens in Git, frontend environment variables, URLs, or build assets.
 

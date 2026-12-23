@@ -579,8 +579,17 @@ def test_workspace_gateway_forwards_the_signed_in_name_and_no_other(tmp_path):
     assert names == [["sam.lee@north"]]
 
 
-@pytest.mark.parametrize("name", ["Priya Nair", "-sam", "a" * 65, "zo\u00eb", "sam\n"])
-def test_gateway_refuses_account_names_the_api_would_not_record(tmp_path, name):
+@pytest.mark.parametrize("name", ["Priya Nair", "-sam", "a" * 65, "zo\u00eb"])
+def test_gateway_warns_about_account_names_the_api_would_not_record(tmp_path, caplog, name):
+    (tmp_path / "index.html").write_text("<html></html>")
+    web = PlannerWeb(origin="https://planner.test", users={name: password_hash("secret")}, token="t" * 40,
+                     static_dir=tmp_path, backend=object())
+    web.configure()
+    assert "decisions will be recorded without this name" in caplog.text
+
+
+@pytest.mark.parametrize("name", ["", "sam\n"])
+def test_gateway_refuses_unusable_account_names(tmp_path, name):
     (tmp_path / "index.html").write_text("<html></html>")
     web = PlannerWeb(origin="https://planner.test", users={name: password_hash("secret")}, token="t" * 40,
                      static_dir=tmp_path, backend=object())

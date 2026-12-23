@@ -168,10 +168,13 @@ class PlannerWeb:
         roles = {}
         subjects = {}
         for name, account in self.users.items():
-            if not isinstance(name, str) or not ACCOUNT_NAME.fullmatch(name):
-                raise RuntimeError(
-                    f"Invalid planner account name {name!r}: start with a letter or digit and use up to 64 "
-                    "letters, digits, dots, hyphens, underscores or @"
+            if not isinstance(name, str) or not name or not name.isprintable():
+                raise RuntimeError(f"Invalid planner account name {name!r}")
+            if not ACCOUNT_NAME.fullmatch(name):
+                # Sign-in still works; one unusual name must not keep every workspace offline.
+                logger.warning(
+                    "Planner account %r on %s: decisions will be recorded without this name. Use up to 64 letters, "
+                    "digits, dots, hyphens, underscores or @, starting with a letter or digit", name, self.origin,
                 )
             if self.iap_audience is not None:
                 if (not isinstance(account, dict) or account.keys() != {"subject", "role"}

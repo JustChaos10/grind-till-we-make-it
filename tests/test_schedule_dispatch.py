@@ -36,7 +36,7 @@ def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path)
     assert client.get(feed, headers=admin).status_code == 403
     assert client.get(approvals, params={'schedule_version_id': schedule_id}, headers=integration).status_code == 403
     assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T08:00:00'}, headers=admin).status_code == 422
-    for extreme in ('0001-01-01T00:00:00+05:00', '9999-12-31T23:00:00-05:00'):
+    for extreme in ('0001-01-01T00:00:00+05:00', '9999-12-31T23:00:00-05:00', '9999-12-31T23:00:00Z'):
         assert client.post(approvals, json={**approval, 'planning_origin': extreme}, headers=admin).status_code == 422
         assert client.post(receipts, headers=integration, json={
             'dispatch_id': 1, 'event_id': 'x', 'operation_id': 'x', 'status': 'COMPLETED', 'occurred_at': extreme,

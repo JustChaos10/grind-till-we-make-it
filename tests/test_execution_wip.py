@@ -1,9 +1,12 @@
 """Execution receipts become work-in-progress updates only after a named administrator confirms them."""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import sqlite3
+
+import pytest
 
 ADMIN = {'Authorization': 'Bearer ' + 'a' * 64}
 INTEGRATION = {'Authorization': 'Bearer ' + 'b' * 64}
@@ -161,3 +164,18 @@ def test_without_a_calendar_locks_only_cover_the_time_still_left(client, monkeyp
     # The comparison with the released plan uses the same clock.
     from main import _origin_offset_hours
     assert 10 <= _origin_offset_hours(None, origin) < 10.25
+
+
+def test_elapsed_time_is_counted_on_the_configured_planning_step():
+    from types import SimpleNamespace
+
+    from domain import PlanningGrid
+    from execution_wip import _model_offset_hours
+
+    class NoCalendar:
+        async def scalars(self, _query):
+            return SimpleNamespace(all=lambda: [])
+
+    release = SimpleNamespace(planning_origin=datetime.now(timezone.utc) - timedelta(minutes=14, seconds=30))
+    assert asyncio.run(_model_offset_hours(NoCalendar(), release, PlanningGrid(15))) == 0
+    assert asyncio.run(_model_offset_hours(NoCalendar(), release, PlanningGrid(1))) == pytest.approx(14 / 60)

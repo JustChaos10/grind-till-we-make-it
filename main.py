@@ -1791,8 +1791,10 @@ async def update_wip_from_execution(
         raise HTTPException(403, "A named administrator is required to update work in progress")
     await factory_import.lock_factory(session, write=request.preview_token is not None)
     if request.preview_token:
-        return await apply_execution_wip(session, request.dispatch_id, request.preview_token, actor_id)
-    return {**await preview_execution_wip(session, request.dispatch_id), "applied": False}
+        return await apply_execution_wip(
+            session, request.dispatch_id, request.preview_token, actor_id, configured_planning_grid(),
+        )
+    return {**await preview_execution_wip(session, request.dispatch_id, configured_planning_grid()), "applied": False}
 
 
 @app.post("/api/admin/work-order-lot-split")

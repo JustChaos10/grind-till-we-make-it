@@ -10,11 +10,12 @@ def parse_observed_time(value: object) -> datetime:
     if isinstance(value, str):
         try:
             timestamp = datetime.fromisoformat(value)
-            if timestamp.utcoffset() is not None:
+            # Real plant records only: later code adds operation hours, which overflows near year 9999.
+            if timestamp.utcoffset() is not None and 1900 <= timestamp.year <= 2999:
                 return timestamp.astimezone(timezone.utc)
         except (ValueError, OverflowError):
             pass
-    raise ValueError("Use an ISO 8601 timestamp with an explicit UTC offset or Z")
+    raise ValueError("Use an ISO 8601 timestamp with an explicit UTC offset or Z, in the years 1900 to 2999")
 
 
 ObservedTime = Annotated[

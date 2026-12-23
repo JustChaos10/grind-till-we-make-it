@@ -25,7 +25,7 @@ import math
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from domain import DEFAULT_PLANNING_GRID, default_route
+from domain import DEFAULT_PLANNING_GRID, PlanningGrid, default_route
 from factory_import import parse_timestamp
 from models import FactoryMasterChange, Part, Resource, ScheduleDispatch, ScheduleExecutionEvent, WorkOrder
 from observed_time import in_utc
@@ -47,7 +47,7 @@ def _state(order: WorkOrder) -> dict:
     }
 
 
-async def _model_offset_hours(session, release: ScheduleDispatch) -> float:
+async def _model_offset_hours(session, release: ScheduleDispatch, grid: PlanningGrid) -> float:
     """Hours from the release's planning origin to the current model hour zero."""
     resources = (await session.scalars(select(Resource))).all()
     coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
@@ -55,12 +55,12 @@ async def _model_offset_hours(session, release: ScheduleDispatch) -> float:
         # Model hour zero is now. Count whole planning steps, so a preview stays the same until
         # it is confirmed (within a step) and a lock is never shorter than the time left.
         elapsed = (datetime.now(timezone.utc) - in_utc(release.planning_origin)).total_seconds() / 3600
-        return DEFAULT_PLANNING_GRID.ticks_to_hours(math.floor(elapsed * DEFAULT_PLANNING_GRID.ticks_per_hour))
+        return grid.ticks_to_hours(math.floor(elapsed * grid.ticks_per_hour))
     current = parse_timestamp(coverage["model_hour_zero"], "model_hour_zero")
     return (current - in_utc(release.planning_origin)).total_seconds() / 3600
 
 
-async def preview_execution_wip(session, dispatch_id: int) -> dict:
+async def preview_execution_wip(session, dispatch_id: int, grid: PlanningGrid = DEFAULT_PLANNING_GRID) -> dict:
     release = await session.get(ScheduleDispatch, dispatch_id)
     if release is None:
         raise HTTPException(404, "Released schedule not found")
@@ -79,7 +79,7 @@ async def preview_execution_wip(session, dispatch_id: int) -> dict:
     parts = {part.id: part for part in (await session.scalars(
         select(Part).where(Part.id.in_({order.part_id for order in orders.values()})),
     )).all()} if orders else {}
-    offset = await _model_offset_hours(session, release)
+    offset = await _model_offset_hours(session, release, grid)
 
     changes, unchanged, skipped = [], [], []
     for order_id, operations in sorted(by_order.items(), key=lambda item: item[1][0]["work_order_number"]):
@@ -145,14 +145,16 @@ async def preview_execution_wip(session, dispatch_id: int) -> dict:
     return plan
 
 
-async def apply_execution_wip(session, dispatch_id: int, token: str, actor: str) -> dict:
+async def apply_execution_wip(
+    session, dispatch_id: int, token: str, actor: str, grid: PlanningGrid = DEFAULT_PLANNING_GRID,
+) -> dict:
     subject = f"dispatch-{dispatch_id}"
     for entry in (await session.scalars(select(FactoryMasterChange).where(
         FactoryMasterChange.kind == AUDIT_KIND, FactoryMasterChange.subject_id == subject,
     ))).all():
         if entry.change.get("preview_token") == token:
             return {**entry.change, "applied": True, "actor_id": entry.actor_id}
-    plan = await preview_execution_wip(session, dispatch_id)
+    plan = await preview_execution_wip(session, dispatch_id, grid)
     if plan["preview_token"] != token:
         raise HTTPException(409, "Receipts, work orders or the planning clock changed. Preview the update again.")
     if not plan["changes"]:
