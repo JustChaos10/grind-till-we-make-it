@@ -179,12 +179,19 @@ export function Gantt({
     }
     return last
   }, [operations])
-  const resultOf = (item: Operation): OrderResult => {
+  const finishOf = (item: Operation) => lastSteps.get(item.work_order_id)?.end_hour ?? item.end_hour
+  // Due hours come from the current orders. One that contradicts the plan's own late status has
+  // changed since the plan was made, so it is left out instead of shown beside that status.
+  const dueOf = (item: Operation) => {
     const due = dueHours?.get(item.work_order_id)
-    const end = lastSteps.get(item.work_order_id)?.end_hour ?? item.end_hour
+    if (due == null) return undefined
+    return item.is_late === null || item.is_late === finishOf(item) > due ? due : undefined
+  }
+  const resultOf = (item: Operation): OrderResult => {
+    const due = dueOf(item)
     return {
       late: item.is_late,
-      hoursLate: item.is_late && due != null && end > due ? end - due : null,
+      hoursLate: item.is_late && due != null ? finishOf(item) - due : null,
     }
   }
 
@@ -194,6 +201,20 @@ export function Gantt({
     (options.order.length > filterOptionLimit && optionSearch.order !== '')
 
   const marks = useMemo(() => timelineMarks(filtered), [filtered])
+  const loadSizes = useMemo(() => {
+    const sizes = new Map<string, number>()
+    for (const key of operations.map(furnaceCycleKey)) {
+      if (key) sizes.set(key, (sizes.get(key) ?? 0) + 1)
+    }
+    return sizes
+  }, [operations])
+  /** "4 lots", or "2 of 4 lots" when a filter hides part of the load. */
+  const lotWords = (items: Operation[]) => {
+    const size = loadSizes.get(furnaceCycleKey(items[0]) ?? '') ?? items.length
+    return size > items.length
+      ? `${items.length} of ${plural(size, 'lot')}`
+      : plural(items.length, 'lot')
+  }
   const currentChartPage =
     chartState.sequence !== requestSequence
       ? 0
@@ -350,7 +371,13 @@ export function Gantt({
   }, [currentListPage])
 
   useEffect(() => {
-    if (selectedOperation && selected !== focusedSelection.current) detailRef.current?.focus()
+    if (selectedOperation && selected !== focusedSelection.current) {
+      detailRef.current?.focus()
+      // Following a route or the list can lead to a bar outside the visible part of the chart.
+      chartRef.current
+        ?.querySelector('.gantt-bar[aria-expanded="true"]')
+        ?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+    }
     focusedSelection.current = selected
   }, [selected, selectedOperation])
   useEffect(() => {
@@ -361,7 +388,8 @@ export function Gantt({
   useEffect(() => {
     if (!selectedOperation) return
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
+      // Pages stay mounted when another one is open, and Escape belongs to the visible one.
+      if (event.key !== 'Escape' || detailRef.current?.closest('[hidden]')) return
       event.preventDefault()
       clearSelection()
     }
@@ -458,20 +486,19 @@ export function Gantt({
       .sort((a, b) => a.left - b.left || a.right - b.right)
     routes.push({ order, steps })
   }
-  const due =
-    selectedOperation && !sharedOrders ? dueHours?.get(selectedOperation.work_order_id) : undefined
+  const due = selectedOperation && !sharedOrders ? dueOf(selectedOperation) : undefined
   const dueVisible = due != null && due >= 0 && due <= scale
   const dueLeft = dueVisible ? (due / scale) * 100 : 0
 
   const lateUntil =
     selectedOperation?.is_late && dueVisible
-      ? Math.min(
-          100,
-          ((lastSteps.get(selectedOperation.work_order_id)?.end_hour ?? 0) / scale) * 100,
-        )
+      ? Math.min(100, (finishOf(selectedOperation) / scale) * 100)
       : 0
+  // Near the left edge the due label sits where the late hours would, so it carries both.
+  const dueLabelRight = dueLeft <= 14
 
   const machineCount = new Set(filtered.map((item) => item.resource_id)).size
+  const scheduleEnd = filtered.reduce((end, item) => Math.max(end, item.end_hour), 0)
   const lots = filtered.filter((item) => item.stage === 'Sintering')
   const loadKeys = lots.map(furnaceCycleKey)
   const lateOrders = operations.some((item) => item.is_late === null)
@@ -502,11 +529,11 @@ export function Gantt({
         )}
         <p className="gantt-summary" aria-live="polite">
           {activeFilters > 0 && `Filtered from ${operations.length.toLocaleString()}: `}
-          {plural(filtered.length, 'operation')} on {plural(machineCount, 'machine')}, hour 0 to{' '}
-          {hourNumber(maxHour)}.
+          {plural(filtered.length, 'operation')} on {plural(machineCount, 'machine')}
+          {filtered.length > 0 && ` until hour ${hourNumber(scheduleEnd)}`}.
           {lots.length > 0 &&
             loadKeys.every(Boolean) &&
-            ` ${plural(lots.length, 'furnace lot')} in ${plural(new Set(loadKeys).size, 'load')}.`}
+            ` ${plural(lots.length, 'lot')} in ${plural(new Set(loadKeys).size, 'furnace load')}.`}
           {activeFilters === 0 && lastSteps.size > 0 && lateOrders !== null && (
             <b>
               {' '}
@@ -608,7 +635,7 @@ export function Gantt({
       ) : (
         <>
           <div className="gantt-head">
-            {selectedOperation ? (
+            {selectedOperation && (
               <div
                 ref={detailRef}
                 className="gantt-detail"
@@ -636,7 +663,7 @@ export function Gantt({
                   selectable={(item) => filtered.includes(item)}
                   shortNumbers={shortNumbers}
                   resultOf={resultOf}
-                  dueHours={dueHours}
+                  due={dueOf(selectedOperation)}
                   provenance={provenance}
                   pinAction={pinAction}
                   onSelect={(item) => selectOperation(item, 'chart')}
@@ -646,39 +673,38 @@ export function Gantt({
                   onClear={clearSelection}
                 />
               </div>
-            ) : (
-              <div className="gantt-guide">
-                <p>Select a bar to follow that order through the plant.</p>
-                <ul className="gantt-legend" aria-label="Chart key">
-                  {stages
-                    .filter((stage) => showLegendFor(stage.name))
-                    .map((stage) => (
-                      <li key={stage.name}>
-                        <i className={stageStyle(stage.name)} />
-                        {stage.name === inspectionStage ? stage.short : stage.name}
-                      </li>
-                    ))}
-                  {operations.some((item) => isSiteStage(item.stage)) && (
-                    <li>
-                      <i className="stage-site" />
-                      Site operations
-                    </li>
-                  )}
-                  {operations.some((item) => item.is_late) && (
-                    <li>
-                      <i className="legend-late" />
-                      Order finishes late
-                    </li>
-                  )}
-                  {outages?.length ? (
-                    <li>
-                      <i className="legend-outage" />
-                      Machine unavailable
-                    </li>
-                  ) : null}
-                </ul>
-              </div>
             )}
+            <div className={`gantt-guide${selectedOperation ? ' is-replaced' : ''}`}>
+              <p>Select a bar to follow that order through the plant.</p>
+              <ul className="gantt-legend" aria-label="Chart key">
+                {stages
+                  .filter((stage) => showLegendFor(stage.name))
+                  .map((stage) => (
+                    <li key={stage.name}>
+                      <i className={stageStyle(stage.name)} />
+                      {stage.name === inspectionStage ? stage.short : stage.name}
+                    </li>
+                  ))}
+                {operations.some((item) => isSiteStage(item.stage)) && (
+                  <li>
+                    <i className="stage-site" />
+                    Site operations
+                  </li>
+                )}
+                {operations.some((item) => item.is_late) && (
+                  <li>
+                    <i className="legend-late" />
+                    Order finishes late
+                  </li>
+                )}
+                {outages?.length ? (
+                  <li>
+                    <i className="legend-outage" />
+                    Machine unavailable
+                  </li>
+                ) : null}
+              </ul>
+            </div>
             <div className="gantt-axis" ref={axisRef}>
               <div className="gantt-axis-canvas" style={{ width: `${zoom * 100}%` }}>
                 <span className="gantt-corner">Machine</span>
@@ -808,7 +834,7 @@ export function Gantt({
                                   }}
                                   aria-label={
                                     isLoad
-                                      ? `${items.length} lots in one furnace load, ${item.stage}, ${item.resource_name}, ${hourNumber(item.start_hour)} to ${hourNumber(item.end_hour)} hours. Orders: ${items.map((other) => `${other.wo_number}${other.is_late ? ' (late)' : ''}`).join(', ')}`
+                                      ? `${lotWords(items)} in one furnace load, ${item.stage}, ${item.resource_name}, ${hourNumber(item.start_hour)} to ${hourNumber(item.end_hour)} hours. Orders: ${items.map((other) => `${other.wo_number}${other.is_late ? ' (late)' : ''}`).join(', ')}`
                                       : describe(item)
                                   }
                                   aria-expanded={isSelected}
@@ -844,7 +870,7 @@ export function Gantt({
                                 >
                                   <span aria-hidden="true">
                                     {isLoad
-                                      ? `${items.length} lots`
+                                      ? lotWords(items)
                                       : (shortNumbers.get(item.wo_number) ?? item.wo_number)}
                                   </span>
                                 </button>
@@ -916,16 +942,19 @@ export function Gantt({
                         className="gantt-late-span"
                         style={{ left: `${dueLeft}%`, width: `${lateUntil - dueLeft}%` }}
                       >
-                        <b>{lateWords(resultOf(selectedOperation!))}</b>
+                        {!dueLabelRight && <b>{lateWords(resultOf(selectedOperation!))}</b>}
                       </span>
                     )}
                     {dueVisible && <i className="gantt-due" style={{ left: `${dueLeft}%` }} />}
                     {dueVisible && (
                       <span
-                        className={`gantt-due-label${dueLeft > 14 ? ' is-right' : ''}`}
+                        className={`gantt-due-label${dueLabelRight ? '' : ' is-left'}`}
                         style={{ left: `${dueLeft}%` }}
                       >
                         Due hour {hourNumber(due)}
+                        {dueLabelRight &&
+                          lateUntil > 0 &&
+                          `, ${lateWords(resultOf(selectedOperation!))}`}
                       </span>
                     )}
                   </div>
@@ -1062,6 +1091,7 @@ export function Gantt({
               ]
             }
             resultOf={resultOf}
+            lotWords={lotWords}
           />
         </div>
       )}
@@ -1072,9 +1102,11 @@ export function Gantt({
 function HoverCard({
   items,
   resultOf,
+  lotWords,
 }: {
   items: Operation[]
   resultOf: (item: Operation) => OrderResult
+  lotWords: (items: Operation[]) => string
 }) {
   const [item] = items
   const late = items.filter((other) => other.is_late).length
@@ -1088,7 +1120,7 @@ function HoverCard({
   return (
     <>
       <strong>
-        {items.length > 1 ? `${items.length} lots in one furnace load` : item.wo_number}
+        {items.length > 1 ? `${lotWords(items)} in one furnace load` : item.wo_number}
       </strong>
       <span>
         {item.stage} on {item.resource_name}

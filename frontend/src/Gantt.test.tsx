@@ -132,12 +132,13 @@ describe('Gantt controls', () => {
     openFilters()
     const filters = within(screen.getByRole('group', { name: 'Timeline filters' }))
     fireEvent.change(filters.getByLabelText('Status'), { target: { value: 'late' } })
-    expect(screen.getByText(/1 operation on 1 machine/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: /WO-2, B/ })).toBeTruthy()
+    expect(screen.getByText(/1 operation on 1 machine until hour 8\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /WO-2, B/ })).toHaveStyle({ width: '25%' })
     fireEvent.change(filters.getByLabelText('Work order'), { target: { value: 'WO-1' } })
     expect(screen.getByText(/No operations match/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters (2)' }))
-    expect(screen.getByText(/2 operations on 1 machine, hour 0 to 24\./)).toBeTruthy()
+    expect(screen.getByText(/2 operations on 1 machine until hour 10\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /WO-2, B/ })).toHaveStyle({ width: '25%' })
   })
 
   it('does not restore a hidden selection or lose focus when filters are cleared', () => {
@@ -399,7 +400,7 @@ describe('Gantt controls', () => {
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'late' } })
     expect(screen.getByText(/Timeline showing 1 to 600 of 601 operations/)).toBeInTheDocument()
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(600)
-    expect(screen.getByText(/hour 0 to 1,500\./)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /· WO-750, A,/ })).toHaveStyle({ left: '50%' })
     rerender(<Gantt operations={operations.slice(600, 650)} maxHour={1500} />)
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(50)
   })
@@ -554,7 +555,7 @@ describe('Gantt routes, loads and plans', () => {
   it('draws one bar per furnace load and reaches each of its orders', async () => {
     const { container } = render(<Gantt operations={shared} maxHour={48} />)
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(5)
-    expect(screen.getByText(/2 furnace lots in 1 load\./)).toBeInTheDocument()
+    expect(screen.getByText(/2 lots in 1 furnace load\./)).toBeInTheDocument()
     const load = screen.getByRole('button', {
       name: '2 lots in one furnace load, Sintering, F-1, 10 to 20 hours. Orders: WO-X-001 (late), WO-X-002',
     })
@@ -604,9 +605,58 @@ describe('Gantt routes, loads and plans', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
     expect(container.querySelector('.gantt-due')).toBeNull()
     expect(detail()).not.toHaveTextContent('Order due')
-    rerender(<Gantt operations={shared} maxHour={48} dueHours={new Map([['001', 90]])} />)
+    rerender(<Gantt operations={shared} maxHour={48} dueHours={new Map([['002', 90]])} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-002/ }))
     expect(container.querySelector('.gantt-due')).toBeNull()
     expect(detail()).toHaveTextContent('Order dueHour 90')
+  })
+
+  it('leaves out a due hour that contradicts the late status of the plan', () => {
+    const dueHours = new Map([
+      ['001', 40],
+      ['002', 30],
+    ])
+    const { container } = render(<Gantt operations={shared} maxHour={48} dueHours={dueHours} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001,.*, late$/ }))
+    expect(detail()).not.toHaveTextContent('Order due')
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-002,.*, on time$/ }))
+    expect(detail()).toHaveTextContent('On time')
+    expect(detail()).not.toHaveTextContent('Order due')
+    expect(container.querySelector('.gantt-due')).toBeNull()
+  })
+
+  it('puts the late hours in the due label when both start at the left edge', () => {
+    const { container } = render(
+      <Gantt operations={shared} maxHour={48} dueHours={new Map([['001', 2]])} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
+    expect(container.querySelector('.gantt-due-label')?.textContent).toBe('Due hour 2, 30 h late')
+    expect(container.querySelector('.gantt-late-span')?.textContent).toBe('')
+  })
+
+  it('says when a filter hides part of a furnace load', () => {
+    const third = step('003', 'Sintering', 'F-1', 10, 20, { batch_id: 'L1', is_late: true })
+    render(<Gantt operations={[...shared, third]} maxHour={48} />)
+    expect(screen.getByRole('button', { name: /^3 lots in one furnace load/ })).toBeInTheDocument()
+    openFilters()
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'late' } })
+    fireEvent.click(screen.getByRole('button', { name: /^2 of 3 lots in one furnace load/ }))
+    expect(detail()).toHaveTextContent('Plant A, with 1 other lot')
+  })
+
+  it('ignores Escape while its page is hidden behind another one', () => {
+    const view = (hidden: boolean) => (
+      <div hidden={hidden}>
+        <Gantt operations={shared} maxHour={48} />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
+    rerender(view(true))
+    expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(true)
+    rerender(view(false))
+    expect(detail()).toHaveTextContent('WO-X-001')
+    expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(false)
   })
 
   it('switches plans and keeps the selected order and the orders of a selected load', () => {

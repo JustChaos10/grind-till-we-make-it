@@ -36,12 +36,12 @@
 }
 .gantt-plans {
   display: flex;
-  padding: 3px;
+  padding: 2px;
   border-radius: var(--radius-sm);
   background: var(--neutral-track);
 }
 .gantt-plans button {
-  min-height: 40px;
+  min-height: 44px;
   padding: 0 14px;
   border: 0;
   border-radius: 6px;
@@ -62,6 +62,9 @@
   font-size: var(--font-size-secondary);
   font-variant-numeric: tabular-nums;
   line-height: 1.45;
+}
+.gantt-summary > b {
+  white-space: nowrap;
 }
 .gantt-filter-button {
   min-height: 44px;
@@ -115,6 +118,12 @@
   padding: 10px var(--space-4);
   border-radius: var(--radius-sm);
   background: var(--surface-soft);
+}
+/* On a phone the details are a bottom sheet, so the guide stays and the chart does not jump. */
+@media (min-width: 621px) {
+  .gantt-guide.is-replaced {
+    display: none;
+  }
 }
 /* Holds the strip and the day labels, so both stay in view while the machines scroll past. */
 .gantt-head {
@@ -176,7 +185,7 @@
 .gantt-facts {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--space-2) var(--space-6);
+  gap: var(--space-2) 20px;
   margin: 0;
 }
 .gantt-facts dt {
@@ -204,6 +213,17 @@
   color: var(--text-secondary);
   font-size: var(--font-size-compact);
   font-weight: 400;
+}
+/* Takes the room that is left on the line, in two short lines. */
+.gantt-wait {
+  flex: 1 1 136px;
+  max-width: 250px;
+}
+.gantt-facts > .gantt-wait > dd {
+  font-size: var(--font-size-compact);
+  font-weight: 500;
+  line-height: 1.35;
+  text-wrap: balance;
 }
 .gantt-inline {
   padding: 2px 0;
@@ -373,7 +393,7 @@
 }
 .gantt-canvas,
 .gantt-axis-canvas {
-  min-width: calc(var(--gantt-names) + 660px);
+  min-width: calc(var(--gantt-names) + 560px);
 }
 .gantt-axis {
   overflow: hidden;
@@ -459,6 +479,8 @@
   font-weight: 700;
   line-height: 26px;
   pointer-events: none;
+  /* Covers routes that pass under the names once the chart is scrolled sideways. */
+  z-index: 2;
 }
 .gantt-body h3 > span {
   position: sticky;
@@ -541,7 +563,8 @@
   font-variant-numeric: tabular-nums;
   font-weight: 650;
   line-height: 19px;
-  scroll-margin: 48px 0 16px;
+  /* Keeps a focused bar clear of the strip and day labels that stay at the top. */
+  scroll-margin: 150px 12px 16px;
   transition: background-color 160ms ease-out;
 }
 .gantt-bar > span {
@@ -591,7 +614,7 @@
 }
 .gantt-late-span > b,
 .gantt-late-label > b {
-  padding: 0 4px 0 8px;
+  padding: 0 0 0 5px;
   color: var(--gantt-late);
   font-size: var(--font-size-compact);
   font-weight: 650;
@@ -600,6 +623,9 @@
 }
 .gantt-late-label.is-left {
   justify-content: flex-end;
+}
+.gantt-late-label.is-left > b {
+  padding: 0 5px 0 0;
 }
 .gantt-late-span {
   position: absolute;
@@ -674,7 +700,7 @@
   line-height: 19px;
   white-space: nowrap;
 }
-.gantt-due-label.is-right {
+.gantt-due-label.is-left {
   border-radius: 4px 0 0 4px;
   margin-left: 1px;
   transform: translateX(-100%);
@@ -764,15 +790,47 @@
   .gantt-facts {
     column-gap: var(--space-4);
   }
-  .gantt-clear > span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
+}
+/* The facts take the full width here, and the actions move beside the pin button. */
+@media (min-width: 621px) and (max-width: 1320px) {
+  .gantt-guide,
+  .gantt-detail {
+    min-height: 157px;
+  }
+  .gantt-detail {
+    flex-flow: row wrap;
+    align-content: center;
+    align-items: center;
+    justify-content: flex-start;
+  }
+  .gantt-top,
+  .gantt-follow {
+    display: contents;
+  }
+  .gantt-top > .gantt-facts,
+  .gantt-follow > ol {
+    flex: 1 0 100%;
+  }
+  .gantt-actions {
+    order: 1;
+    margin: 0 0 0 auto;
+  }
+  .gantt-follow .gantt-pin {
+    margin: 0;
+  }
+}
+@media (min-width: 621px) and (max-width: 1180px) {
+  .gantt-wait {
+    display: flex;
+    flex: 1 0 100%;
+    gap: var(--space-2);
+    max-width: none;
   }
 }
 @media (max-width: 620px) {
+  .gantt-clear {
+    display: none;
+  }
   .gantt-panel {
     --gantt-names: 124px;
   }
@@ -792,13 +850,12 @@
       var(--shadow-raised),
       0 0 0 1px var(--line);
   }
-  .gantt-top {
-    display: flex;
-    align-items: flex-start;
-    gap: var(--space-4);
+  /* The bottom sheet covers the lower half of the screen. */
+  .gantt-bar {
+    scroll-margin-block: 48px 50vh;
   }
-  .gantt-top > .gantt-facts {
-    flex: 1;
+  .gantt-wait {
+    max-width: none;
   }
   /* The details become a bottom sheet here, so only the day labels stay under the top bar. */
   .gantt-head {

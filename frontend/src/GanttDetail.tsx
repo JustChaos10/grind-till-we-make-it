@@ -66,7 +66,7 @@ export function GanttDetail({
   selectable,
   shortNumbers,
   resultOf,
-  dueHours,
+  due,
   provenance,
   pinAction,
   onSelect,
@@ -82,7 +82,7 @@ export function GanttDetail({
   selectable: (operation: TimelineOperation) => boolean
   shortNumbers: ReadonlyMap<string, string>
   resultOf: (operation: TimelineOperation) => OrderResult
-  dueHours?: ReadonlyMap<string, number>
+  due?: number
   provenance?: InputProvenance | null
   pinAction?: PinAction
   onSelect: (operation: TimelineOperation) => void
@@ -95,9 +95,9 @@ export function GanttDetail({
     ? operations.filter((item) => furnaceCycleKey(item) === loadKey)
     : [operation]
   const clear = (
-    <button type="button" className="gantt-clear" onClick={onClear}>
+    <button type="button" aria-label="Clear selection" onClick={onClear}>
       <X size={16} aria-hidden="true" />
-      <span>Clear selection</span>
+      <span className="gantt-clear">Clear</span>
     </button>
   )
 
@@ -108,6 +108,7 @@ export function GanttDetail({
     )
     const loads = new Set(lots.map((item) => furnaceCycleKey(item) ?? item))
     const together = loads.size === 1
+    const others = together ? loadMembers.length - lots.length : 0
     const start = Math.min(...lots.map((item) => item.start_hour))
     const end = Math.max(...lots.map((item) => item.end_hour))
     const results = [...new Map(lots.map((item) => [item.work_order_id, resultOf(item)])).values()]
@@ -122,7 +123,11 @@ export function GanttDetail({
             </Fact>
             <Fact
               label="In this plan"
-              note={together ? operation.plant : 'Not all in the same load'}
+              note={
+                together
+                  ? `${operation.plant}${others > 0 ? `, with ${plural(others, 'other lot')}` : ''}`
+                  : 'Not all in the same load'
+              }
             >
               {together
                 ? `One furnace load on ${operation.resource_name}`
@@ -168,7 +173,6 @@ export function GanttDetail({
     )
   }
 
-  const due = dueHours?.get(operation.work_order_id)
   const route = operations
     .filter((item) => item.work_order_id === operation.work_order_id)
     .sort((a, b) => a.start_hour - b.start_hour || a.end_hour - b.end_hour)
@@ -213,16 +217,19 @@ export function GanttDetail({
           )}
           <ResultFact
             result={resultOf(operation)}
-            note={
-              finish && `Hour ${hourNumber(finish)}, ${planningDay(finish - 0.01).toLowerCase()}`
-            }
+            note={`Hour ${hourNumber(finish)}, ${planningDay(Math.max(0, finish - 0.01)).toLowerCase()}`}
           />
+          {operation.delay_reason && (
+            <div className="gantt-wait">
+              <dt>Before this step</dt>
+              <dd>{operation.delay_reason}</dd>
+            </div>
+          )}
         </dl>
         <div className="gantt-actions">
           <details className="gantt-more">
             <summary>More detail</summary>
             <div>
-              {operation.delay_reason && <p>{operation.delay_reason}.</p>}
               <LocalOperationTime
                 className="gantt-local-time"
                 provenance={provenance}
