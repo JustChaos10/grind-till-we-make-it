@@ -37,11 +37,11 @@ export function throughputCaption(
   resultLabel: string,
 ) {
   if (comparableHorizons(reference, result)) {
-    return `Throughput counts modeled work orders completed within ${reference} hours.`
+    return `Orders completed counts planned orders that finish within ${reference} hours.`
   }
   const horizon = (value: number | null | undefined) =>
     value == null ? 'not provided' : `${value} hours`
-  return `Throughput horizons: reference ${horizon(reference)}; ${resultLabel} ${horizon(result)}. Throughput changes cannot be compared without matching horizons.`
+  return `Orders completed is counted over different hours: reference ${horizon(reference)}; ${resultLabel} ${horizon(result)}. The two counts cannot be compared.`
 }
 
 /** Version 1 records predate the reproducibility flag; version 2 states it. */

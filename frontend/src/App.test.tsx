@@ -673,6 +673,8 @@ describe('frontend data states', () => {
       '#inbox',
     )
     const due = within(screen.getByRole('region', { name: 'Due next' }))
+    // Held orders are left out of this list, so the list says so.
+    expect(due.getByText(/^Orders not on hold\./)).toBeVisible()
     expect(due.getByRole('row', { name: /^WO-009/ })).toHaveTextContent(
       'Sintering, plant not recorded3 h past due4',
     )

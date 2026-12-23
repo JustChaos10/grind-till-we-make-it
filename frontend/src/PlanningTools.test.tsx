@@ -106,6 +106,9 @@ it('checks a delivery date and lists the orders it delays', async () => {
   expect(screen.getByText('The cost: 1 open order would become late.')).toBeInTheDocument()
   expect(screen.getByText('Open orders that are late').parentElement).toHaveTextContent('12 to 13')
   expect(screen.getByText('1 newly late, 0 no longer late')).toBeInTheDocument()
+  expect(screen.getByText('Late hours times order priority').parentElement).toHaveTextContent(
+    /^86 h more/,
+  )
   expect(screen.getByText('1 newly late, 0 still late, 0 still on time.')).toBeInTheDocument()
   expect(screen.getByText(/planned as 2 lots: 1 of 12 and 1 of 8 parts/)).toBeInTheDocument()
   const delayed = screen.getByRole('table', {

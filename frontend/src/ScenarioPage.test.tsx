@@ -609,7 +609,49 @@ describe('scenario lab page', () => {
     // Not reported by this response: unknown, not zero.
     expect(
       screen.getByText('Priority-weighted late hours', { selector: '.tile-label' }).parentElement,
-    ).toHaveTextContent('Not available')
+    ).toHaveTextContent('Not availableLate hours times order priority')
+  })
+
+  it('does not show a lower figure as a gain when the search did not prove both plans', async () => {
+    stubSimulation(() =>
+      Response.json({
+        ...makeSimulation(),
+        provenance: {
+          reference: { solver_status: 'OPTIMAL' },
+          scenario: { solver_status: 'FEASIBLE' },
+        },
+        scenario_inputs: { down_resource_ids: [], rush_order_ids: ['wo-1'], demand_spike_pct: 0 },
+        reference_metrics: {
+          late_orders: 1,
+          weighted_tardiness_hours: 12,
+          makespan_hours: 90,
+          furnace_batch_efficiency_pct: 30,
+        },
+        scenario_metrics: {
+          late_orders: 1,
+          weighted_tardiness_hours: 9.5,
+          makespan_hours: 90,
+          furnace_batch_efficiency_pct: 28,
+        },
+      }),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    openDisruption()
+    fireEvent.change(screen.getByLabelText('Rush order'), { target: { value: 'wo-1' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
+    expect(
+      await screen.findByText(/can come from the search.* not both proven best\.$/),
+    ).toBeVisible()
+    const weighted = screen.getByText('Priority-weighted late hours', { selector: '.tile-label' })
+    expect(weighted.parentElement).toHaveTextContent('2.5 h less')
+    expect(screen.getByText(/^2\.5 h less/)).toHaveClass('tile-note')
+    expect(screen.getByText(/^2\.5 h less/)).not.toHaveClass('better')
+    const lastCell = (name: RegExp) =>
+      within(screen.getByRole('row', { name })).getAllByRole('cell').at(-1)
+    expect(lastCell(/^Priority-weighted late hours/)).toHaveTextContent('−2.5 h')
+    expect(lastCell(/^Last order finishes/)).toHaveTextContent('No change')
+    expect(lastCell(/^Average furnace fill/)).toHaveTextContent('−2 points')
   })
 
   it('answers plainly when no other machine can do the work', async () => {

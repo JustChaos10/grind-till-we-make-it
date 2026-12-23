@@ -27,11 +27,19 @@ function changeTile(
   unit: string,
   /** False when a lower value comes from the search and must not read as a gain. */
   gain: boolean,
+  /** What the measure counts. */
+  extra?: string,
 ) {
-  if (value == null) return { note: 'Not available' }
-  if (Math.abs(value) < EPSILON) return { note: 'No change' }
+  const note = (text: string) => (
+    <>
+      {text}
+      {extra && <span className="tile-extra">{extra}</span>}
+    </>
+  )
+  if (value == null) return { note: note('Not available') }
+  if (Math.abs(value) < EPSILON) return { note: note('No change') }
   return {
-    note: `${hourNumber(Math.abs(value))}${unit} ${value > 0 ? more : fewer}`,
+    note: note(`${hourNumber(Math.abs(value))}${unit} ${value > 0 ? more : fewer}`),
     tone: value > 0 ? ('worse' as const) : gain ? ('better' as const) : undefined,
   }
 }
@@ -150,12 +158,16 @@ export function ScenarioResults({
   const proven =
     provenance?.reference.solver_status === 'OPTIMAL' &&
     provenance.scenario.solver_status === 'OPTIMAL'
-  const gain = !outageOnly || proven
+  // Two separate searches: without a proof, a lower figure can come from the search alone.
+  const gain = proven
   const looksBetter = [
     lateChange,
     change(before.weighted_tardiness_hours, after.weighted_tardiness_hours),
     change(before.makespan_hours, after.makespan_hours),
-    change(provenance?.reference.objective_value, provenance?.scenario.objective_value),
+    // Rush orders and demand change the score itself, so only an outage keeps it comparable.
+    outageOnly
+      ? change(provenance?.reference.objective_value, provenance?.scenario.objective_value)
+      : null,
   ].some((value) => value != null && value < -EPSILON)
 
   // Orders at a plant where nothing was changed still move, because each plan is its own search.
@@ -212,10 +224,10 @@ export function ScenarioResults({
   const measures: { key: keyof typeof measureNames; unit: string }[] = [
     { key: 'late_orders', unit: '' },
     { key: 'weighted_tardiness_hours', unit: ' h' },
-    { key: 'makespan_hours', unit: ' h' },
-    { key: 'throughput', unit: '' },
     { key: 'furnace_runs', unit: '' },
     { key: 'furnace_batch_efficiency_pct', unit: '%' },
+    { key: 'makespan_hours', unit: ' h' },
+    { key: 'throughput', unit: '' },
     { key: 'avg_wip_age_hours', unit: ' h' },
   ]
   const horizonsMatch = comparableHorizons(
@@ -289,8 +301,9 @@ export function ScenarioResults({
         <p className="lab-note">
           <Info size={16} aria-hidden="true" />
           <span>
-            Losing a machine cannot improve the best possible plan. Treat any measure that looks
-            better here as a side effect of the search, not a benefit.
+            {outageOnly
+              ? 'Losing a machine cannot improve the best possible plan. Treat any measure that looks better here as a side effect of the search, not a benefit.'
+              : 'A measure that looks better here can come from the search, not from the change, because the two plans are not both proven best.'}
           </span>
         </p>
       )}
@@ -309,9 +322,10 @@ export function ScenarioResults({
           {...changeTile(
             change(before.weighted_tardiness_hours, after.weighted_tardiness_hours),
             'more',
-            'fewer',
+            'less',
             ' h',
             gain,
+            'Late hours times order priority',
           )}
         />
         <Tile
@@ -325,6 +339,7 @@ export function ScenarioResults({
             'earlier',
             ' h',
             gain,
+            'Hours from the start of the plan',
           )}
         />
       </div>
@@ -362,7 +377,7 @@ export function ScenarioResults({
         )}
       </section>
       <section className="panel" aria-labelledby="scenario-schedule">
-        <div className="panel-heading">
+        <div className="panel-heading timeline-heading">
           <div>
             <h3 id="scenario-schedule">Scenario schedule</h3>
             <p>Every step of the plan with this change, by machine.</p>
@@ -411,10 +426,11 @@ export function ScenarioResults({
                       <td className="numeric">{show(before[key])}</td>
                       <td className="numeric">{show(after[key])}</td>
                       <td className="numeric">
-                        {difference != null && difference > EPSILON ? '+' : ''}
-                        {key === 'furnace_batch_efficiency_pct' && difference != null
-                          ? `${hourNumber(difference)} points`
-                          : show(difference)}
+                        {difference == null
+                          ? '—'
+                          : Math.abs(difference) < EPSILON
+                            ? 'No change'
+                            : `${difference > 0 ? '+' : '−'}${hourNumber(Math.abs(difference))}${key === 'furnace_batch_efficiency_pct' ? ' points' : unit}`}
                       </td>
                     </tr>
                   )

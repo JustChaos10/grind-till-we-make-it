@@ -28,6 +28,9 @@
 }
 
 /* Toolbar and filters */
+.timeline-heading {
+  margin-bottom: var(--space-4);
+}
 .gantt-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -75,6 +78,8 @@
   align-items: end;
   gap: var(--space-3);
   margin-top: var(--space-3);
+  /* Room for a focus ring, which the strip below would cover. */
+  padding-bottom: 5px;
 }
 .gantt-controls label {
   display: grid;
@@ -468,7 +473,8 @@
 .gantt-plot > .is-half {
   background: var(--gantt-half);
 }
-.gantt-body h3 {
+/* Two classes, so a page's own h3 style cannot move these labels off their row. */
+.gantt-panel .gantt-body h3 {
   position: absolute;
   right: 0;
   left: 0;
@@ -614,7 +620,7 @@
 }
 .gantt-late-span > b,
 .gantt-late-label > b {
-  padding: 0 0 0 5px;
+  padding: 0 4px 0 7px;
   color: var(--gantt-late);
   font-size: var(--font-size-compact);
   font-weight: 650;
@@ -625,7 +631,7 @@
   justify-content: flex-end;
 }
 .gantt-late-label.is-left > b {
-  padding: 0 5px 0 0;
+  padding: 0 7px 0 4px;
 }
 .gantt-late-span {
   position: absolute;
@@ -682,10 +688,11 @@
     clip-path: inset(0);
   }
 }
+/* Dashed, because the route is drawn in solid lines of the same colour. */
 .gantt-plot > .gantt-due {
   width: 2px;
   margin-left: -1px;
-  background: var(--ink);
+  background: repeating-linear-gradient(var(--ink) 0 6px, transparent 6px 10px);
 }
 .gantt-due-label {
   position: absolute;

@@ -435,7 +435,7 @@ export function useWorkbench() {
         removing
           ? 'Pin removed.'
           : group.length > 1
-            ? `Pinned the whole furnace batch (${group.length} lots). The next run keeps its furnace and times.`
+            ? `Pinned the whole furnace load (${group.length} lots). The next run keeps its furnace and times.`
             : 'Pinned. The next optimization keeps this machine and time.',
       )
     } catch (e) {

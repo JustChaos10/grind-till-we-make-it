@@ -135,9 +135,6 @@
 .optimizer-results .decision-block > h3 {
   margin-top: 0;
 }
-.timeline-heading {
-  margin-bottom: var(--space-4);
-}
 .late-orders {
   /* Cuts through a row, so it is clear that more rows follow. */
   max-height: 490px;
@@ -240,21 +237,9 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
-.disclosure-body p,
-.disclosure-body dl {
+.disclosure-body p {
   max-width: 100ch;
   margin: 0 0 var(--space-2);
-}
-.disclosure-body dl {
-  display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
-  gap: var(--space-1) var(--space-4);
-}
-.disclosure-body dt {
-  color: var(--text-secondary);
-}
-.disclosure-body dd {
-  margin: 0;
 }
 @media (max-width: 900px) {
   .optimizer-heading {
