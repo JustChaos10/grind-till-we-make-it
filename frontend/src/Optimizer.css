@@ -126,7 +126,9 @@
 .kept-steps .text-button {
   min-height: 40px;
 }
-.optimizer-results h3 {
+/* Only the page's own headings: a wider rule also moves the stage headings in the timeline. */
+.optimizer-results .panel > h3,
+.optimizer-results .decision-block > h3 {
   margin: var(--space-4) 0 0;
   color: var(--ink);
   font-size: var(--font-size-secondary);
