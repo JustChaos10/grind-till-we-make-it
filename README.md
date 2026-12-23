@@ -21,49 +21,50 @@ The API is at `http://127.0.0.1:8000`; interactive docs are at `/docs`. SQLite i
 
 ### Run the frontend review locally
 
-Use the [PowerShell review commands](frontend/docs/FRONTEND_IMPLEMENTATION_HANDOFF.md#local-run-commands-powershell) to start the frontend with an isolated database and seeding disabled. The [CEO walkthrough](docs/CEO_DEMO.md) explains what to show once the backend owner has prepared approved historical factory records.
+Use the [PowerShell review commands](frontend/docs/FRONTEND_IMPLEMENTATION_HANDOFF.md#local-run-commands-powershell) to start the frontend with an isolated database and seeding disabled. For a demo with synthetic data, use the next section.
 
 ### Optional synthetic MIM-style demo
 
-Use a dedicated demo database so loading synthetic factory records cannot replace `indoflow.db`:
+Start the whole demo with one command from the repository root:
 
-1. In a PowerShell terminal at the repository root, start the API against a separate database:
+```powershell
+.\.venv\Scripts\python.exe scripts\start_demo.py
+```
 
-   ```powershell
-   $env:DATABASE_URL = "sqlite+aiosqlite:///./indoflow-demo.db"
-   python -m uvicorn main:app --reload
-   ```
+It checks that ports 8000 and 4173 are free, builds the frontend when its sources changed, starts the API on a new temporary database, loads the `compact` synthetic data and serves the app at `http://127.0.0.1:4173`. Every solve is repeatable, so each run shows the same plans. Press Ctrl+C to stop both servers and delete the database. It needs the `.venv` above, Node.js 20.19+ or 22.12+, and one `npm ci` in `frontend`.
 
-2. In a second terminal, start the browser app:
+The pages are **Flow board**, **Needs decision**, **Schedule optimizer**, **Scenario lab** (tabs **Check a delivery date** and **Plan for a disruption**), **Order trace** and **Factory data**. The label **Synthetic demo data · assumed values** stays at the top of every page. The [CEO runbook](docs/CEO_DEMO.md) says what to show, and the [video script](docs/VIDEO_SCRIPT.md) has the narration and the expected numbers.
 
-   ```powershell
-   cd frontend
-   npm install
-   $env:VITE_ENABLE_DEMO_SEED = "true"
-   npm run dev
-   ```
+To develop the frontend with the same data, run the two servers yourself on a dedicated demo database, so loading synthetic records cannot replace `indoflow.db`:
 
-   The frontend requires Node.js 20.19+ or 22.12+.
+```powershell
+# Terminal 1, repository root
+$env:DATABASE_URL = "sqlite+aiosqlite:///./indoflow-demo.db"
+python -m uvicorn main:app --reload
 
-3. Open the Vite URL shown in the terminal (usually `http://localhost:5173`) and choose **Load synthetic demo data**. This button is available when the factory metadata confirms that the database is empty or contains verified synthetic data. The app asks before replacing the demo records and saved schedules. Use the dedicated `indoflow-demo.db` database from step 1.
-4. Walk through **Flow board**, **Schedule optimizer**, and **Scenario lab**. Try taking a furnace or CNC machine offline, then compare the impact.
+# Terminal 2
+cd frontend
+npm ci
+$env:VITE_ENABLE_DEMO_SEED = "true"
+npm run dev
+```
 
-The local app uses the API's development mode and same-origin Vite proxy. Do not point it at a production database. The frontend is a local demo client; it does not store or expose a production API token.
-
-Set `VITE_ENABLE_DEMO_SEED=true` before Vite starts to allow the demo button. The API checks database safety again before replacing any rows. To request the same guarded action directly in development, run the following command.
+Open the address that Vite prints (usually `http://localhost:5173`) and choose **Load synthetic demo data**. The button appears only when `VITE_ENABLE_DEMO_SEED=true` was set before Vite started and the database is empty or holds verified synthetic data. The app asks before it replaces demo records and saved schedules, and the API checks database safety again. To send the same guarded request directly in development, run:
 
 ```powershell
 curl.exe -X POST "http://127.0.0.1:8000/api/seed?only_safe=true&profile=compact"
 ```
 
+Do not point the local app at a production database. It is a local demo client and does not store or expose a production API token.
+
 Two synthetic profiles exist. Both use the neutral plant labels `Plant-A` and `Plant-B` and the same 18 resources:
 
-- `compact`, loaded by the browser demo button: 40 orders. This size is the largest multiple of ten for which the exact CP-SAT model still returned a schedule with half its search time on the development machine. The rule keeps the demo on the solver that packs furnace batches. Due dates are remaining route work multiplied by a random flow factor between 2.5 and 7. The profile adds three quality holds, one order locked to its press for in-progress work, one CNC transfer to the other plant, and two maintenance closures (F-2 and CNC-3). These values are illustrative and come from no plant. The profile was not tuned against optimizer results.
+- `compact`, loaded by `scripts/start_demo.py` and the browser demo button: 40 orders. This size is the largest multiple of ten for which the exact CP-SAT model still returned a schedule with half its search time on the development machine. The rule keeps the demo on the solver that packs furnace batches. Due dates are remaining route work multiplied by a random flow factor between 2.5 and 7. The profile adds three quality holds, one order locked to its press for in-progress work, one CNC transfer to the other plant, and two maintenance closures (F-2 and CNC-3). These values are illustrative and come from no plant. The profile was not tuned against optimizer results.
 - `standard`, the default when `profile` is omitted: 150 orders, used by the test suite. Its size usually exceeds the CP-SAT model budget, so it schedules with the dispatch heuristic.
 
 `GET /api/factory/metadata` reports the loaded profile as `dataset_profile`.
 
-The browser demo labels this as a **synthetic MIM-style scenario** and states that its work orders, alloy recipes, processing times, capacities, due dates and outages are assumptions. The values are not Indo MIM records or calibrated process settings. Use the flow board and scenario lab to demonstrate constraint handling and trade-offs, not savings claims.
+The browser demo labels this as **Synthetic demo data · assumed values** and states that every value is an illustrative assumption. The values are not Indo MIM records or calibrated process settings. Use the demo to show constraint handling and trade-offs, not savings claims.
 
 **The seed endpoint deletes existing factory and schedule rows before inserting synthetic demo data. It is disabled in production by default. Never enable it on a production database containing real data.**
 
@@ -91,7 +92,7 @@ The generated [`scale-stress-report.json`](benchmarks/scale-stress-report.json) 
 
 ### Factory readiness and local shadow review
 
-**Data details → Factory data readiness** checks the loaded snapshot without changing it. It reports blockers and missing coverage for active machines, calendars, physical mold IDs, and the record source. A `ready` status means only that these checks found no current gaps; it does not mean the model is calibrated or that outcomes match the floor. The same report is available at `GET /api/factory/readiness`.
+**Factory data → Readiness** checks the loaded snapshot without changing it. It reports blockers and missing coverage for active machines, calendars, physical mold IDs, and the record source. A `ready` status means only that these checks found no current gaps; it does not mean the model is calibrated or that outcomes match the floor. The same report is available at `GET /api/factory/readiness`.
 
 After the plant has recorded execution receipts against a released schedule, create an offline report from a local SQLite copy:
 
@@ -105,7 +106,7 @@ python scripts/export_shadow_replay.py `
 
 The script opens SQLite in read-only mode, makes no network requests, and writes only the chosen JSON report. It compares released operation times with MES execution receipts already stored in that local database. It does not replay an alternative plan against historical inputs; use saved schedule replay for solver reproducibility. Keep the database and generated report under the factory's own access controls.
 
-After optimization, **Download CEO planning review** creates a Markdown summary of FIFO-versus-proposed modeled KPIs, solver status, validation receipt, and late-order explanations. It is disabled if the loaded factory snapshot has changed since the schedule was produced. The report labels projections and requires planner approval before release.
+After optimization, **Details behind this plan → Saved version and report → Download planning review** saves an HTML page with the FIFO reference and proposed plan side by side, solver status, validation receipt, and late-order explanations. It is disabled if the loaded factory snapshot has changed since the schedule was produced. The report labels projections and requires planner approval before release.
 
 ## API
 
@@ -152,7 +153,7 @@ To schedule inspection, import a resource at the `Quality Inspection` stage with
 
 Use `Site: CODE` to add a discrete work center such as `Site: LASER-MARK`. Import at least one qualified resource at the plant that will perform the operation. Place the stage where it belongs in the SKU's `process_route` and provide a JSON object in the `site_cycle_times_mins` CSV column for a new SKU, for example `{"Site: LASER-MARK": 2}`. The value is minutes per part. Apply regular CSV quoting when the JSON contains quotes. A route can use each stage once and must keep the built-in stages in their standard order. The flow board displays queues without route arrows when site stages are in use.
 
-After importing work orders, administrators or the configured queue collector can send completed queue visits to `POST /api/import/stage-queue-visits`. Planners can read them in Work order details. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
+After importing work orders, administrators or the configured queue collector can send completed queue visits to `POST /api/import/stage-queue-visits`. Planners can read them in an order's details under **Factory data → Work orders**. Use stable visit IDs from the named source and ISO 8601 times with explicit offsets.
 
 ```json
 {"source":"Plant MES","rows":[{"visit_id":"Q-123","wo_number":"WO-123","stage":"Molding","entered_at":"2026-10-15T14:00:00Z","exited_at":"2026-10-15T15:30:00Z"}]}
@@ -166,7 +167,7 @@ The service combines overlapping intervals. It reports the share of scheduled ho
 
 For direct uploads from a factory collector, set `INDOFLOW_MACHINE_ACTIVITY_TOKEN` and `INDOFLOW_MACHINE_ACTIVITY_SOURCE` for utilization or `INDOFLOW_QUEUE_VISITS_TOKEN` and `INDOFLOW_QUEUE_VISITS_SOURCE` for completed queue visits. Use a distinct random 64-character lowercase hexadecimal token for each collector. The collector sends it as its bearer credential to its matching backend route and sets the JSON `source` to the configured value. Administrators retain their manual import access. Give the collector an approved HTTPS connection and send completed windows and visits with stable IDs.
 
-Planners can read the latest records first with `GET /api/resource-utilization?resource_id=...&offset=0&limit=10`, or open **Measured resource utilization** under **Data details**. Each result shows the reported source and calendar reference. The authorized importer confirms the calendar matches the resource and coverage dates.
+Planners can read the latest records first with `GET /api/resource-utilization?resource_id=...&offset=0&limit=10`, or open **Measured machine use** under **Factory data → Imports**. Each result shows the reported source and calendar reference. The authorized importer confirms the calendar matches the resource and coverage dates.
 
 ## Tests and lint
 
@@ -220,7 +221,7 @@ that file and restart the API after adding, rotating or removing an account. Giv
 only their own bearer token. Remove the shared credential after clients have switched.
 The lifecycle API attributes archive, restore and on-demand retention events to the authenticated
 named account. Events from automatic retention use `system:retention`. Shared-token and older
-events have a null actor. The import freshness API and Data Details show the same account ID for
+events have a null actor. The import freshness API and **Factory data → Imports** show the same account ID for
 factory resource, calendar, ERP CSV and ERP feed imports. Admin accounts use the trusted API access path.
 
 If automatic retention is enabled in multiple API processes, each process attempts a pass.
@@ -263,11 +264,11 @@ For a continuous line, import a `Debinding` or `Sintering` resource with `contin
 
 To cancel an order, send its row in a newer ERP CSV with `status=CANCELLED` or `status=CANCELED`. The work-order detail remains available with the canonical `CANCELLED` status. New schedules, active queues, and scenario picks exclude the order. A blank or omitted status preserves the recorded status of an existing order.
 
-Set `INDOFLOW_QUALITY_RELEASE_CODES` to the plant's approved release codes to enforce quality release on CSV and ERP feed imports. To move a held order to a new production status, include `quality_release_code` and `quality_released_at` in the ERP row. The release time must include a timezone, follow any recorded hold time, and be at or before the export's `X-Source-Timestamp`. Cancelling an order is allowed during a hold and the release rule still applies if the ERP reopens it. Import preview reports invalid evidence. Data Details shows the latest accepted release and the API links it to its import batch. Use an empty setting to keep the existing ERP-managed release behavior. A hold recorded before this feature may have an unknown start time until observed in an import.
+Set `INDOFLOW_QUALITY_RELEASE_CODES` to the plant's approved release codes to enforce quality release on CSV and ERP feed imports. To move a held order to a new production status, include `quality_release_code` and `quality_released_at` in the ERP row. The release time must include a timezone, follow any recorded hold time, and be at or before the export's `X-Source-Timestamp`. Cancelling an order is allowed during a hold and the release rule still applies if the ERP reopens it. Import preview reports invalid evidence. **Factory data → Work orders** shows the latest accepted release and the API links it to its import batch. Use an empty setting to keep the existing ERP-managed release behavior. A hold recorded before this feature may have an unknown start time until observed in an import.
 
 A named administrator can use **Quality inspections** in `/admin` to find a held order at the Quality Inspection stage and record a pass or fail with an evidence reference. A release requires the latest inspection in the current hold to pass and uses one of the approved codes. IndoFlow records the administrator and release receipt, then advances to the next stage at the same site or completes the order. If the next stage requires a cross-plant transfer, approval authorizes movement and the order remains on hold until a named administrator records arrival at the approved destination. Provide a receipt reference and an ISO 8601 arrival time with its UTC offset. Arrival queues the next operation at the destination, and IndoFlow retains both actors and references. ERP changes to the order must wait for the receipt and use a source timestamp later than its recording time. The factory must validate its approved codes, arrival evidence, and quality process before use.
 
-To schedule an order across plants, add the optional `stage_transfers` CSV column. The cell contains a JSON object such as `{"Sintering":{"plant":"Plant-B","hours":1.1}}`. Use the normal CSV quoting for cells that contain commas or quotes. The `plant` column still identifies the current location. A transfer must name a future stage on the SKU route and a different registered plant, with a lead time greater than zero and up to 168 hours. Scheduling rounds the lead time up to the next step on the configured planning grid. After a move is complete, report the destination as the current plant and leave the transfer cell blank to preserve the remaining plan. An empty object clears the remaining plan. Data Details shows future transfers for each work order. A named administrator can use **Cross-plant routes** in `/admin` to preview, set, or clear a route for an unstarted, unsplit order. IndoFlow checks active resource qualifications and capacity at every remaining stage, and records each confirmed change with the administrator's identity. A blank transfer field in a later ERP import preserves the current route. An explicit ERP plan replaces it. Manage split orders in ERP. Transfer times are fixed inputs.
+To schedule an order across plants, add the optional `stage_transfers` CSV column. The cell contains a JSON object such as `{"Sintering":{"plant":"Plant-B","hours":1.1}}`. Use the normal CSV quoting for cells that contain commas or quotes. The `plant` column still identifies the current location. A transfer must name a future stage on the SKU route and a different registered plant, with a lead time greater than zero and up to 168 hours. Scheduling rounds the lead time up to the next step on the configured planning grid. After a move is complete, report the destination as the current plant and leave the transfer cell blank to preserve the remaining plan. An empty object clears the remaining plan. **Factory data → Work orders** shows future transfers for each work order. A named administrator can use **Cross-plant routes** in `/admin` to preview, set, or clear a route for an unstarted, unsplit order. IndoFlow checks active resource qualifications and capacity at every remaining stage, and records each confirmed change with the administrator's identity. A blank transfer field in a later ERP import preserves the current route. An explicit ERP plan replaces it. Manage split orders in ERP. Transfer times are fixed inputs.
 
 Add optional `loading_minutes` and `unloading_minutes` to each approved transfer in the CSV object or route form. Each value is a whole number from 1 to 720. The scheduler rounds loading, transit, and unloading up separately on the planning grid and reserves their total between manufacturing operations. The saved schedule captures these values. Existing routes with no handling times keep their original transit-only gap.
 
@@ -301,7 +302,7 @@ Cross-plant releases also need a feasible fleet and dock plan. IndoFlow checks t
 
 The adapter polls `GET /api/integration/schedule-dispatch?after_id=0`, then fetches each manifest with `GET /api/integration/schedule-dispatch?dispatch_id=<id>`. Use `next_after_id` as a cursor after saving each page to the receiving system. The manifest contains ordered operations and the planning origin. Add each operation's `start_hour` and `end_hour` to that origin to obtain its planned times. The optional `transport_trips` array includes loading, departure, arrival, and unloading times relative to the same origin. Shared fleet trips also include vehicle reservation times.
 
-Planners can quote a prospective order in Scenario Lab (planned finish and the orders it would delay; oversize orders are quoted as lots), compare all three solver objectives side by side on the optimizer, and record a decision with a reason on each proposed plan; the gateway supplies the signed-in name. Optimize also reports how a proposed plan differs from the last released plan. Administrators can compare a release's plan with its execution receipts under **Plan versus actual**. See [Planning tools](frontend/docs/API_CONTRACT_AND_METRICS.md#planning-tools).
+Planners can check a delivery date for a prospective order in **Scenario lab** (planned finish and the orders it would delay; oversize orders are planned as lots), compare all five planning goals side by side on the optimizer, and record a decision with a reason on each proposed plan; the gateway supplies the signed-in name. Optimize also reports how a proposed plan differs from the last released plan. Administrators can compare a release's plan with its execution receipts under **Plan versus actual**. See [Planning tools](frontend/docs/API_CONTRACT_AND_METRICS.md#planning-tools).
 
 Send execution receipts to `POST /api/integration/schedule-execution` with `dispatch_id`, `event_id`, `operation_id`, `status`, and `occurred_at` with a UTC offset. An operation can start with `IN_PROGRESS` and finish with `COMPLETED` or `CANCELED`. It can also report a terminal status directly. Retry a receipt with the same ID and payload. Receipt history remains available after schedule archive. Receipts report execution against the release, while ERP imports continue to update work order state. A named administrator can turn receipts into work-in-progress updates with **Update work in progress from execution receipts** in `/admin` (`POST /api/admin/execution-wip` with `dispatch_id`, then again with the returned `preview_token`). For each order, the furthest receipted operation decides: `IN_PROGRESS` sets the order in progress at that stage, locked to the operation's resource until its planned end on the current model clock; `COMPLETED` queues it at the next route stage with the receipt time as its queue entry, or completes it after the last stage. Closed orders, quality holds, orders already past the stage, routes that do not contain the stage, and locks whose planned end has passed are left unchanged with the reason. Plants and transfer plans are not changed, so a pending move still counts its travel time. Each confirmed update is recorded with the administrator in the master-data audit. Verify the receiving adapter and its timestamps with the factory before dispatching live work.
 

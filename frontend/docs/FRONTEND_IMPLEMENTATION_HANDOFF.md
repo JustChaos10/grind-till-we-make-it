@@ -1,8 +1,24 @@
 # Frontend implementation handoff
 
+## Pages and names (checked 2026-12-22)
+
+The interface was redesigned after most of this file was written. The pages are now:
+
+| Page | What is on it | Older names in this file |
+| --- | --- | --- |
+| **Flow board** | Open orders by plant and stage under **Where open orders are now**, **Needs a decision**, **Due next** | Route map |
+| **Needs decision** | Holds, late risks, stopped machines and missing receipts that need a person | Exception inbox |
+| **Schedule optimizer** | FIFO reference and proposed plan, **Production timeline**, **Compare planning goals**, **Planner decision**, **Details behind this plan** | Decision Summary, Compare objectives |
+| **Scenario lab** | Tabs **Check a delivery date** and **Plan for a disruption** | Quote a new order, Order quote |
+| **Order trace** | Planned steps of one order beside the recorded shop-floor events | |
+| **Factory data** | Tabs **Work orders**, **Saved schedules**, **Readiness**, **Imports**, **Definitions** | Data details, Work order details |
+| `/admin` | Imports, quality release, release to ERP or MES, history | |
+
+Visual rules are in [DESIGN.md](../DESIGN.md). To start the synthetic demo, run `scripts/start_demo.py` from the repository root. [VIDEO_SCRIPT.md](../../docs/VIDEO_SCRIPT.md#numbers-to-expect) holds the current demo numbers. Entries below are dated history: their names, counts and results describe the code at that time.
+
 ## Takeover status (Claude Code, 2026-12-03)
 
-- **Branch:** `feat/frontend-experience`, commits on top of `ea5d811` (`git log ea5d811..HEAD`), pushed to `origin/feat/frontend-experience` with the owner's approval. CI runs on the branch. `render.yaml` has no branch field, so Render deploys the branch set in its dashboard; check it before merging to `main`. The `real-api-*.png` screenshots were regenerated from the current UI. `frontend/test-output.txt` is an old, untracked Codex test log left in place.
+- **Branch:** `feat/frontend-experience`, commits on top of `ea5d811` (`git log ea5d811..HEAD`), pushed to `origin/feat/frontend-experience` with the owner's approval. CI runs on the branch. `render.yaml` has no branch field, so Render deploys the branch set in its dashboard; check it before merging to `main`. The `real-api-*.png` screenshots were regenerated from the current UI.
 - **Objective:** a credible founder demo on clearly labelled synthetic data, positioned as a MIM-aware planning and decision-support layer. See [PRODUCT_STRATEGY.md](../../docs/PRODUCT_STRATEGY.md).
 - **Completed:**
   - Correctness and safety:
@@ -12,14 +28,14 @@
     - An optional reviewer token enforces read-only access in the API, not only the gateway.
   - Demo data: neutral `Plant-A` / `Plant-B` plants and a 40-order `compact` profile that runs on CP-SAT.
   - Decision support:
-    - Decision Summary on the optimizer and scenario screens: both lateness measures, method and gap, order changes, trade-off table, checks passed.
+    - A summary at the top of the optimizer and scenario results: both lateness measures, method and gap, order changes, trade-off table, checks passed.
     - Capacity-only noise warning, same-objective notice and cross-plant transport caveat.
     - Typed flow-board alerts with honest wording.
     - Pinning from the timeline.
   - Scheduling:
-    - Dispatch shares furnace runs and also scores the FIFO order. On the standard seed this takes the proposed plan from 121 to 74 late orders against FIFO's 98.
+    - Dispatch shares furnace runs and also scores the FIFO order.
     - The reported model score is the score of the plan actually returned. CP-SAT 9.15 could report the objective of an earlier, worse solution.
-    - Optimize scores the FIFO reference on the same objective, and the Decision Summary warns when the proposed plan scores worse.
+    - Optimize scores the FIFO reference on the same objective, and the optimizer warns when the proposed plan scores worse.
   - Engineering:
     - CI runs on feature branches and runs frontend tests.
     - Model/migration drift test.
@@ -33,15 +49,15 @@
   - Roadmap gaps (see the table in PRODUCT_STRATEGY.md section 6):
     - **Replay (gap 7, narrow):** saved scenarios solve with deterministic CP-SAT search and record whether they are reproducible; the runtime fingerprint ignores comments, docstrings and formatting.
     - **Limits (gap 6):** `INDOFLOW_MAX_SOLVER_SECONDS` and `INDOFLOW_CP_SAT_MODEL_BUDGET`, with a startup check on the request deadline.
-    - **Transport (gap 2):** CP-SAT plans cross-plant trips against fleet and dock capacity; optimize also runs the independent transport check and the Decision Summary reports it.
+    - **Transport (gap 2):** CP-SAT plans cross-plant trips against fleet and dock capacity; optimize also runs the independent transport check and the optimizer reports it.
     - **Continuous lines (gap 5):** CP-SAT plans continuous debinding lines, and sintering lots whose only option is a line, with an in-solver validator check and a never-worse-than-dispatch guard.
     - **Lot splits (gap 1):** an administrator can split a locked, in-progress order at a non-batch stage, with genealogy.
     - **WIP from receipts (gap 9):** an administrator previews and confirms work-order updates implied by MES execution receipts.
     - **Workspaces (gap 8):** `provision_workspace.py` generates and validates a new workspace's credentials and config offline.
     - Dispatch can hold a new furnace run for up to 8 hours to fill a batch; it wins only when it improves the objective (it does not on the standard seed).
     - The reported CP-SAT objective is the score of the returned plan; optimize flags a proposed plan that scores worse than FIFO on its own objective.
-  - Planner screens: **Needs decision** inbox (`GET /api/exceptions`) and a **Route map** of open orders by plant and stage on the Flow Board.
-  - Planning tools: **Quote a new order** in Scenario Lab, **Compare objectives** and **Planner decision** on the optimizer, change from the last released plan in the Decision Summary, and **Plan versus actual** in admin. See API_CONTRACT_AND_METRICS.md, Planning tools.
+  - Planner screens: **Needs decision** inbox (`GET /api/exceptions`) and **Where open orders are now**, a table of open orders by plant and stage, on the Flow board.
+  - Planning tools: **Check a delivery date** in Scenario lab, **Compare planning goals** and **Planner decision** on the optimizer, change from the last released plan on the optimizer, and **Plan versus actual** in admin. See API_CONTRACT_AND_METRICS.md, Planning tools.
 - **Architectural decisions:**
   - The validation receipt lives in provenance, not metrics, so result fingerprints are unchanged.
   - The seed profile is recorded in the marker batch ID (`demo-<profile>-<uuid>`), so no migration was needed.
@@ -49,23 +65,22 @@
   - The compact size was chosen by a solver-robustness rule, not by results.
   - Typed alerts sit beside the unchanged legacy strings.
   - The reviewer token is optional and backward compatible.
-- **Tests (all passing on the branch head):**
-  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` (306 tests) and `ruff check .`.
-  - Frontend (in `frontend/`): `npx vitest run` (149 tests), `npm run lint`, `npm run build`.
-  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` gives 18/18. Without `--screenshots` it overwrites the tracked PNGs.
-  - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` passes all three screens.
+- **Tests:**
+  - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` and `ruff check .`.
+  - Frontend (in `frontend/`): `npx vitest run`, `npm run lint`, `npm run build`.
+  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` runs the synthetic browser checks. Without `--screenshots` it overwrites the tracked PNGs.
+  - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` checks the main demo pages.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
   - After a code change, in-app verified replay of earlier runs reports a different runtime; the replay bundle's archived code (`verify_replay_bundle.py --use-archived-runtime`) verifies them offline, provided the Python and OR-Tools versions match.
-  - Unsaved runs use wall-clock parallel search and are not reproducible; saved scenarios are, unless they hit the wall-clock safety stop.
-  - CP-SAT gives feasible, not optimal, results within its default 1.8 s search (gap 80–95% on the compact profile).
+  - Unsaved runs use wall-clock parallel search and are not reproducible, unless `INDOFLOW_DETERMINISTIC_SEARCH=true` is set, as `scripts/start_demo.py` does. Saved scenarios are reproducible, unless they hit the wall-clock safety stop.
+  - On the compact profile, CP-SAT usually gives a valid plan that is not proven best within its default 1.8 s search. The Balanced demo plan reports a gap of 37.7%.
   - Pinned dispatch plans keep fixed transfer times; the transport check still verifies them.
   - Pins and locks on continuous lines stay on dispatch.
   - Vendor-specific ERP/MES adapters need a customer's systems; IndoFlow never writes to them.
 - **Open decisions:**
   - Which branch Render deploys, before anything merges to `main`.
-  - Whether to delete the old `frontend/test-output.txt` log.
-- **Next action:** run the preflight, then rehearse Script A in [CEO_DEMO.md](../../docs/CEO_DEMO.md) aloud with a timer. Customer-dependent gaps wait for the founder conversation.
+- **Next action:** start the demo with `scripts/start_demo.py`, then rehearse [VIDEO_SCRIPT.md](../../docs/VIDEO_SCRIPT.md) aloud with a timer. Customer-dependent gaps wait for the founder conversation.
 
 ## Current state (Codex history)
 
@@ -105,7 +120,7 @@ Named administrators can open **Cross-plant routes** in `/admin` to enter a rout
 
 - Named administrators can release a current optimizer schedule to a configured ERP or MES adapter and review execution receipts. The feed serves an immutable operation manifest, and source-bound adapters can submit idempotent updates. Migration `0023_schedule_dispatch` keeps release history when a plan is archived. Verified with 147 backend tests, 88 frontend tests, Ruff, frontend lint, and the production build. The live adapter and end-to-end dispatch still need factory acceptance. [Dispatch setup](../../README.md#schedule-dispatch-and-execution-updates)
 
-- Saved scenarios can now verify that rerunning the original snapshot and solve budget reproduces both saved plans. The app checks the solver runtime and result fingerprints, and surfaces a conflict if a run differs. Older runtimes still need a separate versioned runtime store to support verified reruns after an upgrade. Verified with 146 backend tests, 87 frontend tests, Ruff, frontend lint, and the production build. [Replay contract](API_CONTRACT_AND_METRICS.md#e-post-apischedule-simulate)
+- Saved scenarios can now verify that rerunning the original snapshot and solve budget reproduces both saved plans. The app checks the solver runtime and result fingerprints, and surfaces a conflict if a run differs. Older runtimes still need a separate versioned runtime store to support verified reruns after an upgrade. Verified with 146 backend tests, 87 frontend tests, Ruff, frontend lint, and the production build. [Replay contract](API_CONTRACT_AND_METRICS.md#e-post-apischedulesimulate)
 
 - Factories can opt into one-minute planning. The scenario editor and saved-schedule freeze control follow the configured or saved grid. FIFO, CP-SAT, dispatch, pins, and replay passed focused checks on the new resolution. The representative plant workload still needs timing on its approved grid. [Planning settings](../../README.md#scheduling-model-notes)
 

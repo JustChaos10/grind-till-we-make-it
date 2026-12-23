@@ -1,6 +1,6 @@
 # IndoFlow — API Contract, Metric Dictionary and Frontend Truth Rules
 
-Reviewed against `main.py`, `provenance.py`, `planner_web.py`, `schedule_utils.py` and `frontend/src/App.tsx` on 2026-12-01. The API schema and source define the complete response shapes.
+Reviewed against `main.py`, `provenance.py`, `planner_web.py` and `schedule_utils.py` on 2026-12-01. Screen names and labels were checked against `frontend/src` on 2026-12-22. The API schema and source define the complete response shapes.
 
 This is not a manufacturing system specification or a guarantee about actual Indo-MIM operations. It is the **current example backend contract** to help a frontend engineer avoid accidentally inventing data or promising things the solver cannot establish.
 
@@ -9,7 +9,7 @@ This is not a manufacturing system specification or a guarantee about actual Ind
 ## A. Deployment modes and permission model
 
 - **Local development:** Python 3.12+; `APP_ENV=development`; SQLite default `indoflow.db`. Prefer isolated `DATABASE_URL=sqlite+aiosqlite:///./indoflow-demo.db` for all synthetic demo activity.
-- **Local frontend:** Vite dev server proxy forwards `/api` and `/health` to `http://127.0.0.1:8000`.
+- **Local frontend:** the Vite dev server and `vite preview` forward `/api` and `/health` to `http://127.0.0.1:8000`, or to `INDOFLOW_API_URL` when it is set. `scripts/start_demo.py` runs the synthetic demo this way on a temporary database.
 - The production API requires `APP_ENV=production`, PostgreSQL and distinct API and administrator tokens. Its seed endpoint is disabled by default.
 - The [planner gateway](../../docs/PLANNER_WEB_ACCESS.md) authenticates named users over HTTPS and supplies the API token server-side. Keep both backend tokens out of browser code, `VITE_*`, and browser storage. Administrator imports use the API directly through the trusted integration boundary.
 
@@ -127,7 +127,7 @@ Request currently defined by strict Pydantic model:
 {"time_limit_seconds": 3}
 ```
 
-Valid interval: `0.1 <= time_limit_seconds <= 60`; default 5. The CP-SAT search itself is capped at 1.8 seconds by default (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. Operators can raise the cap with `INDOFLOW_MAX_SOLVER_SECONDS` (0.5 to 60) and the CP-SAT model-size budget with `INDOFLOW_CP_SAT_MODEL_BUDGET` (1,000 to 300,000; default 30,000; larger models use dispatch). Startup fails unless `INDOFLOW_SOLVE_DEADLINE_SECONDS` (default 30) is at least `12 × cap + 5`, because a scenario runs two solves and a deterministic solve may take six times the cap. `solver_config.time_limit_seconds` in provenance reports the effective limit. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
+Valid interval: `0.1 <= time_limit_seconds <= 60`; default 5. The CP-SAT search itself is capped at 1.8 seconds by default (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. Operators can raise the cap with `INDOFLOW_MAX_SOLVER_SECONDS` (0.5 to 60) and the CP-SAT model-size budget with `INDOFLOW_CP_SAT_MODEL_BUDGET` (1,000 to 300,000; default 30,000; larger models use dispatch). Startup fails unless `INDOFLOW_SOLVE_DEADLINE_SECONDS` (default 30) is at least `12 × cap + 5`, because a scenario runs two solves and a deterministic solve may take six times the cap. With `INDOFLOW_DETERMINISTIC_SEARCH=true` it must be at least `30 × cap + 5`, because a goal comparison runs five solves. `solver_config.time_limit_seconds` in provenance reports the effective limit. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
 
 #### Validation receipt
 
@@ -218,7 +218,7 @@ type OptimizeResponse = {
 
 `comparison.transport` is an additive, optional check of the proposed plan's cross-plant trips against the configured fleet and dock capacity (`INDOFLOW_TRANSPORT_CAPACITY`), using the same planner as release. `feasible` means the check ran and every trip fits (`trips` is the count); `over_capacity` means it ran and the trips cannot fit, with the reason in `detail`; `no_transfers` means no cross-plant trip was scheduled; `not_configured` means fleet and dock capacity are not configured; `not_checked` means the check could not run or finish (a lane without capacity, closures without a model hour zero, or a solver time limit), with the reason in `detail`. It is advisory: release gating is unchanged and still runs its own check, and the field is not part of `metrics` or the replay fingerprint. Never present a missing, `not_configured` or `not_checked` value as a pass.
 
-The baseline is an illustrative `NAIVE_ERP` FIFO reference: every stage serves lots in the order they arrive, and lots share a furnace run only when they are already waiting for the same recipe. It ignores due dates and priorities. The proposed solve reports its actual method and status. If the estimated CP-SAT model exceeds its construction budget, the solver uses a dispatch heuristic. The estimate covers routes, compatible assignments, blackout windows, furnace packing, and changeover sequencing. Use `Proposed schedule` for the result and keep solver status scoped to the model that produced it.
+The baseline is an illustrative `NAIVE_ERP` FIFO reference: every stage serves lots in the order they arrive, and lots share a furnace run only when they are already waiting for the same recipe. It ignores due dates and priorities. The proposed solve reports its actual method and status. If the estimated CP-SAT model exceeds its construction budget, the solver uses a dispatch heuristic. The estimate covers routes, compatible assignments, blackout windows, furnace packing, and changeover sequencing. Use `Proposed plan` for the result and keep solver status scoped to the model that produced it.
 
 ## E. `POST /api/schedule/simulate`
 
@@ -254,9 +254,9 @@ Example safe no-change request:
 
 The backend multiplies scenario quantities by `1 + demand_spike_pct/100` and rounds up. Eligible rush orders become priority 5 and get a due time capped at 24 relative hours. The API returns HTTP 422 for unknown, completed and quality-hold rush order IDs. It excludes down resources and preserves resource assignment and lock time for locked work in progress.
 
-Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 up to hour 10.5 on the model clock. Use the catalog's `planning_step_minutes` to align outage times within hours 0 to 1,000. A replay uses the original run's planning step. Send elapsed hours at every resolution. For example, `0.083333333` represents five minutes. Each interval must reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In Scenario Lab, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
+Use `resource_outages` for temporary downtime. For example, `{"resource_id":"PRESS-01","start_hour":8,"end_hour":10.5}` makes the press unavailable from hour 8 up to hour 10.5 on the model clock. Use the catalog's `planning_step_minutes` to align outage times within hours 0 to 1,000. A replay uses the original run's planning step. Send elapsed hours at every resolution. For example, `0.083333333` represents five minutes. Each interval must reference an active resource. A resource cannot have both a timed outage and a full-horizon outage in the same request. The API combines the time windows with the resource's existing calendar for the modified run. It leaves the reference run and stored calendar intact. The request accepts up to 50 timed intervals. In **Scenario lab → Plan for a disruption**, a planner can add up to 50 rows containing full or timed outages. A machine can have several timed intervals.
 
-Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time follows the same planning step as outages and accepts −1,000 to 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. In Scenario Lab, a planner can add up to 50 work-order rows containing rush presets or manual overrides. Duplicate work orders and conflicting outage types are flagged before submission.
+Use `order_overrides` to change an eligible work order's modeled quantity, due time, or priority. Submit the order ID and one or more values. Quantity is a positive integer and replaces the quantity after applying the global demand increase. Due time follows the same planning step as outages and accepts −1,000 to 1,000 relative hours. A negative value means the order is already due. Priority is an integer from 1 to 5. Requests can contain up to 50 distinct overrides. An order can use either a manual override or the rush preset in one request. The original factory order and reference run retain their values. On the same tab, a planner can add up to 50 work-order rows containing rush presets or manual overrides. Duplicate work orders and conflicting outage types are flagged before submission.
 
 Response:
 
@@ -388,7 +388,7 @@ higher value.
 reference and the proposed plan scored on the requested profile
 (`reference_value`, `proposed_value`, lower is better) and `proposed_worse`.
 The FIFO reference is not an input to the solver, so a proposed plan can score
-worse, for example with pins or a short time limit. The Decision Summary shows
+worse, for example with pins or a short time limit. The optimizer shows
 a caution when `proposed_worse` is true. The field is optional for older
 backends.
 
@@ -428,9 +428,9 @@ response reports the number of scored candidates and reserved operations in
 
 ### Planning tools
 
-- **Order quote** (`POST /api/schedule/promise`): adds a prospective order for a registered SKU at its first route stage and solves the current work with and without it, using deterministic search. The response gives `planned_completion_hours`, `on_time`, `late_by_hours`, and for existing orders the late count and priority-weighted late hours before and after, plus up to ten orders that finish later (`delayed`, with `becomes_late`). An order larger than the furnace or vessel capacity is quoted as lots (`lots`), like an ERP split, and finishes with its last lot. The quote stays at one plant: only plants where every route stage has a qualified active resource are accepted, and without `plant` the API uses the single such plant or asks for a choice. `search_noise_possible` is true unless both solves were proven optimal. Both plans pass the independent validator. Nothing is saved.
-- **Objective comparison** (`POST /api/schedule/objectives`): solves once per objective profile and returns each plan's metrics, solver status, objective value and plan fingerprint, with `distinct_plans` and the FIFO reference metrics. Nothing is saved. Plans are the same when every operation has the same machine, start and end, whatever goal produced them.
-- **Plan decisions** (`/api/schedules/{id}/decisions`): a planner records `accepted`, `rejected` or `needs_changes` with a reason on a proposed or scenario plan. The actor is the gateway sign-in name, forwarded in `X-IndoFlow-User` (the gateway strips any client-supplied value); direct API callers are recorded as `api-client`. Releasing a plan remains a named administrator's step.
+- **Check a delivery date** (`POST /api/schedule/promise`, on the Scenario lab page): adds a prospective order for a registered SKU at its first route stage and solves the current work with and without it, using deterministic search. The response gives `planned_completion_hours`, `on_time`, `late_by_hours`, and for existing orders the late count and priority-weighted late hours before and after, plus every order that finishes later (`delayed`, with `becomes_late`). An order larger than the furnace or vessel capacity is quoted as lots (`lots`), like an ERP split, and finishes with its last lot. The quote stays at one plant: only plants where every route stage has a qualified active resource are accepted, and without `plant` the API uses the single such plant or asks for a choice. `search_noise_possible` is true unless both solves were proven optimal. Both plans pass the independent validator. Nothing is saved.
+- **Compare planning goals** (`POST /api/schedule/objectives`, on the optimizer): solves once per objective profile and returns each plan's metrics, solver status, objective value and plan fingerprint, with `distinct_plans` and the FIFO reference metrics. Nothing is saved. Plans are the same when every operation has the same machine, start and end, whatever goal produced them.
+- **Planner decision** (`/api/schedules/{id}/decisions`): a planner records `accepted`, `rejected` or `needs_changes` with a reason on a proposed or scenario plan. The actor is the gateway sign-in name, forwarded in `X-IndoFlow-User` (the gateway strips any client-supplied value); direct API callers are recorded as `api-client`. Releasing a plan remains a named administrator's step.
 - **Change from the last release** (`comparison.release_change` on optimize): when a schedule has been released, the proposed plan is compared with it operation by operation, after converting the release's planning origin to the current model clock: unchanged, retimed (by at least one planning step), reassigned to another resource, added, and no longer planned, with the ten largest moves.
 - **Plan versus actual** (`GET /api/admin/execution-adherence`): for each operation of a release, the planned start and finish against the MES receipts, with counts of operations started and completed within one planning step of plan and of operations past their planned start without a receipt.
 
@@ -440,20 +440,23 @@ response reports the number of scored candidates and reserved operations in
 
 ## G. Metrics: precise definitions and recommended copy
 
-| Backend field | Actual definition in code | Recommended UI title | Common misinterpretation to prevent |
+The titles below are the ones on screen. `src/format.ts` (`measureNames`) holds the plan measures.
+
+| Backend field | Actual definition in code | Title on screen | Common misinterpretation to prevent |
 |---|---|---|---|
-| Flow `total_wip_orders` | Count of orders with statuses other than `COMPLETED` or `CANCELLED` | `Open work orders` | Not part count; may include quality holds |
-| Flow `avg_wip_age_hours` | Mean `WorkOrder.wip_age_hours` over open orders | `Average current WIP age` | Not lead time, not days of inventory |
-| Flow `queue_depth` | Number of open orders whose `current_stage` matches | `Orders at this stage` | Largest queue ≠ proven bottleneck |
-| Metrics `late_orders` | Count with modeled completion hour > relative due hour | `Projected late work orders` | Not historically missed customer orders |
-| Metrics `avg_wip_age_hours` | Mean over scheduled orders of `order.wip_age_hours + modeled completion_hour` | `Model-derived age through completion` | Different from flow board current WIP age; not measured physical residence |
-| Metrics `throughput` | Count orders with modeled completion <= 168h | `Orders completed within 168h (model)` | Not parts/hour or annual throughput |
-| Metrics `furnace_batch_efficiency_pct` | Sum quantities in batch sintering runs / sum rated capacity across those runs ×100 | `Modeled furnace batch fill` | Continuous loads are excluded. This measures batch fill only. |
-| Metrics `makespan_hours` | Maximum modeled order completion hour | `Modeled schedule span` | Not customer lead time |
-| Metrics `weighted_tardiness_hours` | Sum over orders of max(0, finish - due) × priority | `Priority-weighted late hours (model)` | Not simply late hours or money |
-| Metrics `resource_busy_hours` | Covered duration of modeled operations per resource. Each batch cycle and each occupied period of a continuous furnace count once. | `Modeled busy hours by resource` | Not uptime/OEE |
-| Metrics `bottleneck_resource_id` | Resource with maximum busy-hours sum | `Resource with most modeled busy hours` | Not mathematically proven throughput-limiting bottleneck |
-| Timeline `start_hour`, `end_hour` | Decimal hours since planning origin | `Starts at 24.5h (model)` | Not a verified wall-clock date/time |
+| Flow `total_wip_orders` | Count of orders with statuses other than `COMPLETED` or `CANCELLED` | `Open orders` | Not part count; may include quality holds |
+| Flow `avg_wip_age_hours` | Mean `WorkOrder.wip_age_hours` over open orders | `Average age` | Not lead time, not days of inventory |
+| Flow `queue_depth` | Number of open orders whose `current_stage` matches | `At Molding` for the largest stage; counts under `Where open orders are now` | Largest queue ≠ proven bottleneck |
+| Metrics `late_orders` | Count with modeled completion hour > relative due hour | `Late orders` | Not historically missed customer orders |
+| Metrics `avg_wip_age_hours` | Mean over scheduled orders of `order.wip_age_hours + modeled completion_hour` | `Average order age at completion` | Different from flow board current WIP age; not measured physical residence |
+| Metrics `throughput` | Count orders with modeled completion <= 168h | `Orders completed` | Not parts/hour or annual throughput |
+| Metrics `furnace_batch_efficiency_pct` | Sum quantities in batch sintering runs / sum rated capacity across those runs ×100 | `Average furnace fill` | Continuous loads are excluded. This measures batch fill only. |
+| Metrics `furnace_runs` | Number of batch sintering runs in the plan | `Furnace loads` | Not furnace hours or measured use; continuous furnaces are not counted |
+| Metrics `makespan_hours` | Maximum modeled order completion hour | `Last order finishes` | Not customer lead time |
+| Metrics `weighted_tardiness_hours` | Sum over orders of max(0, finish - due) × priority | `Priority-weighted late hours` | Not simply late hours or money |
+| Metrics `resource_busy_hours` | Covered duration of modeled operations per resource. Each batch cycle and each occupied period of a continuous furnace count once. | `Machine busy hours`, under Factory data → Definitions | Not uptime/OEE |
+| Metrics `bottleneck_resource_id` | Resource with maximum busy-hours sum | `Most modeled busy hours`, a signal on the Flow board | Not mathematically proven throughput-limiting bottleneck |
+| Timeline `start_hour`, `end_hour` | Decimal hours since planning origin | `Hour 24.5 to 30` | Not a verified wall-clock date/time |
 
 ### Presentation requirements
 
@@ -468,7 +471,7 @@ response reports the number of scored candidates and reserved operations in
 
 - Part routes can omit unused built-in stages and place site-defined work centers between built-in steps.
 - `Molding`, `CNC Machining`, `Finishing`, `Quality Inspection` and site-defined work centers multiply per-part cycle time by work-order quantity.
-- `Debinding` and batch `Sintering` durations are per lot or batch. For continuous `Sintering`, each lot has its own full residence interval and no batch ID. A planner can pin a single lot. Continuous furnaces use approved recipes, minimum feed spacing, a maximum quantity inside the furnace, and a fully empty furnace before changing recipes or residence times. A compatible continuous option selects feasible dispatch (`HEURISTIC_CONTINUOUS_FURNACE`). Dispatch also tests a recipe-grouped sequence and selects it when its schedule improves the objective. The run records the winning policy and lists the configured continuous resources in `continuous_furnace_resource_ids`.
+- `Debinding` and batch `Sintering` durations are per lot or batch. For continuous `Sintering`, each lot has its own full residence interval and no batch ID. A planner can pin a single lot. Continuous furnaces use approved recipes, minimum feed spacing, a maximum quantity inside the furnace, and a fully empty furnace before changing recipes or residence times. CP-SAT plans continuous lines. Pins, locked work on a line, or too many candidate lots on one line move the run to dispatch (`HEURISTIC_CONTINUOUS_FURNACE`). Dispatch also tests a recipe-grouped sequence and selects it when its schedule improves the objective. The run records the winning policy and lists the configured continuous resources in `continuous_furnace_resource_ids`.
 - Furnace compatibility uses alloy and recipe permissions. Same alloy doesn't universally mean same approved production recipe.
 - Machine status, resource blackout windows, shared tooling and locked WIP can affect feasibility.
 - Solver granularity defaults to 15 minutes. Set `INDOFLOW_PLANNING_STEP_MINUTES` to `1` or `5` for finer steps. Run provenance includes `planning_step_minutes`. Scenario replay keeps the saved resolution and uses 15 minutes for older runs. Pins and freeze windows require a source schedule at the current resolution. The API represents timeline values as decimal hours, so one minute is `0.016666667`.
@@ -477,19 +480,19 @@ response reports the number of scored candidates and reserved operations in
 
 ## I. Example safe explanatory UI copy
 
-**Data provenance:** `Synthetic demonstration data — no live ERP or machine connection.`
+**Data provenance:** `Synthetic demo data · assumed values`
 
-**Reference:** `Illustrative FIFO-style reference schedule, not the plant's actual production plan.`
+**Reference:** `The FIFO reference is deliberately simple. It does not describe how any plant runs today.`
 
-**Proposed:** `Constraint-aware model-generated schedule. Review with planners before operational use.`
+**Proposed:** `Valid plan, not proven best`
 
-**Batch fill:** `Percent of modeled capacity occupied across scheduled sintering runs; does not measure furnace uptime.`
+**Furnace fill:** `Average fill 16.3% to 31.9%` (share of rated capacity in planned loads; it does not measure furnace use)
 
-**Largest queue:** `Highest current work-order count among modeled stages; not conclusive evidence of the system constraint.`
+**Largest queue:** `A long queue does not prove a bottleneck.`
 
-**Scenario:** `A modeled what-if analysis that does not modify source work orders.`
+**Scenario:** `See what a new order or a lost machine would do to the plan. This does not change factory data.`
 
-**Confidence:** `Results depend on synthetic input durations, compatibility rules and available machine data.`
+**Footer:** `Plans are model results for decision support. Scheduling never changes source work orders.`
 
 ## J. Audit limits
 
