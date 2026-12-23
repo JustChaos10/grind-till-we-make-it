@@ -12,7 +12,7 @@ import { compareSchedules, scheduleFingerprint } from './decisionSummaryData'
 import {
   firstOrder,
   firstOutage,
-  noPlanReason,
+  isNoPlan,
   orderProblems,
   outageProblems,
   scenarioHour,
@@ -123,7 +123,11 @@ export function useWorkbench() {
   const [scenarioRefusal, setScenarioRefusal] = useState<{
     message: string
     inputs?: ScenarioRequest
+    /** When the factory data it was planned on was loaded. */
+    dataLoaded: Date | null
   } | null>(null)
+  /** Which question the scenario lab shows. */
+  const [labTab, setLabTab] = useState<'date' | 'disruption'>('date')
   const [outageRows, setOutageRows] = useState<OutageDraft[]>([firstOutage])
   const [orderRows, setOrderRows] = useState<OrderDraft[]>([firstOrder])
   const nextScenarioRow = useRef(1)
@@ -587,6 +591,8 @@ export function useWorkbench() {
     ) {
       return
     }
+    // A saved scenario can be replayed from another page: show the tab its result lands on.
+    setLabTab('disruption')
     if (replayId) navigateTo('scenario')
     scheduleRequestInFlight.current = true
     const submittedSnapshot = snapshotRevision.current
@@ -686,8 +692,12 @@ export function useWorkbench() {
             .filter(Boolean)
             .join(' ') || 'Scenario validation failed.',
         )
-      } else if (e instanceof ApiError && noPlanReason(e.message)) {
-        setScenarioRefusal({ message: e.message, inputs: replayId ? undefined : submittedInputs })
+      } else if (e instanceof ApiError && isNoPlan(e.message)) {
+        setScenarioRefusal({
+          message: e.message,
+          inputs: replayId ? undefined : submittedInputs,
+          dataLoaded: lastUpdated,
+        })
         setScenarioAnnouncement('No complete plan is possible. The reason is shown below.')
       } else {
         setError(e instanceof Error ? e.message : 'Scenario simulation failed.')
@@ -760,6 +770,8 @@ export function useWorkbench() {
     optimizationFailed,
     scenarioFailed,
     scenarioRefusal,
+    labTab,
+    setLabTab,
     outageRows,
     setOutageRows,
     orderRows,

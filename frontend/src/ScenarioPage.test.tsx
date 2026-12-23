@@ -629,11 +629,40 @@ describe('scenario lab page', () => {
         name: 'With F-3 down, the open orders cannot all be finished.',
       }),
     ).toBeVisible()
-    expect(screen.getByText('No other machine can do this work.')).toBeVisible()
+    expect(screen.getByText('No other machine can do the Sintering step of WO-001.')).toBeVisible()
     expect(screen.getByText(/No active compatible resource for WO-001 at Sintering/)).toBeVisible()
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByRole('status', { name: 'Scenario run status' })).toHaveTextContent(
       'No complete plan is possible',
     )
+    // The answer belongs to the inputs and data it was run with.
+    expect(screen.queryByText('Inputs changed since this run')).toBeNull()
+    fireEvent.click(screen.getByRole('radio', { name: 'Set hours' }))
+    expect(screen.getByText('Inputs changed since this run')).toHaveAttribute('role', 'status')
+    fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
+    expect(
+      await screen.findByText(/refreshed since this run. Run the scenario again/),
+    ).toBeVisible()
+  })
+
+  it('does not blame the change when the open orders have no plan without it either', async () => {
+    stubSimulation(() =>
+      Response.json(
+        { detail: 'No active compatible resource for WO-001 at Debinding' },
+        { status: 422 },
+      ),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    openDisruption()
+    fireEvent.change(screen.getByLabelText('Machine unavailable'), { target: { value: 'F-3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
+    expect(
+      await screen.findByRole('heading', { name: 'The open orders cannot all be finished.' }),
+    ).toBeVisible()
+    expect(
+      screen.getByText('No available machine can do the Debinding step of WO-001.'),
+    ).toBeVisible()
+    expect(screen.getByText(/The change you entered is not the cause/)).toBeVisible()
   })
 })

@@ -104,13 +104,49 @@ export function describeScenario(
   }
 }
 
+const noMachine = /^No active compatible resource for (.+) at (.+)$/
+const lockedMachine = /^locked resource (.+) is unavailable for (.+) at .+$/
+const tooSmall = /^No compatible (debinding vessel can hold|furnace has capacity) /
+
 /** The planner found no way to make the plan at all. This is an answer, not a fault. */
-export function noPlanReason(message: string): 'no-machine' | 'too-small' | null {
-  if (/^No active compatible resource for |^locked resource .+ is unavailable for /.test(message))
-    return 'no-machine'
-  if (/^No compatible (debinding vessel can hold|furnace has capacity) /.test(message))
-    return 'too-small'
-  return null
+export const isNoPlan = (message: string) =>
+  [noMachine, lockedMachine, tooSmall].some((pattern) => pattern.test(message))
+
+/**
+ * Why no plan exists, in plain words, and whether the entered change can be the cause. The same
+ * message comes back when the open orders cannot be planned even without the change.
+ */
+export function explainNoPlan(
+  message: string,
+  inputs: ScenarioModifiers | undefined,
+  resources: Pick<Resource, 'id' | 'name' | 'stage'>[],
+) {
+  const down = inputs?.down_resource_ids ?? []
+  const larger = Boolean(
+    inputs &&
+    (inputs.demand_spike_pct > 0 || inputs.order_overrides?.some((row) => row.quantity != null)),
+  )
+  const locked = lockedMachine.exec(message)
+  if (locked) {
+    const name = resources.find((item) => item.id === locked[1])?.name ?? locked[1]
+    return {
+      text: `${locked[2]} must run on ${name}, which is not available.`,
+      fromChange: down.includes(locked[1]),
+    }
+  }
+  const missing = noMachine.exec(message)
+  if (missing) {
+    const [, order, stage] = missing
+    const outage = resources.some((item) => down.includes(item.id) && item.stage === stage)
+    return {
+      text: `No ${outage ? 'other' : 'available'} machine can do the ${stage} step of ${order}${larger ? ' at this quantity' : ''}.`,
+      fromChange: outage || larger,
+    }
+  }
+  return {
+    text: 'No available machine is large enough for this work.',
+    fromChange: down.length > 0 || larger,
+  }
 }
 
 export function outageProblems(

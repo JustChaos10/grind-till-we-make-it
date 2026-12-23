@@ -7,7 +7,6 @@ import {
   describeScenario,
   firstOrder,
   firstOutage,
-  noPlanReason,
   orderProblems,
   outageProblems,
   scenarioChangeLimit,
@@ -23,17 +22,9 @@ const tabs = [
   { id: 'date', label: 'Check a delivery date' },
   { id: 'disruption', label: 'Plan for a disruption' },
 ] as const
-type Tab = (typeof tabs)[number]['id']
 
 export function ScenarioPage({ w }: { w: Workbench }) {
-  const { readOnly, resources, orders, scenarioAnnouncement, busy, solving } = w
-  const [tab, setTab] = useState<Tab>('date')
-  const [lastBusy, setLastBusy] = useState<typeof busy>(null)
-  // A saved scenario can be replayed from another page: show the tab its result lands on.
-  if (busy !== lastBusy) {
-    setLastBusy(busy)
-    if (busy === 'simulate') setTab('disruption')
-  }
+  const { readOnly, resources, orders, scenarioAnnouncement, solving, labTab: tab, setLabTab } = w
 
   function moveTab(event: KeyboardEvent) {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key]
@@ -46,7 +37,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
             tabs[(tabs.findIndex((item) => item.id === tab) + step + tabs.length) % tabs.length]
     if (!next) return
     event.preventDefault()
-    setTab(next.id)
+    setLabTab(next.id)
     document.getElementById(`lab-tab-${next.id}`)?.focus()
   }
 
@@ -82,7 +73,7 @@ export function ScenarioPage({ w }: { w: Workbench }) {
             aria-selected={tab === id}
             aria-controls={`lab-panel-${id}`}
             tabIndex={tab === id ? 0 : -1}
-            onClick={() => setTab(id)}
+            onClick={() => setLabTab(id)}
           >
             {label}
           </button>
@@ -240,7 +231,6 @@ function Disruption({ w }: { w: Workbench }) {
     })
   const untouched =
     optionsInUse === 0 && !outageRows[0].machine && !orderRows[0].order && demand === 0
-  const refusalReason = scenarioRefusal && noPlanReason(scenarioRefusal.message)
 
   return (
     <>
@@ -442,13 +432,20 @@ function Disruption({ w }: { w: Workbench }) {
           IndoFlow plans the open orders twice, without and with the change, and compares the two.
         </SolveProgress>
       )}
-      {scenarioRefusal && refusalReason && !running ? (
+      {scenarioRefusal && !running ? (
         <ScenarioRefusal
           refusal={scenarioRefusal}
-          reason={refusalReason}
           resources={resources}
           orders={orders}
           planningStep={planningStep}
+          warning={
+            scenarioRefusal.dataLoaded !== w.lastUpdated
+              ? 'Factory data was refreshed since this run. Run the scenario again.'
+              : scenarioRefusal.inputs &&
+                  JSON.stringify(scenarioRefusal.inputs) !== JSON.stringify(scenarioInputs)
+                ? 'Inputs changed since this run'
+                : ''
+          }
         />
       ) : simulation ? (
         <ScenarioResults

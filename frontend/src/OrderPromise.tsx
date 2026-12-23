@@ -103,7 +103,8 @@ export function OrderPromise({
   const [plant, setPlant] = useState('')
   const [attempted, setAttempted] = useState(false)
   const [running, setRunning] = useState('')
-  const [rejected, setRejected] = useState<FieldErrors>({})
+  /** Fields the server refused, and the inputs it refused them for. */
+  const [rejected, setRejected] = useState<{ fields: FieldErrors; body: string } | null>(null)
   const [failure, setFailure] = useState('')
   const [announcement, setAnnouncement] = useState('')
   const [check, setCheck] = useState<{
@@ -118,13 +119,12 @@ export function OrderPromise({
   const problems: FieldErrors = {
     ...(!sku.trim() && { sku_code: 'Enter a part number.' }),
     ...(!(Number.isInteger(count) && count >= 1 && count <= 1_000_000) && {
-      quantity: 'Enter a whole number, 1 or more.',
+      quantity: 'Enter a whole number from 1 to 1,000,000.',
     }),
     ...(!(dueHour > 0 && dueHour <= 1000) && {
       requested_due_hours: 'Enter an hour above 0, up to 1,000.',
     }),
   }
-  const errors: FieldErrors = { ...(attempted ? problems : {}), ...rejected }
   const body = JSON.stringify({
     sku_code: sku.trim(),
     quantity: count,
@@ -132,10 +132,11 @@ export function OrderPromise({
     requested_due_hours: dueHour,
     ...(plant ? { plant } : {}),
   })
-  const edit = (field: FieldName, set: (value: string) => void) => (value: string) => {
-    set(value)
-    setRejected((current) => ({ ...current, [field]: undefined }))
+  const errors: FieldErrors = {
+    ...(attempted ? problems : {}),
+    ...(rejected?.body === body ? rejected.fields : {}),
   }
+  const days = hourNumber(dueHour / 24)
   const noteId = (id: string, field: FieldName, hasHelp = false) => ({
     'aria-invalid': Boolean(errors[field]),
     'aria-describedby': errors[field] || hasHelp ? `${id}-note` : undefined,
@@ -151,7 +152,7 @@ export function OrderPromise({
     setRunning(`${count.toLocaleString()} of ${sku.trim()} by hour ${hourNumber(dueHour)}`)
     setAnnouncement('Checking the date.')
     setFailure('')
-    setRejected({})
+    setRejected(null)
     onSolving?.(true)
     try {
       const result = await api<DateCheck>('/api/schedule/promise', { method: 'POST', body })
@@ -159,7 +160,7 @@ export function OrderPromise({
       setAnnouncement('Date check complete. The result is below.')
     } catch (error) {
       const { fields, message } = readFailure(error, sku.trim())
-      setRejected(fields)
+      setRejected({ fields, body })
       setFailure(message)
       setAnnouncement(message ? '' : 'The check did not run. Correct the marked field.')
     } finally {
@@ -197,7 +198,7 @@ export function OrderPromise({
               autoComplete="off"
               placeholder={skus[0] && `For example ${skus[0]}`}
               value={sku}
-              onChange={(event) => edit('sku_code', setSku)(event.target.value)}
+              onChange={(event) => setSku(event.target.value)}
               required
               {...noteId('order-promise-sku', 'sku_code')}
             />
@@ -215,7 +216,7 @@ export function OrderPromise({
               inputMode="numeric"
               autoComplete="off"
               value={quantity}
-              onChange={(event) => edit('quantity', setQuantity)(event.target.value)}
+              onChange={(event) => setQuantity(event.target.value)}
               required
               {...noteId('order-promise-quantity', 'quantity')}
             />
@@ -226,7 +227,7 @@ export function OrderPromise({
                 id="order-promise-priority"
                 name="priority"
                 value={priority}
-                onChange={(event) => edit('priority', setPriority)(event.target.value)}
+                onChange={(event) => setPriority(event.target.value)}
                 {...noteId('order-promise-priority', 'priority')}
               >
                 {[1, 2, 3, 4, 5].map((value) => (
@@ -244,7 +245,7 @@ export function OrderPromise({
             label="Needed by hour"
             help={
               due && !problems.requested_due_hours
-                ? `${hourNumber(dueHour / 24)} days after the plan starts`
+                ? `${days} ${days === '1' ? 'day' : 'days'} after the plan starts`
                 : 'Hours after the plan starts'
             }
             error={errors.requested_due_hours}
@@ -256,7 +257,7 @@ export function OrderPromise({
               inputMode="decimal"
               autoComplete="off"
               value={due}
-              onChange={(event) => edit('requested_due_hours', setDue)(event.target.value)}
+              onChange={(event) => setDue(event.target.value)}
               required
               {...noteId('order-promise-due', 'requested_due_hours', true)}
             />
@@ -267,7 +268,7 @@ export function OrderPromise({
                 id="order-promise-plant"
                 name="plant"
                 value={plant}
-                onChange={(event) => edit('plant', setPlant)(event.target.value)}
+                onChange={(event) => setPlant(event.target.value)}
                 {...noteId('order-promise-plant', 'plant')}
               >
                 <option value="">Automatic</option>
@@ -356,6 +357,19 @@ function DateResult({
   const stillLate = existing.delayed.filter(
     (row) => !row.becomes_late && row.after_completion_hours > row.due_date_hours,
   ).length
+  // The checked order runs at one plant, so moves at another plant need an explanation.
+  const elsewhere = existing.delayed.flatMap((row) => {
+    const plant = plantOf.get(row.work_order_id)
+    return plant && plant !== result.plant ? [plant] : []
+  })
+  const noise =
+    (elsewhere.length > 0 || result.search_noise_possible) &&
+    (elsewhere.length > 0
+      ? `${elsewhere.length} of these ${elsewhere.length === 1 ? 'is' : 'are'} at ${[...new Set(elsewhere)].sort().join(' and ')}, where this order would not run. `
+      : '') +
+      (result.search_noise_possible
+        ? 'The two plans come from separate searches that stopped before proving a best plan, so some moves can come from the search, not from this order.'
+        : 'Each plan is searched separately, so some moves can come from the search.')
   const operations = Array.isArray(result.operations) ? result.operations : []
   const limitations = Array.isArray(result.limitations) ? result.limitations : []
   return (
@@ -396,7 +410,7 @@ function DateResult({
       )}
       <div className="tile-row">
         <Tile
-          label={measureNames.late_orders}
+          label="Open orders that are late"
           from={existing.late_before}
           value={existing.late_after}
           note={`${existing.newly_late} newly late, ${recovered} no longer late`}
@@ -438,6 +452,12 @@ function DateResult({
               </p>
             </div>
           </div>
+          {noise && (
+            <p className="lab-note">
+              <Info size={16} aria-hidden="true" />
+              <span>{noise}</span>
+            </p>
+          )}
           <OrderImpactTable
             label="Orders delayed by this order"
             caption="Open orders that finish later if this order is added"
@@ -456,12 +476,11 @@ function DateResult({
           />
         </section>
       )}
-      {(result.search_noise_possible || result.reproducible != null) && (
+      {((noise && listed === 0) || result.reproducible != null) && (
         <p className="lab-note">
           <Info size={16} aria-hidden="true" />
           <span>
-            {result.search_noise_possible &&
-              'The two plans come from separate searches that stopped before proving a best plan, so some of these moves can come from the search, not from this order. '}
+            {listed === 0 && noise && `${noise} `}
             {result.reproducible === true &&
               'The same inputs and factory data give the same answer again.'}
             {result.reproducible === false &&
@@ -516,6 +535,10 @@ function DateResult({
               {result.validation_passed
                 ? 'A separate check confirmed that the plan follows the modeled machine, sequence and calendar rules.'
                 : 'No separate check of the plan was recorded.'}
+            </li>
+            <li>
+              The measures above count the orders that were already open, not the checked order.
+              Orders on hold are not planned or counted.
             </li>
             <li>Hours are counted from the start of the plan. Nothing is saved.</li>
             {result.dataset_type === 'synthetic' && <li>Based on synthetic demo data.</li>}

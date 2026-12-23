@@ -136,6 +136,7 @@
 }
 .disruption-form > .primary-button {
   min-width: 124px;
+  min-height: 46px;
   margin-top: 26px;
 }
 .range-input {
@@ -339,7 +340,8 @@
 .order-impact-narrow {
   display: none;
 }
-.order-impact-after {
+.order-impact-after,
+.order-impact-length {
   white-space: nowrap;
 }
 @media (max-width: 1100px) {

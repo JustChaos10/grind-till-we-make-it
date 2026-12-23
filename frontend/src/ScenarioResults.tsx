@@ -7,7 +7,7 @@ import { atHour, hourNumber, hours, measureNames, plural, solverStatusLabel } fr
 import { Gantt } from './Gantt'
 import { OrderImpactTable, type OrderImpact } from './OrderImpact'
 import { PlanningClock } from './PlanningClock'
-import { describeScenario } from './scenarioDrafts'
+import { describeScenario, explainNoPlan } from './scenarioDrafts'
 import { scheduleEndHour } from './scheduleRange'
 import { Tile } from './ui'
 import type { Metrics, PlanningStep, Resource, ScenarioResponse, WorkOrder } from './types'
@@ -64,39 +64,40 @@ export function ScenarioRefusal({
   resources,
   orders,
   planningStep,
-  reason,
+  warning,
 }: {
   refusal: NonNullable<Workbench['scenarioRefusal']>
   resources: Resource[]
   orders: WorkOrder[]
   planningStep: PlanningStep
-  reason: 'no-machine' | 'too-small'
+  warning: string
 }) {
-  const asked = refusal.inputs && describeScenario(refusal.inputs, resources, orders, planningStep)
+  const { inputs, message } = refusal
+  const asked = inputs && describeScenario(inputs, resources, orders, planningStep)
+  const { text, fromChange } = explainNoPlan(message, inputs, resources)
   return (
     <section className="lab-result" aria-labelledby="scenario-refusal">
-      {asked && (
-        <div className="lab-asked">
-          <span>{asked.line}</span>
-        </div>
-      )}
+      <div className="lab-asked">
+        {asked && <span>{asked.line}</span>}
+        <span className="lab-stale" role="status">
+          {warning}
+        </span>
+      </div>
       <h2 className="lab-verdict" id="scenario-refusal">
-        {asked ? `${asked.lead}, the` : 'The'} open orders cannot all be finished.
+        {asked && fromChange ? `${asked.lead}, the` : 'The'} open orders cannot all be finished.
       </h2>
-      <p className="lab-cost">
-        {reason === 'no-machine'
-          ? 'No other machine can do this work.'
-          : 'No available machine is large enough for this work.'}
-      </p>
+      <p className="lab-cost">{text}</p>
       <div className="panel lab-reason">
-        <p>
-          <b>Reason from the planner:</b> {refusal.message}.
-        </p>
         <p>
           Planning stops at the first order that has no machine, so other orders can be affected
           too.
-          {Boolean(refusal.inputs?.down_resource_ids.length) &&
-            ' To see how long the plan can go without this machine, choose “Set hours” and run again.'}
+          {inputs && !fromChange && ' The change you entered is not the cause: check the machines.'}
+          {fromChange &&
+            Boolean(inputs?.down_resource_ids.length) &&
+            ' To see what a shorter stop would do, choose “Set hours” and run again.'}
+        </p>
+        <p>
+          <b>Planning message:</b> {message}.
         </p>
       </div>
     </section>
@@ -140,6 +141,7 @@ export function ScenarioResults({
   const recovered = impact.filter((row) => row.late_before && !row.late_scenario).length
   const others = impact.filter((row) => row.late_before === row.late_scenario)
   const moved = others.filter((row) => Math.abs(row.completion_delta_hours) > EPSILON).length
+  const anyMove = impact.some((row) => Math.abs(row.completion_delta_hours) > EPSILON)
   const lateChange = change(before.late_orders, after.late_orders)
   const outageOnly =
     inputs.down_resource_ids.length + (inputs.resource_outages?.length ?? 0) > 0 &&
@@ -303,7 +305,7 @@ export function ScenarioResults({
           label={measureNames.weighted_tardiness_hours}
           from={hourNumber(before.weighted_tardiness_hours)}
           value={hourNumber(after.weighted_tardiness_hours)}
-          unit="h"
+          unit={after.weighted_tardiness_hours == null ? undefined : 'h'}
           {...changeTile(
             change(before.weighted_tardiness_hours, after.weighted_tardiness_hours),
             'more',
@@ -316,7 +318,7 @@ export function ScenarioResults({
           label={measureNames.makespan_hours}
           from={hourNumber(before.makespan_hours)}
           value={hourNumber(after.makespan_hours)}
-          unit="h"
+          unit={after.makespan_hours == null ? undefined : 'h'}
           {...changeTile(
             change(before.makespan_hours, after.makespan_hours),
             'later',
@@ -341,13 +343,13 @@ export function ScenarioResults({
             </p>
           </div>
         </div>
-        {elsewhere.length > 0 && (
+        {(elsewhere.length > 0 || (!proven && anyMove)) && (
           <p className="lab-note">
             <Info size={16} aria-hidden="true" />
             <span>
-              {elsewhere.length} of these {elsewhere.length === 1 ? 'is' : 'are'} at{' '}
-              {elsewherePlants}, where nothing was changed. Each plan is searched separately, so
-              some moves can come from the search.
+              {elsewhere.length > 0 &&
+                `${elsewhere.length} of these ${elsewhere.length === 1 ? 'is' : 'are'} at ${elsewherePlants}, where nothing was changed. `}
+              Each plan is searched separately, so some moves can come from the search.
             </span>
           </p>
         )}
@@ -473,7 +475,7 @@ export function ScenarioResults({
           <ul className="lab-facts">
             <li>
               IndoFlow planned the same open orders twice, without and with this change. Source work
-              orders were not changed.
+              orders were not changed. Orders on hold are not planned or counted.
             </li>
             {provenance && (
               <>

@@ -104,7 +104,7 @@ it('checks a delivery date and lists the orders it delays', async () => {
     screen.getByText('20 of SKU-1 · Priority 5 · Needed by hour 48 · Plant-A'),
   ).toBeInTheDocument()
   expect(screen.getByText('The cost: 1 open order would become late.')).toBeInTheDocument()
-  expect(screen.getByText('Late orders').parentElement).toHaveTextContent('12 to 13')
+  expect(screen.getByText('Open orders that are late').parentElement).toHaveTextContent('12 to 13')
   expect(screen.getByText('1 newly late, 0 no longer late')).toBeInTheDocument()
   expect(screen.getByText('1 newly late, 0 still late, 0 still on time.')).toBeInTheDocument()
   expect(screen.getByText(/planned as 2 lots: 1 of 12 and 1 of 8 parts/)).toBeInTheDocument()
@@ -116,6 +116,10 @@ it('checks a delivery date and lists the orders it delays', async () => {
   expect(within(row).getByText('6 h')).toBeInTheDocument()
   expect(within(row).getByRole('cell', { name: 'Plant-B' })).toBeInTheDocument()
   expect(screen.getByText(/stopped before proving a best plan/)).toBeInTheDocument()
+  // The order at Plant-B moved although the checked order runs at Plant-A.
+  expect(
+    screen.getByText(/^1 of these is at Plant-B, where this order would not run\./),
+  ).toBeInTheDocument()
   expect(screen.getByText(/not a price quote or a promise/)).toBeInTheDocument()
   expect(screen.getByText(/synthetic demo data/)).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Check date' })).toBeEnabled()
@@ -199,7 +203,7 @@ it('puts a rejected part, plant or value next to its field', async () => {
   const part = screen.getByLabelText('Part number')
   await vi.waitFor(() => expect(part).toHaveAccessibleDescription(/has no part number SKU-1/))
   expect(part).not.toHaveAccessibleDescription(/API/)
-  fireEvent.change(part, { target: { value: 'SKU-1 ' } })
+  fireEvent.change(part, { target: { value: 'SKU-2' } })
   expect(part).toHaveAttribute('aria-invalid', 'false')
   fireEvent.click(button)
   await vi.waitFor(() =>
@@ -210,6 +214,26 @@ it('puts a rejected part, plant or value next to its field', async () => {
     expect(screen.getByLabelText('Quantity')).toHaveAccessibleDescription(/at least 1/),
   )
   expect(screen.queryByRole('alert')).toBeNull()
+})
+
+it('does not mark a value that was changed while its check was running', async () => {
+  let refuse!: (error: Error) => void
+  vi.mocked(api).mockReturnValueOnce(new Promise((_, reject) => (refuse = reject)))
+  render(<OrderPromise orders={openOrders} plants={[]} />)
+  fillDateForm()
+  fireEvent.click(screen.getByRole('button', { name: 'Check date' }))
+  const part = screen.getByLabelText('Part number')
+  fireEvent.change(part, { target: { value: 'SKU-2' } })
+  refuse(new ApiError("Unknown sku_code 'SKU-1'. Use a registered part.", ''))
+  await vi.waitFor(() => expect(screen.getByRole('button', { name: 'Check date' })).toBeEnabled())
+  expect(part).toHaveAttribute('aria-invalid', 'false')
+  expect(screen.getByText(/The check did not run/)).toBeInTheDocument()
+})
+
+it('counts one day as one day', () => {
+  render(<OrderPromise orders={openOrders} plants={[]} />)
+  fireEvent.change(screen.getByLabelText('Needed by hour'), { target: { value: '24' } })
+  expect(screen.getByText('1 day after the plan starts')).toBeInTheDocument()
 })
 
 const objectives: ObjectiveComparisonResponse = {

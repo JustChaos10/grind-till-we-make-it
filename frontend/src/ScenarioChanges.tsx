@@ -200,7 +200,7 @@ export function OrderRow({
       <p className="field-help" id={id + '-help'}>
         {row.override
           ? 'Planned with your own values, below.'
-          : 'Moves it to priority 5, due by hour 24.'}
+          : 'Moves one order to priority 5, due by hour 24.'}
       </p>
       {selectionError && (
         <p className="field-error" id={id + '-error'}>

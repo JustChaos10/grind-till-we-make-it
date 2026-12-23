@@ -75,7 +75,9 @@ export function OrderImpactTable({
               row.dueBefore != null && row.dueBefore !== row.due
                 ? `${hourNumber(row.dueBefore)} → ${hourNumber(row.due)}`
                 : hourNumber(row.due)
-            const length = hours(Math.abs(row.after - row.before))
+            const length = (
+              <span className="order-impact-length">{hours(Math.abs(row.after - row.before))}</span>
+            )
             return (
               <tr key={row.id}>
                 <th scope="row">
@@ -94,11 +96,14 @@ export function OrderImpactTable({
                   </span>
                 </td>
                 <td className="numeric">
-                  {unchanged(row)
-                    ? 'No change'
-                    : laterOnly
-                      ? length
-                      : `${length} ${row.after > row.before ? 'later' : 'earlier'}`}
+                  {unchanged(row) ? (
+                    'No change'
+                  ) : (
+                    <>
+                      {length}
+                      {!laterOnly && (row.after > row.before ? ' later' : ' earlier')}
+                    </>
+                  )}
                 </td>
                 <td>
                   <Chip tone={tone}>{result}</Chip>

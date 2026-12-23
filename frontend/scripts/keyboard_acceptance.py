@@ -75,8 +75,12 @@ with sync_playwright() as playwright:
     page.keyboard.press('Enter')
     expect(page.get_by_role('heading', name='Scenario lab', exact=True)).to_be_focused()
     expect(scenario_nav).to_have_attribute("aria-current", "page")
+    tab_to(page, page.get_by_role('tab', name='Check a delivery date'))
+    page.keyboard.press('ArrowRight')
+    expect(page.get_by_role('tab', name='Plan for a disruption')).to_be_focused()
+    expect(page.get_by_role('tabpanel', name='Plan for a disruption')).to_be_visible()
     if os.environ.get('INDOFLOW_FORCED_COLORS') == 'active':
-        for label in ('Machine unavailable', 'Priority rush order'):
+        for label in ('Machine unavailable', 'Rush order'):
             control = page.get_by_label(label)
             tab_to(page, control)
             wrapper = control.locator('..')

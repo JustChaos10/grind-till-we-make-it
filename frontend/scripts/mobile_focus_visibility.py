@@ -32,7 +32,9 @@ scenario = dict(scenario_inputs=dict(down_resource_ids=['res-1'], rush_order_ids
         due_date_hours=24, completion_hours=30, delay_hours=6, priority=2,
         explanation='Synthetic capacity constraint') for i in range(1, 31)], gantt=[operation])
 responses = {'/api/flow-board': board, '/api/catalog': catalog,
+    '/api/factory/metadata': dict(dataset_type='synthetic', dataset_id='fixture', has_orders=True, seed_safe=False),
     '/api/schedule/optimize': optimize, '/api/schedule/simulate': scenario}
+responses['/api/schedules/test-1/decisions'] = {'schedule_version_id': 'test-1', 'decisions': []}
 
 
 def tab_to(page, target):
@@ -73,11 +75,12 @@ with sync_playwright() as playwright:
                     'Optimization complete. Results are available below.')
             else:
                 page.get_by_role('button', name='Scenario lab').click()
-                for label in ('Machine unavailable', 'Priority rush order'):
+                page.get_by_role('tab', name='Plan for a disruption').click()
+                for label in ('Machine unavailable', 'Rush order'):
                     box = page.get_by_label(label).bounding_box()
                     assert box and box['height'] >= 44, f'{label}: touch target {box}'
                 page.get_by_label('Machine unavailable').select_option('res-1')
-                page.get_by_label('Priority rush order').select_option('wo-1')
+                page.get_by_label('Rush order').select_option('wo-1')
                 page.get_by_role('button', name='Run scenario').click()
                 expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
             filters = page.locator('.gantt-controls')

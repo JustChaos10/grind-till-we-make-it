@@ -81,8 +81,10 @@ with sync_playwright() as p:
     expect(empty_page.get_by_role('heading', name='No work orders to schedule')).to_be_visible()
     failures += check('Empty Schedule optimizer', empty_page.locator('.empty-run'))
     empty_page.get_by_role('button', name='Scenario lab').click()
+    failures += check('Empty date check', empty_page.locator('#lab-panel-date'))
+    empty_page.get_by_role('tab', name='Plan for a disruption').click()
     expect(empty_page.get_by_text('No schedulable work orders are available.')).to_be_visible()
-    failures += check('Empty Scenario lab', empty_page.locator('.scenario-layout'))
+    failures += check('Empty Scenario lab', empty_page.locator('#lab-panel-disruption'))
     empty_page.close()
 
     page = browser.new_page(viewport={
@@ -138,28 +140,31 @@ with sync_playwright() as p:
     failures += check('Stale optimization result', page.get_by_text('The latest optimization failed. Showing the last successful result.'))
     fail_path = ''
     page.get_by_role('button', name='Scenario lab').click()
+    page.get_by_role('tab', name='Plan for a disruption').click()
     run_scenario = page.get_by_role('button', name='Run scenario', exact=True)
     run_scenario.hover()
     failures += check('Scenario control hover', run_scenario)
     page.get_by_role('button', name='Run scenario').click()
     expect(page.get_by_role('status', name='Scenario run status')).to_have_text('Simulation complete. Results are available below.')
+    for summary in page.locator('.lab-disclosures:visible summary').all():
+        summary.click()
     failures += check('Scenario results', page.locator('body'))
-    failures += check('Submitted scenario inputs', page.get_by_text('Submitted inputs:', exact=False))
+    failures += check('Submitted scenario inputs', page.get_by_text('Inputs entered:', exact=False))
     failures += check('Scenario late-order explanations', page.get_by_role('region', name='Scenario late-order explanations'))
     fail_path = '/api/schedule/simulate'
     page.get_by_role('button', name='Run scenario').click()
     failures += check('Scenario failure alert', page.get_by_role('alert'))
     page.get_by_role('button', name='Dismiss').click()
-    failures += check('Stale scenario result', page.get_by_text('The latest simulation failed. Showing the last successful result.'))
+    failures += check('Stale scenario result', page.get_by_text('The latest run failed. Showing the last successful result.'))
     fail_path = 'validation'
     page.get_by_role('button', name='Run scenario').click()
     validation_alert = page.get_by_role('alert')
     expect(validation_alert).to_contain_text('Check the highlighted scenario inputs.')
     expect(validation_alert).not_to_contain_text('down_resource_ids')
-    for control_name in ('Machine unavailable', 'Priority rush order', 'Increase quantities in this model'):
+    for control_name in ('Machine unavailable', 'Rush order', 'More demand'):
         control = page.get_by_label(control_name, exact=True)
         expect(control).to_have_attribute('aria-invalid', 'true')
-    failures += check('Scenario field validation errors', page.locator('.scenario-controls'))
+    failures += check('Scenario field validation errors', page.locator('.disruption-form'))
     for selector in ('[id^="machine-down-"]', '[id^="rush-order-"]'):
         control = page.locator(selector).first
         border = control.locator('..').evaluate("e => getComputedStyle(e).borderTopWidth")
@@ -173,7 +178,7 @@ with sync_playwright() as p:
         border = control.locator('..').evaluate("e => getComputedStyle(e).borderTopWidth")
         if border != '1px':
             raise AssertionError(f'{selector}: expected the normal border after correction, got {border}')
-    slider = page.get_by_label('Increase quantities in this model', exact=True)
+    slider = page.get_by_label('More demand', exact=True)
     slider.fill('25')
     expect(slider).to_have_attribute('aria-invalid', 'false')
     browser.close()
