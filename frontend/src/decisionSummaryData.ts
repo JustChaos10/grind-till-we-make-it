@@ -2,13 +2,16 @@
  * Pure derivations for the Decision Summary. Every value comes from an API
  * response or the catalog; nothing here estimates or invents a cause.
  */
+import { hourNumber, hours, measureNames, plural, solverStatusLabel } from './format'
 import type {
+  CompareMetrics,
   DueDateImpact,
   LateOrder,
   Metrics,
   ScenarioModifiers,
   ScheduledOperation,
   SolverProvenance,
+  TransportCheck,
   ValidationReceipt,
 } from './types'
 
@@ -25,7 +28,7 @@ export type TradeoffRow = {
   note?: string
 }
 
-/** Lower is better for every listed metric except throughput and batch fill. */
+/** Lower is better for every listed measure except orders completed and furnace fill. */
 const HIGHER_IS_BETTER = new Set(['throughput', 'furnace_batch_efficiency_pct'])
 const EPSILON = 1e-6
 
@@ -62,30 +65,158 @@ function row(
   }
 }
 
+/** A plan without furnace loads reports a fill of zero, which would read as empty furnaces. */
+export const furnaceFill = (metrics: CompareMetrics) =>
+  metrics.furnace_runs === 0 ? null : (metrics.furnace_batch_efficiency_pct ?? null)
+
 export function tradeoffRows(before: Metrics, after: Metrics): TradeoffRow[] {
-  const rows = [
-    row('late_orders', 'Late orders (projected)', 'orders', before, after),
+  const horizon = before.throughput_horizon_hours
+  return [
+    row('late_orders', measureNames.late_orders, 'orders', before, after),
     row(
       'weighted_tardiness_hours',
-      'Priority-weighted late hours (model)',
+      measureNames.weighted_tardiness_hours,
       'h',
       before,
       after,
-      'Sum of hours late × order priority. This is the lateness term the solver minimizes.',
+      'Each order’s late hours times its priority, added up.',
     ),
-    row('makespan_hours', 'Schedule span', 'h', before, after),
-    row('avg_wip_age_hours', 'Modeled WIP age through completion', 'h', before, after),
-    row('furnace_batch_efficiency_pct', 'Furnace batch fill (model)', '%', before, after),
+    row('furnace_runs', measureNames.furnace_runs, 'loads', before, after),
+    row(
+      'furnace_batch_efficiency_pct',
+      measureNames.furnace_batch_efficiency_pct,
+      '%',
+      { ...before, furnace_batch_efficiency_pct: furnaceFill(before) as number },
+      { ...after, furnace_batch_efficiency_pct: furnaceFill(after) as number },
+      'Planned load as a share of furnace capacity. Not measured utilization.',
+    ),
+    row('makespan_hours', measureNames.makespan_hours, 'h', before, after),
+    // Only comparable when both plans count completions over the same hours.
+    ...(horizon != null && horizon === after.throughput_horizon_hours
+      ? [
+          row(
+            'throughput',
+            `${measureNames.throughput} within ${horizon} h`,
+            'orders',
+            before,
+            after,
+          ),
+        ]
+      : []),
+    row(
+      'avg_wip_age_hours',
+      measureNames.avg_wip_age_hours,
+      'h',
+      before,
+      after,
+      'Age so far plus the planned time until the order finishes.',
+    ),
   ]
-  const horizon = before.throughput_horizon_hours
-  if (horizon != null && horizon === after.throughput_horizon_hours) {
-    rows.splice(
-      3,
-      0,
-      row('throughput', `Orders completed within ${horizon} h`, 'orders', before, after),
-    )
+}
+
+/** A change with its sign and unit: "−1 order", "+15.6 points". */
+export function changeAmount({ delta, unit }: TradeoffRow): string {
+  const amount = hourNumber(Math.abs(delta ?? 0))
+  const words =
+    unit === '%' ? 'points' : unit !== 'h' && amount === '1' ? unit.replace(/s$/, '') : unit
+  return `${(delta ?? 0) > 0 ? '+' : '−'}${amount} ${words}`
+}
+
+/** The answer in one or two sentences, from the late-order counts alone. */
+export function planVerdict(before: Metrics, after: Metrics): string {
+  const reference = before.late_orders as number | null | undefined
+  const proposed = after.late_orders as number | null | undefined
+  if (reference == null || proposed == null) return 'Late orders were not reported for both plans.'
+  if (reference === proposed)
+    return proposed === 0
+      ? 'Neither plan has late orders.'
+      : `Both plans have ${plural(proposed, 'late order')}.`
+  return `The proposed plan has ${proposed === 0 ? 'no late orders' : plural(proposed, 'late order')}. The FIFO reference has ${reference === 0 ? 'none' : reference}.`
+}
+
+export const joinWords = (parts: string[]) =>
+  parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
+
+/** What the proposed plan gives up, or null when a missing measure leaves that unknown. */
+export function planCosts(before: Metrics, after: Metrics): string | null {
+  const rows = tradeoffRows(before, after)
+  const phrases: Record<string, (amount: number) => string> = {
+    late_orders: (n) => `${plural(n, 'more order is', 'more orders are')} late`,
+    weighted_tardiness_hours: (n) => `priority-weighted late hours rise by ${hours(n)}`,
+    furnace_runs: (n) => `it runs ${plural(n, 'more furnace load')}`,
+    furnace_batch_efficiency_pct: (n) => `average furnace fill drops by ${hourNumber(n)} points`,
+    makespan_hours: (n) => `the last order finishes ${hours(n)} later`,
+    throughput: (n) =>
+      `${plural(n, 'fewer order finishes', 'fewer orders finish')} within ${before.throughput_horizon_hours} h`,
+    avg_wip_age_hours: (n) => `orders are ${hours(n)} older on average when they finish`,
   }
-  return rows
+  const costs = rows
+    .filter((item) => item.direction === 'worse')
+    .map((item) => phrases[item.id](Math.abs(item.delta ?? 0)))
+  if (costs.length > 0) return `The cost: ${joinWords(costs)}.`
+  return rows.some((item) => item.direction === 'unavailable')
+    ? null
+    : 'No measure below is worse than in the FIFO reference.'
+}
+
+export type LatenessChange = {
+  work_order_id: string
+  wo_number: string
+  priority: number
+  /** Hours late in each plan; null means on time. */
+  before: number | null
+  after: number | null
+  change: 'becomes' | 'still' | 'recovers'
+}
+
+/** Every order that is late in either plan: newly late first, then by priority and hours late. */
+export function latenessChanges(before: LateOrder[], after: LateOrder[]): LatenessChange[] {
+  const lateBefore = new Map(before.map((order) => [order.work_order_id, order]))
+  const lateAfter = new Map(after.map((order) => [order.work_order_id, order]))
+  const rank = { becomes: 0, still: 1, recovers: 2 }
+  return [...new Map([...lateBefore, ...lateAfter]).values()]
+    .map((order): LatenessChange => {
+      const was = lateBefore.get(order.work_order_id)
+      const is = lateAfter.get(order.work_order_id)
+      return {
+        work_order_id: order.work_order_id,
+        wo_number: order.wo_number,
+        priority: order.priority,
+        before: was?.delay_hours ?? null,
+        after: is?.delay_hours ?? null,
+        change: !was ? 'becomes' : is ? 'still' : 'recovers',
+      }
+    })
+    .sort(
+      (a, b) =>
+        rank[a.change] - rank[b.change] ||
+        b.priority - a.priority ||
+        (b.after ?? b.before ?? 0) - (a.after ?? a.before ?? 0) ||
+        a.wo_number.localeCompare(b.wo_number),
+    )
+}
+
+export function lateHoursByPriority(changes: LatenessChange[]) {
+  const byPriority = new Map<
+    number,
+    { before: { orders: number; hours: number }; after: { orders: number; hours: number } }
+  >()
+  for (const change of changes) {
+    const totals = byPriority.get(change.priority) ?? {
+      before: { orders: 0, hours: 0 },
+      after: { orders: 0, hours: 0 },
+    }
+    for (const plan of ['before', 'after'] as const) {
+      const late = change[plan]
+      if (late == null) continue
+      totals[plan].orders += 1
+      totals[plan].hours += late
+    }
+    byPriority.set(change.priority, totals)
+  }
+  return [...byPriority]
+    .map(([priority, totals]) => ({ priority, ...totals }))
+    .sort((a, b) => b.priority - a.priority)
 }
 
 const pct = (before: number, after: number) => Math.round((Math.abs(after - before) / before) * 100)
@@ -236,53 +367,70 @@ export function scheduleFingerprint(operations: ScheduledOperation[]): string {
 
 export type MethodNote = { title: string; detail: string; caution: boolean }
 
-const HEURISTIC_REASONS: Record<string, string> = {
-  HEURISTIC_SCALE_FALLBACK:
-    'This workload exceeded the exact model budget, so a rule-based dispatch built the plan.',
-  HEURISTIC_CONTINUOUS_FURNACE:
-    'Continuous furnace lanes are scheduled by a rule-based dispatch, not the exact model.',
-  HEURISTIC_FALLBACK:
-    'The exact model found no plan within its time limit, so its greedy starting plan is shown.',
+/** Why dispatch rules, not the exact solver, built this plan. */
+function dispatchReason(provenance: SolverProvenance): string {
+  if (provenance.solver_status === 'HEURISTIC_CONTINUOUS_FURNACE')
+    return 'Dispatch rules built this plan because it uses continuous furnaces. The exact solver was not run.'
+  if (provenance.solver_status === 'HEURISTIC_SCALE_FALLBACK')
+    return provenance.operation_pins
+      ? 'Dispatch rules built this plan. The exact solver was not run, because of the size of the workload or the steps kept from a saved plan.'
+      : 'Dispatch rules built this plan because the workload is above the exact solver’s size limit.'
+  if (provenance.solver_status === 'HEURISTIC_FALLBACK')
+    return provenance.cp_sat_status === 'FEASIBLE' || provenance.cp_sat_status === 'OPTIMAL'
+      ? 'Dispatch rules built this plan. The exact solver also returned one, but it scored worse or did not pass the independent checks.'
+      : 'Dispatch rules built this plan because the exact solver found none within its search limit.'
+  return 'Dispatch rules built this plan.'
 }
-
-const HEURISTIC_GREEDY_BATCHING = new Set([
-  'HEURISTIC_SCALE_FALLBACK',
-  'HEURISTIC_CONTINUOUS_FURNACE',
-])
 
 export function methodNote(provenance: SolverProvenance | undefined): MethodNote | null {
   if (!provenance) return null
-  const seconds =
-    provenance.solve_elapsed_ms != null
-      ? ` in ${(provenance.solve_elapsed_ms / 1000).toFixed(1)} s`
-      : ''
-  if (provenance.method === 'CP_SAT') {
-    if (provenance.cp_sat_status === 'OPTIMAL' || provenance.solver_status === 'OPTIMAL') {
-      return {
-        title: 'Exact solver (CP-SAT): proven optimal for this model',
-        detail: `No better plan exists under the modeled constraints and objective. Solved${seconds}.`,
-        caution: false,
-      }
-    }
-    const gap = provenance.optimality_gap_pct
+  const title = solverStatusLabel(provenance.solver_status)
+  if (provenance.solver_status === 'OPTIMAL')
     return {
-      title: 'Exact solver (CP-SAT): feasible, not proven optimal',
-      detail:
-        `The search stopped at its time limit${seconds}.` +
-        (gap != null
-          ? ` The best possible plan could score up to ${Math.round(gap)}% better under this objective.`
-          : ''),
-      caution: true,
+      title,
+      detail: 'The solver proved that no valid plan in this model scores better on this goal.',
+      caution: false,
     }
-  }
-  return {
-    title: 'Dispatch heuristic: feasible and checked, not proven near-optimal',
-    detail:
-      (HEURISTIC_REASONS[provenance.solver_status] ?? 'A rule-based method built the plan.') +
-      (HEURISTIC_GREEDY_BATCHING.has(provenance.solver_status)
-        ? ' It shares a furnace run only among lots ready before the run starts; it does not hold a furnace to fill a batch.'
-        : ''),
-    caution: true,
+  // With a proven limit the distance is known (see scoreNote), so only "best" stays unproven.
+  const unproven =
+    provenance.optimality_gap_pct == null
+      ? 'The solver has not proven how close this plan is to the best possible one.'
+      : 'The solver has not proven that this is the best possible plan.'
+  return provenance.method === 'HEURISTIC'
+    ? { title, detail: `${dispatchReason(provenance)} ${unproven}`, caution: true }
+    : { title, detail: unproven, caution: false }
+}
+
+/** The score behind the status, for the method disclosure. */
+export function scoreNote(provenance: SolverProvenance | undefined): string | null {
+  if (provenance?.objective_value == null) return null
+  const score = `This plan scores ${hourNumber(provenance.objective_value)} on its goal. Lower is better.`
+  if (provenance.objective_lower_bound == null)
+    return `${score} No limit was proven for the best possible score.`
+  const gap = provenance.optimality_gap_pct
+  return `${score} The proven limit is ${hourNumber(provenance.objective_lower_bound)}: no plan in this model can score below it.${
+    gap != null && provenance.solver_status !== 'OPTIMAL'
+      ? ` A better plan, if one exists, could lower the score by ${gap < 0.1 ? 'less than 0.1' : `at most ${hourNumber(Math.ceil(gap * 10) / 10)}`}%.`
+      : ''
+  }`
+}
+
+/** What is known about trucks and docks for a plan that moves orders between plants. */
+export function transportText(
+  transport: TransportCheck | undefined,
+  constrained: boolean | undefined,
+): string {
+  switch (transport?.status) {
+    case 'feasible':
+      return `Truck and dock capacity checked: ${plural(transport.trips, 'trip fits', 'trips fit')}.${constrained ? ' The solver planned the trips together with production.' : ''} An administrator still confirms capacity when releasing the plan.`
+    case 'over_capacity':
+      return `Truck and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
+    case 'not_checked':
+      return `Truck and dock capacity could not be checked for this plan${transport.detail ? `: ${transport.detail}` : ''}. An administrator checks capacity when releasing the plan.`
+    case 'not_configured':
+      return 'Transfer time is planned. Truck and dock capacity are not set up, so they were not checked, and the plan cannot be released until they are.'
+    default:
+      return 'Transfer time is planned. Truck and dock capacity are checked when an administrator releases the plan, not in this comparison.'
   }
 }
 

@@ -66,208 +66,291 @@
   margin: 6px 0;
   overflow-wrap: anywhere;
 }
-.optimizer-late-table {
-  border-collapse: collapse;
-  font-size: var(--font-size-secondary);
-  min-width: 740px;
-  text-align: left;
-  width: 100%;
-}
-.optimizer-late-table th,
-.optimizer-late-table td {
-  border-bottom: 1px solid var(--table-divider);
-  padding: 9px 10px;
-  vertical-align: top;
-}
-.optimizer-late-table thead th {
-  color: var(--muted);
-}
-.optimizer-late-table tbody th {
-  white-space: nowrap;
-}
-
-.compare-card {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-md);
-}
-.empty-run h2 {
-  margin: 0;
-  color: var(--text-body);
-  font: 700 13px var(--font-sans);
-  letter-spacing: -0.25px;
-}
-.comparison-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
-  gap: var(--space-3);
-  margin: 13px 0;
-}
-.compare-card {
-  padding: 13px 14px;
-}
-.compare-title {
-  display: flex;
-  justify-content: space-between;
+.optimizer-heading {
   align-items: flex-start;
-  gap: var(--space-2);
-  color: var(--muted);
-  font-size: var(--font-size-compact);
-  font-weight: 600;
-  min-height: 24px;
 }
-.delta-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px 5px;
-  border-radius: 5px;
-  background: #f1f2f0;
-  color: var(--muted);
-  font-size: var(--font-size-compact);
-  white-space: nowrap;
-}
-.delta-chip.good {
-  background: var(--status-positive-surface);
-  color: var(--status-positive);
-}
-.delta-chip.bad {
-  background: var(--status-negative-surface);
-  color: var(--status-negative);
-}
-.compare-numbers {
-  font-variant-numeric: tabular-nums;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1);
-  margin-top: 9px;
-}
-.compare-numbers > div {
+.optimizer-controls {
   display: grid;
-  gap: var(--space-1);
+  grid-template-columns: 250px 190px;
+  gap: 6px var(--space-3);
+  align-items: end;
+  flex: none;
 }
-.compare-numbers small {
-  font-size: var(--font-size-compact);
-  color: var(--muted);
-  font-weight: 700;
-  letter-spacing: 0.4px;
+.optimizer-controls .solver-objective {
+  margin: 0;
 }
-.compare-numbers b {
-  font: 700 17px var(--font-sans);
-  font-variant-numeric: tabular-nums;
-  color: #47554b;
-}
-.compare-numbers b i {
-  font:
-    500 12px 'DM Sans',
-    sans-serif;
-  color: var(--muted);
-  margin-left: 3px;
-}
-.compare-numbers svg {
-  color: #bac3bc;
-}
-.compare-numbers b.better-number {
-  color: var(--text-positive);
-}
-.compare-bar {
-  height: 3px;
-  background: var(--track);
-  margin-top: 11px;
-  border-radius: 3px;
-  overflow: hidden;
-}
-.compare-bar span {
-  height: 100%;
-  display: block;
-  background: #79b389;
-  border-radius: 3px;
-}
-.executive-report-download {
-  margin-top: 0.75rem;
-}
-.schedule-panel {
-  margin-top: 13px;
-  padding-bottom: var(--space-3);
-}
-.schedule-heading {
-  align-items: center;
-  margin-bottom: 15px;
-}
-.segmented {
-  display: flex;
-  padding: 3px;
-  border-radius: 7px;
-  background: #f2f4f1;
-}
-.segmented button {
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  padding: 6px 9px;
-  border-radius: 5px;
-  font-size: var(--font-size-compact);
-  font-weight: 600;
-}
-.segmented button.active {
+.optimizer-controls .select-wrap {
+  margin-top: 6px;
   background: var(--surface);
-  color: var(--text-positive-strong);
-  box-shadow: 0 1px 3px #203b271b;
 }
-.empty-run {
-  max-width: 500px;
-  margin: 10vh auto;
-  padding: 42px 32px;
-  text-align: center;
+.optimizer-controls select,
+.optimizer-controls .primary-button {
+  font-size: var(--font-size-secondary);
 }
-.empty-run-icon {
-  margin: 0 auto 16px;
-  height: 43px;
-  width: 43px;
-  display: grid;
-  place-items: center;
-  background: #e8f4eb;
-  color: var(--status-positive);
-  border-radius: var(--radius-lg);
+.optimizer-controls .primary-button {
+  min-height: 46px;
 }
-.empty-run p {
-  max-width: 345px;
-  margin: 9px auto 18px;
-  color: var(--muted);
+.optimizer-controls > p {
+  grid-column: 1 / -1;
+  max-width: 452px;
+  min-height: 1.5em;
+  margin: 0;
+  color: var(--text-secondary);
   font-size: var(--font-size-compact);
+  line-height: 1.5;
+}
+.optimizer-start {
+  min-height: 232px;
+  color: var(--text-body);
+  font-size: var(--font-size-secondary);
   line-height: 1.6;
 }
-@media (max-width: 1150px) {
-  .compare-card {
-    padding: var(--space-3) 10px;
-  }
-  .compare-title {
-    font-size: var(--font-size-compact);
-  }
-  .delta-chip {
-    font-size: var(--font-size-compact);
-  }
+.optimizer-start > .solve-progress {
+  min-height: inherit;
+  align-content: center;
+}
+.optimizer-start h2,
+.optimizer-results h2:not(.plan-verdict),
+.kept-steps h2 {
+  margin: 0;
+  color: var(--text-body);
+  font: 700 var(--font-size-title) / 1.3 var(--font-sans);
+  letter-spacing: -0.01em;
+}
+.optimizer-start p {
+  margin: var(--space-2) 0;
+}
+.optimizer-start ol {
+  display: grid;
+  gap: var(--space-1);
+  margin: var(--space-2) 0;
+  padding-left: 1.3em;
+}
+/* A repeated run dims the old result and lays the progress over it, so nothing moves. */
+.optimizer-outcome {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.optimizer-outcome > * {
+  grid-area: 1 / 1;
+  min-width: 0;
+}
+.optimizer-outcome > .solve-progress {
+  position: sticky;
+  top: calc(var(--topbar-height) + var(--space-4));
+  z-index: 3;
+  align-self: start;
+  align-content: center;
+  min-height: 218px;
+  box-shadow: var(--shadow-raised);
+}
+.optimizer-results {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-4);
+  transition: opacity 160ms ease-out;
+}
+.optimizer-outcome[aria-busy='true'] > .optimizer-results {
+  opacity: 0.35;
+}
+.plan-notice {
+  margin: 0;
+  padding: 10px 14px;
+  border: 1px solid var(--border-caution);
+  border-radius: var(--radius-sm);
+  background: var(--surface-caution);
+  color: var(--text-body);
+  font-size: var(--font-size-secondary);
+  line-height: 1.5;
+}
+.optimizer-heading ~ .plan-notice,
+.kept-steps {
+  margin-bottom: var(--space-4);
+}
+.notice-link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--green-dark);
+  font: inherit;
+  font-weight: 650;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.kept-steps ul {
+  margin: var(--space-2) 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-secondary);
+}
+.kept-steps li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 44px;
+  border-bottom: 1px solid var(--table-divider);
+}
+.kept-steps .text-button {
+  min-height: 40px;
+}
+.optimizer-results h3 {
+  margin: var(--space-4) 0 0;
+  color: var(--ink);
+  font-size: var(--font-size-secondary);
+  font-weight: 700;
+}
+.optimizer-results .decision-block > h3 {
+  margin-top: 0;
+}
+.timeline-heading {
+  margin-bottom: var(--space-4);
+}
+.late-orders {
+  /* Cuts through a row, so it is clear that more rows follow. */
+  max-height: 490px;
+  margin-top: var(--space-2);
+  overflow: auto;
+}
+.late-orders table {
+  min-width: 720px;
+}
+.late-orders + .disclosure {
+  margin-top: var(--space-3);
+}
+.late-orders-count,
+.late-orders-none {
+  margin: var(--space-3) 0 0;
+  font-size: var(--font-size-secondary);
+}
+.goal-compare .solve-progress {
+  margin-top: var(--space-4);
+  padding: 0;
+  border: 0;
+}
+.goal-result {
+  transition: opacity 160ms ease-out;
+}
+.goal-result.dimmed {
+  opacity: 0.35;
+}
+.goal-result .plan-notice,
+.goal-summary {
+  margin: var(--space-4) 0 0;
+}
+.goal-summary {
+  font-size: var(--font-size-secondary);
+  line-height: 1.5;
+}
+.goal-result .data-table-wrap {
+  margin-top: var(--space-2);
+}
+.goal-compare .secondary-button {
+  min-height: 44px;
+}
+.goal-table {
+  min-width: 720px;
+}
+.goal-table tbody th {
+  min-width: 150px;
+  white-space: normal;
+}
+.goal-table small.goal-best {
+  white-space: nowrap;
+}
+.goal-table thead th {
+  max-width: 116px;
+  vertical-align: bottom;
+  white-space: normal;
+}
+.goal-table thead th.numeric,
+.goal-table td {
+  padding-right: 0;
+  padding-left: 14px;
+}
+.goal-table tbody th > span,
+.goal-table small {
+  display: block;
+}
+.goal-table tbody th > span + span {
+  margin-top: 6px;
+}
+.goal-table small {
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+  font-weight: 400;
+}
+.goal-table small.goal-best {
+  color: var(--status-positive);
+  font-weight: 650;
+}
+.goal-footnote {
+  max-width: 100ch;
+  margin: var(--space-3) 0 0;
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+  line-height: 1.5;
+}
+.plan-details .disclosure:first-of-type {
+  margin-top: var(--space-3);
+}
+.plan-details .disclosure {
+  border-top: 1px solid var(--table-divider);
+}
+.plan-details .disclosure > summary {
+  width: 100%;
+  min-height: 48px;
+}
+.disclosure-body {
+  padding: 0 0 var(--space-4) 24px;
+  color: var(--text-body);
+  font-size: var(--font-size-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.disclosure-body p,
+.disclosure-body dl {
+  max-width: 100ch;
+  margin: 0 0 var(--space-2);
+}
+.disclosure-body dl {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+}
+.disclosure-body dt {
+  color: var(--text-secondary);
+}
+.disclosure-body dd {
+  margin: 0;
 }
 @media (max-width: 900px) {
-  .comparison-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .optimizer-heading {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .optimizer-controls {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
 }
-@media (max-width: 620px) {
-  .compare-card {
-    padding: 11px 10px;
-  }
-  .compare-numbers b {
-    font-size: 15px;
-  }
-  .comparison-grid {
-    gap: var(--space-2);
-  }
-}
-
 @media (max-width: 480px) {
-  .comparison-grid {
+  .goal-compare .panel-heading {
+    flex-direction: column;
+  }
+  .optimizer-controls {
     grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+  .optimizer-controls > p {
+    order: 1;
+  }
+  .optimizer-controls .primary-button {
+    order: 2;
+  }
+  .optimizer-controls .solver-objective {
+    max-width: none;
+  }
+  .disclosure-body {
+    padding-left: 0;
   }
 }

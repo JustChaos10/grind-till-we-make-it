@@ -8,10 +8,21 @@ import {
   lateVerdict,
   methodNote,
   scenarioChanges,
+  planCosts,
+  planVerdict,
+  latenessChanges,
+  lateHoursByPriority,
   scheduleFingerprint,
+  scoreNote,
   tradeoffRows,
 } from './decisionSummaryData'
-import type { DueDateImpact, Metrics, ScheduledOperation, SolverProvenance } from './types'
+import type {
+  DueDateImpact,
+  LateOrder,
+  Metrics,
+  ScheduledOperation,
+  SolverProvenance,
+} from './types'
 
 const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
   late_orders: 12,
@@ -84,7 +95,90 @@ describe('lateVerdict', () => {
   })
 })
 
+describe('planVerdict and planCosts', () => {
+  const verdict = (reference: number, proposed: number) =>
+    planVerdict(metrics({ late_orders: reference }), metrics({ late_orders: proposed }))
+
+  it('states both late-order counts in plain words', () => {
+    expect(verdict(6, 0)).toBe('The proposed plan has no late orders. The FIFO reference has 6.')
+    expect(verdict(0, 1)).toBe('The proposed plan has 1 late order. The FIFO reference has none.')
+    expect(verdict(3, 3)).toBe('Both plans have 3 late orders.')
+    expect(verdict(0, 0)).toBe('Neither plan has late orders.')
+    expect(planVerdict(metrics(), { ...metrics(), late_orders: undefined as never })).toBe(
+      'Late orders were not reported for both plans.',
+    )
+  })
+
+  it('names every measure that gets worse and never hides a missing one', () => {
+    const before = metrics({ furnace_runs: 29 })
+    expect(
+      planCosts(before, {
+        ...before,
+        late_orders: 0,
+        makespan_hours: 127,
+        avg_wip_age_hours: 46.2,
+      }),
+    ).toBe(
+      'The cost: the last order finishes 3 h later and orders are 6.2 h older on average when they finish.',
+    )
+    expect(planCosts(before, { ...before, late_orders: 13 })).toBe(
+      'The cost: 1 more order is late.',
+    )
+    expect(planCosts(before, before)).toBe('No measure below is worse than in the FIFO reference.')
+    // Furnace loads are unknown here, so "nothing is worse" cannot be claimed.
+    expect(planCosts(metrics(), metrics())).toBeNull()
+  })
+})
+
+describe('latenessChanges', () => {
+  const late = (id: string, delay_hours: number, priority: number): LateOrder => ({
+    work_order_id: id,
+    wo_number: id.toUpperCase(),
+    due_date_hours: 10,
+    completion_hours: 10 + delay_hours,
+    delay_hours,
+    priority,
+    explanation: '',
+  })
+
+  it('separates orders that become late, stay late and recover', () => {
+    const changes = latenessChanges(
+      [late('a', 5, 5), late('b', 8, 2)],
+      [late('b', 3, 2), late('c', 1, 4)],
+    )
+    expect(changes.map((item) => [item.wo_number, item.change, item.before, item.after])).toEqual([
+      ['C', 'becomes', null, 1],
+      ['B', 'still', 8, 3],
+      ['A', 'recovers', 5, null],
+    ])
+    expect(lateHoursByPriority(changes)).toEqual([
+      { priority: 5, before: { orders: 1, hours: 5 }, after: { orders: 0, hours: 0 } },
+      { priority: 4, before: { orders: 0, hours: 0 }, after: { orders: 1, hours: 1 } },
+      { priority: 2, before: { orders: 1, hours: 8 }, after: { orders: 1, hours: 3 } },
+    ])
+  })
+})
+
+describe('scoreNote', () => {
+  it('gives the actual figures and says when no limit was proven', () => {
+    expect(scoreNote(provenance({ objective_lower_bound: 74 }))).toBe(
+      'This plan scores 1,000 on its goal. Lower is better. The proven limit is 74: no plan in this model can score below it. A better plan, if one exists, could lower the score by at most 92.6%.',
+    )
+    expect(scoreNote(provenance({ objective_lower_bound: null }))).toContain('No limit was proven')
+    expect(scoreNote(undefined)).toBeNull()
+  })
+})
+
 describe('tradeoffRows', () => {
+  it('reports no furnace fill for a plan without furnace loads', () => {
+    const none = metrics({ furnace_runs: 0, furnace_batch_efficiency_pct: 0 })
+    const fill = tradeoffRows(metrics({ furnace_runs: 5 }), none).find(
+      (row) => row.id === 'furnace_batch_efficiency_pct',
+    )
+    expect(fill).toMatchObject({ after: null, direction: 'unavailable' })
+    expect(planCosts(metrics({ furnace_runs: 5 }), none)).toBeNull()
+  })
+
   it('treats batch fill and throughput as higher-is-better and lateness as lower-is-better', () => {
     const rows = tradeoffRows(
       metrics(),
@@ -168,20 +262,25 @@ describe('methodNote', () => {
     expect(
       methodNote(provenance({ cp_sat_status: 'OPTIMAL', solver_status: 'OPTIMAL' })),
     ).toMatchObject({
-      title: 'Exact solver (CP-SAT): proven optimal for this model',
+      title: 'Proven best for this goal',
       caution: false,
     })
-    expect(methodNote(provenance())?.detail).toContain('up to 93% better')
+    expect(methodNote(provenance())).toMatchObject({
+      title: 'Valid plan, not proven best',
+      // The gap is known here, so the page may not say that the distance is unknown.
+      detail: 'The solver has not proven that this is the best possible plan.',
+    })
+    expect(methodNote(provenance({ optimality_gap_pct: null }))?.detail).toBe(
+      'The solver has not proven how close this plan is to the best possible one.',
+    )
     const dispatch = methodNote(
       provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_SCALE_FALLBACK' }),
     )
-    expect(dispatch?.title).toBe(
-      'Dispatch heuristic: feasible and checked, not proven near-optimal',
-    )
-    expect(dispatch?.detail).toContain('does not hold a furnace to fill a batch')
-    expect(
-      methodNote(provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_FALLBACK' }))?.detail,
-    ).not.toContain('furnace batches')
+    expect(dispatch).toMatchObject({
+      title: 'Valid plan from dispatch rules, not proven best',
+      caution: true,
+    })
+    expect(dispatch?.detail).toContain('has not proven that this is the best possible plan')
   })
 })
 
@@ -257,12 +356,21 @@ describe('checkedFamilies and scenarioChanges', () => {
 
 describe('review follow-ups', () => {
   it('explains each heuristic by its actual reason', () => {
-    const detail = (solver_status: string) =>
-      methodNote(provenance({ method: 'HEURISTIC', solver_status }))?.detail ?? ''
-    expect(detail('HEURISTIC_SCALE_FALLBACK')).toContain('exceeded the exact model budget')
-    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).toContain('Continuous furnace lanes')
-    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).not.toContain('model budget')
-    expect(detail('HEURISTIC_FALLBACK')).toContain('no plan within its time limit')
+    const detail = (solver_status: string, rest: Partial<SolverProvenance> = {}) =>
+      methodNote(provenance({ method: 'HEURISTIC', solver_status, ...rest }))?.detail ?? ''
+    expect(detail('HEURISTIC_SCALE_FALLBACK')).toContain('above the exact solver’s size limit')
+    // With pins the solver may also be skipped on a small workload.
+    expect(
+      detail('HEURISTIC_SCALE_FALLBACK', {
+        operation_pins: { source_schedule_id: 's', source_operation_ids: ['1'] },
+      }),
+    ).toContain('steps kept from a saved plan')
+    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).toContain('continuous furnaces')
+    expect(detail('HEURISTIC_CONTINUOUS_FURNACE')).not.toContain('size limit')
+    expect(detail('HEURISTIC_FALLBACK', { cp_sat_status: 'UNKNOWN' })).toContain(
+      'found none within its search limit',
+    )
+    expect(detail('HEURISTIC_FALLBACK', { cp_sat_status: 'FEASIBLE' })).toContain('scored worse')
   })
 
   it('ignores float noise when deciding whether lateness is mixed', () => {

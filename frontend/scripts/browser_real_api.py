@@ -123,10 +123,10 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         assert any(row['resource_id'] == outage_resource_id for row in comparison['gantt']['baseline']), (
             'The selected outage machine was unused in the FIFO baseline.'
         )
-    expect(page.get_by_text('Proposed model schedule ready')).to_be_visible(timeout=120000)
+    expect(page.get_by_role('region', name='Decision summary')).to_be_visible(timeout=120000)
     step_label = f"{int(os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES', '15'))} minutes"
-    page.get_by_text('Saved model versions', exact=True).click()
-    planning_details = page.locator('details', has_text='Saved model versions')
+    page.get_by_text('Method and solver figures', exact=True).click()
+    planning_details = page.locator('details', has_text='Method and solver figures')
     expect(planning_details.get_by_text(step_label, exact=True)).to_be_visible()
     if select_objective:
         check_planning_clock(planning_details)
@@ -169,7 +169,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     else:
         machine.select_option(value=outage_resource_id)
     if select_objective:
-        page.get_by_label('Solver objective').select_option('due_dates')
+        page.get_by_label('Planning goal').select_option('due_dates')
     outage = run_scenario(page, [outage_resource_id], objective='due_dates' if select_objective else 'balanced')
     page.get_by_text('Scenario solver details', exact=True).click()
     scenario_details = page.locator('details', has_text='Scenario solver details')
@@ -856,7 +856,7 @@ def check_operation_pins(page, database, web_url, allowed):
     assert response.json()['comparison']['optimized']['provenance']['operation_pins'] == {
         'source_schedule_id': selected, 'source_operation_ids': requested_ids,
     }
-    expect(page.get_by_text('Pins preserved in this run 1')).to_be_visible()
+    expect(page.get_by_text('1 step was kept from a saved plan')).to_be_visible()
     print('PASS: pin a saved operation in Edge and confirm its provenance in the new optimization')
 
     page.get_by_role('button', name='Clear pins').click()
@@ -869,8 +869,8 @@ def check_operation_pins(page, database, web_url, allowed):
         expect(button).to_have_attribute('aria-pressed', 'false')
     cycle_pins.last.click()
     page.get_by_role('button', name='Go to optimizer').click()
-    page.get_by_role('button', name=re.compile('^Remove batch pin ')).first.click()
-    expect(page.get_by_role('button', name=re.compile('^Remove batch pin '))).to_have_count(0)
+    page.get_by_role('button', name=re.compile('^Remove furnace load pin ')).first.click()
+    expect(page.get_by_role('button', name=re.compile('^Remove furnace load pin '))).to_have_count(0)
     page.goto(f'{web_url}?schedule={selected}#board')
     cycle_pins.first.click()
     page.get_by_role('button', name='Go to optimizer').click()
@@ -884,7 +884,7 @@ def check_operation_pins(page, database, web_url, allowed):
     provenance = response.json()['comparison']['optimized']['provenance']['operation_pins']
     assert provenance['source_schedule_id'] == selected
     assert set(provenance['source_operation_ids']) == cycle_ids
-    expect(page.get_by_text('Pins preserved in this run 2')).to_be_visible()
+    expect(page.get_by_text('2 steps were kept from a saved plan')).to_be_visible()
     print('PASS: select, clear and preserve a complete saved furnace cycle in Edge')
 
     page.get_by_role('button', name='Clear pins').click()
@@ -902,7 +902,7 @@ def check_operation_pins(page, database, web_url, allowed):
     control.click()
     expect(pin).to_be_disabled()
     page.get_by_role('button', name='Go to optimizer').click()
-    expect(page.get_by_role('heading', name='Operation freeze window')).to_be_visible()
+    expect(page.get_by_role('heading', name='Freeze window for the next run')).to_be_visible()
     with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
                               timeout=120000) as submitted:
         page.get_by_role('button', name='Run optimization').click()
@@ -915,7 +915,7 @@ def check_operation_pins(page, database, web_url, allowed):
         'freeze_before_hour': cutoff,
     }
     page.get_by_role('button', name='Clear freeze window').click()
-    expect(page.get_by_role('heading', name='Operation freeze window')).to_have_count(0)
+    expect(page.get_by_role('heading', name='Freeze window for the next run')).to_have_count(0)
     print('PASS: preserve all operations before a planner-selected cutoff in Edge')
 
 

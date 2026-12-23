@@ -98,20 +98,20 @@ def main():
 
                 page.get_by_role('button', name='Schedule optimizer').click()
                 with page.expect_response(lambda response: response.url.endswith('/api/schedule/optimize')) as result:
-                    page.get_by_role('button', name='Optimize now').click()
+                    page.get_by_role('button', name='Run optimization').click()
                 optimization = result.value.json()
                 summary = page.get_by_role('region', name='Decision summary')
                 expect(summary).to_contain_text('late order', timeout=60000)
-                expect(summary).to_contain_text('priority-weighted late hours')
-                expect(summary.get_by_text('Independent checks passed')).to_be_visible()
+                expect(summary).to_contain_text('Priority-weighted late hours')
+                expect(summary.get_by_text('independent rule checks passed')).to_be_visible()
                 assert optimization['comparison']['optimized']['provenance']['validation']['passed'] is True
                 page.screenshot(path=str(shots / '2-optimizer.png'))
                 step('Optimizer shows the Decision Summary and passed checks', started)
 
                 with page.expect_response(lambda response: response.url.endswith('/api/schedule/objectives')) as result:
-                    page.get_by_role('button', name='Compare objectives').click()
+                    page.get_by_role('button', name='Compare goals').click()
                 objectives = result.value.json()
-                expect(page.get_by_role('table', name='Plan metrics for the FIFO reference and each solver objective')
+                expect(page.get_by_role('table', name='Measures of the FIFO reference and the plan for each planning goal')
                        ).to_be_visible(timeout=60000)
                 page.get_by_role('radio', name='Accept for release review').check()
                 page.get_by_label('Reason').fill('Preflight check: trade-off reviewed with the planner')

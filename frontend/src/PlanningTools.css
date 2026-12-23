@@ -33,13 +33,8 @@
   color: var(--text-secondary);
 }
 
-.planning-form .wide {
-  grid-column: 1 / -1;
-}
-
 .planning-form input,
-.planning-form select,
-.planning-form textarea {
+.planning-form select {
   min-height: 2.75rem;
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--control-border);
@@ -51,38 +46,6 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-}
-
-.planning-form fieldset {
-  grid-column: 1 / -1;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem 1.25rem;
-  border: 0;
-  margin: 0;
-  padding: 0;
-}
-
-.planning-form legend {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  margin-bottom: 0.25rem;
-}
-
-.planning-form .choice {
-  flex: 0 0 auto;
-  white-space: nowrap;
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  min-height: 2.75rem;
-  font-weight: 400;
-  color: var(--ink);
-}
-
-.planning-form .choice input {
-  min-height: auto;
 }
 
 .planning-result {
@@ -169,32 +132,97 @@
   margin: 0;
 }
 
-.objective-winners {
+.plan-decision .planning-note {
+  margin-top: var(--space-2);
+}
+.decision-log {
+  display: grid;
+  gap: var(--space-3);
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-secondary);
+}
+.decision-log li {
+  padding-bottom: var(--space-3);
+  border-bottom: 1px solid var(--table-divider);
+}
+.decision-log b {
+  font-size: var(--font-size-title);
+}
+.decision-log p {
+  margin: 2px 0;
+  overflow-wrap: anywhere;
+}
+.decision-log small {
+  color: var(--text-secondary);
+  font-size: var(--font-size-compact);
+}
+.plan-decision > .secondary-button {
+  min-height: 44px;
+  margin-top: var(--space-3);
+}
+.decision-form {
+  max-width: 720px;
+  margin-top: var(--space-3);
+}
+.decision-form fieldset {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.4rem 1rem;
+  gap: var(--space-2);
   margin: 0;
-  padding: 0.75rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--surface-muted, #f5f7f8);
-  color: var(--text-secondary);
-  font-size: 0.8125rem;
+  padding: 0;
+  border: 0;
 }
-
-.objective-winners b {
-  color: var(--ink);
+.decision-form legend,
+.decision-reason {
+  color: var(--text-secondary-strong);
+  font-size: var(--font-size-compact);
+  font-weight: 650;
 }
-
-.decision-log {
-  margin: 0 0 1rem;
-  padding-left: 1.25rem;
+.decision-form legend {
+  padding: 0;
+  margin-bottom: 6px;
+}
+.decision-form fieldset label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  color: var(--text-body);
+  font-size: var(--font-size-secondary);
+  font-weight: 600;
+  cursor: pointer;
+}
+.decision-form fieldset label:has(:checked) {
+  border-color: var(--button-primary-background);
+  background: var(--mint);
+}
+.decision-form input[type='radio'] {
+  width: 18px;
+  height: 18px;
+  margin: 0;
+  accent-color: var(--button-primary-background);
+}
+.decision-reason {
   display: grid;
-  gap: 0.5rem;
-  font-size: 0.875rem;
+  gap: 6px;
+  margin-top: var(--space-4);
 }
-
-.decision-log p {
-  margin: 0.125rem 0 0;
-  color: var(--text-secondary);
+.decision-reason textarea {
+  width: 100%;
+  min-height: 68px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--ink);
+  font: 400 var(--font-size-secondary) / 1.5 var(--font-sans);
+  resize: vertical;
+}
+.decision-form .primary-button {
+  margin-top: var(--space-3);
 }

@@ -258,7 +258,7 @@ describe('frontend data states', () => {
 
     fireEvent.click(await screen.findByRole('button', { name: 'Schedule optimizer' }))
     expect(screen.getByRole('heading', { name: 'Schedule optimizer' })).toHaveFocus()
-    expect(screen.getByRole('heading', { name: 'Generate a proposed schedule' })).toBeVisible()
+    expect(screen.getByRole('heading', { name: 'No plan yet' })).toBeVisible()
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/schedule/optimize')),
     ).toBe(false)
