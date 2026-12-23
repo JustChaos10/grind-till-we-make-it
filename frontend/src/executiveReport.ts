@@ -1,70 +1,179 @@
-import { objectiveLabels, solverSummary } from './api'
-import type { ObjectiveProfile, OptimizeResponse } from './types'
+import { objectiveLabels } from './api'
+import {
+  latenessChanges,
+  lateHoursByPriority,
+  methodNote,
+  planCosts,
+  planVerdict,
+  scoreNote,
+  tradeoffRows,
+} from './decisionSummaryData'
+import { atHour, hourNumber, hours, planNames, plural } from './format'
+import type { LateOrder, OptimizeResponse } from './types'
 
-const number = (value: number | null | undefined) =>
-  typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : 'Not available'
+const escapeHtml = (value: unknown) =>
+  String(value).replace(
+    /[&<>"']/g,
+    (character) =>
+      ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[character]!,
+  )
 
-function change(before: number | null | undefined, after: number | null | undefined) {
-  if (typeof before !== 'number' || typeof after !== 'number') return 'Not available'
-  const delta = after - before
-  return `${delta > 0 ? '+' : ''}${number(delta)}`
+function table(head: string[], rows: string[][]) {
+  const cells = (tag: 'th' | 'td', values: string[]) =>
+    values.map((value) => `<${tag}>${escapeHtml(value)}</${tag}>`).join('')
+  return `<table><thead><tr>${cells('th', head)}</tr></thead><tbody>${rows
+    .map((row) => `<tr>${cells('td', row)}</tr>`)
+    .join('')}</tbody></table>`
 }
 
-export function executiveReportMarkdown(
+const paragraph = (text: string | null | undefined) => (text ? `<p>${escapeHtml(text)}</p>` : '')
+
+const lateTable = (orders: LateOrder[]) =>
+  table(
+    ['Order', 'Priority', 'Due', 'Finishes', 'Late by', 'Where the time went'],
+    [...orders]
+      .sort((a, b) => b.priority * b.delay_hours - a.priority * a.delay_hours)
+      .map((order) => [
+        order.wo_number,
+        String(order.priority),
+        atHour(order.due_date_hours),
+        atHour(order.completion_hours),
+        hours(order.delay_hours),
+        order.explanation,
+      ]),
+  )
+
+const directions = { better: 'Better', worse: 'Worse', same: 'Same', unavailable: 'Unavailable' }
+const changeWords = { becomes: 'Becomes late', still: 'Still late', recovers: 'No longer late' }
+const lateness = (delay: number | null) => (delay == null ? 'On time' : `${hours(delay)} late`)
+
+const style = `
+@page { margin: 16mm; }
+body { max-width: 780px; margin: 32px auto; padding: 0 20px; color: #17211d; font: 14px/1.5 system-ui, 'Segoe UI', sans-serif; }
+h1 { margin: 0 0 4px; font-size: 26px; }
+h2 { margin: 28px 0 6px; font-size: 17px; break-after: avoid; }
+.label { margin: 12px 0; padding: 8px 12px; border: 1px solid #a98b2c; font-weight: 600; }
+.verdict { margin: 20px 0 4px; font-size: 21px; font-weight: 700; line-height: 1.3; }
+.meta { margin: 0; color: #58665d; }
+p { margin: 6px 0; }
+table { width: 100%; margin: 8px 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid #d5dbd5; text-align: left; vertical-align: top; }
+tr { break-inside: avoid; }
+thead { display: table-header-group; }
+`
+
+/** One printable file with the same names and order as the optimizer page. */
+export function executiveReportHtml(
   optimization: OptimizeResponse,
   datasetLabel: string,
   createdAt = new Date(),
 ) {
   const { baseline, optimized } = optimization.comparison
-  const profile = optimized.provenance?.objective_profile as ObjectiveProfile | undefined
-  const validation = optimized.provenance?.validation
-  const topLate = optimization.why_late.optimized.slice(0, 10)
-  const rows = [
-    ['Projected late orders', baseline.late_orders, optimized.late_orders],
-    [
-      'Priority-weighted late hours',
-      baseline.weighted_tardiness_hours,
-      optimized.weighted_tardiness_hours,
-    ],
-    ['Modeled average WIP age (hours)', baseline.avg_wip_age_hours, optimized.avg_wip_age_hours],
-    ['Modeled throughput', baseline.throughput, optimized.throughput],
-    ['Modeled makespan (hours)', baseline.makespan_hours, optimized.makespan_hours],
-  ]
-  return [
-    '# IndoFlow planning review',
-    '',
-    `Generated: ${createdAt.toISOString()}`,
-    `Factory snapshot: ${datasetLabel}`,
-    `Objective: ${profile ? objectiveLabels[profile] : 'Not recorded'}`,
-    `Proposed schedule: ${optimized.schedule_version_id ?? 'Not saved'}`,
-    '',
-    '## Reference comparison',
-    '',
-    '| Measure | FIFO reference | Proposed model | Change (proposed − reference) |',
-    '|---|---:|---:|---:|',
-    ...rows.map(
-      ([label, before, after]) =>
-        `| ${label} | ${number(before as number)} | ${number(after as number)} | ${change(before as number, after as number)} |`,
+  const late = optimization.why_late
+  const provenance = optimized.provenance
+  const profile = provenance?.objective_profile
+  const validation = provenance?.validation
+  const changes = latenessChanges(late.baseline, late.optimized)
+  const amount = (value: number | null, unit: string) =>
+    value == null ? '—' : `${hourNumber(value)}${unit === 'h' ? ' h' : unit === '%' ? '%' : ''}`
+  const checked = validation?.rule_families?.filter((family) => family.checked > 0).length
+
+  const body = [
+    '<h1>IndoFlow planning review</h1>',
+    `<p class="meta">Created ${escapeHtml(createdAt.toLocaleString(undefined, { dateStyle: 'long', timeStyle: 'short' }))}. Planning goal: ${escapeHtml(profile ? objectiveLabels[profile] : 'not recorded')}.</p>`,
+    `<p class="label">Data: ${escapeHtml(datasetLabel)}</p>`,
+    `<p class="verdict">${escapeHtml(planVerdict(baseline, optimized))}</p>`,
+    paragraph(
+      planCosts(baseline, optimized)?.replace('No measure below', 'No measure in this review'),
     ),
-    '',
-    '## Evidence and limits',
-    '',
-    `- Proposed solver: ${optimized.provenance ? solverSummary(optimized.provenance) : 'not recorded'}.`,
-    `- Solver status: ${optimized.provenance?.solver_status ?? 'not recorded'}.`,
-    `- Independent schedule validation: ${validation?.passed === true ? `passed (${validation.operations_checked} operations checked)` : 'not recorded'}.`,
-    `- Dataset label: ${datasetLabel}. Imported data may still be incomplete or unverified.`,
-    '- Metrics are model projections from the current factory snapshot, not measured savings or confirmed customer outcomes.',
-    '- The FIFO comparison is a simple reference plan, not a claim about the factory’s current operating practice.',
-    '- Planner review and approval are required before any plan is released to ERP or MES.',
-    '',
-    '## Projected late orders',
-    '',
-    ...(topLate.length
-      ? topLate.map(
-          (order) =>
-            `- ${order.wo_number}: ${number(order.delay_hours)} h projected delay; priority ${order.priority}. ${order.explanation}`,
-        )
-      : ['- No projected late orders were returned for this plan.']),
-    '',
+    table(
+      ['Measure', planNames.baseline, planNames.optimized, 'Change'],
+      tradeoffRows(baseline, optimized).map((row) => [
+        row.label,
+        amount(row.before, row.unit),
+        amount(row.after, row.unit),
+        row.direction === 'better' || row.direction === 'worse'
+          ? `${directions[row.direction]}, ${(row.delta ?? 0) > 0 ? '+' : '−'}${hourNumber(Math.abs(row.delta ?? 0))} ${row.unit === '%' ? 'points' : row.unit}`
+          : directions[row.direction],
+      ]),
+    ),
+    paragraph(
+      validation?.passed === true
+        ? `Independent checks passed: ${checked == null ? '' : `${plural(checked, 'kind')} of rule, `}${plural(validation.operations_checked, 'operation')}.`
+        : 'No record of the independent checks for this plan.',
+    ),
+    paragraph(
+      'The FIFO reference is deliberately simple: first come, first served at every stage, sharing a furnace load only when lots are already waiting. It does not describe how any plant runs today.',
+    ),
+    '<h2>What changed</h2>',
+    changes.length === 0
+      ? paragraph('No order is late in either plan.')
+      : table(
+          ['Order', 'Priority', planNames.baseline, planNames.optimized, 'Change'],
+          changes.map((change) => [
+            change.wo_number,
+            String(change.priority),
+            lateness(change.before),
+            lateness(change.after),
+            changeWords[change.change],
+          ]),
+        ) +
+        '<h2>Late hours by priority</h2>' +
+        table(
+          ['Priority', planNames.baseline, planNames.optimized],
+          lateHoursByPriority(changes).map((row) => [
+            String(row.priority),
+            `${hours(row.before.hours)}, ${plural(row.before.orders, 'order')}`,
+            `${hours(row.after.hours)}, ${plural(row.after.orders, 'order')}`,
+          ]),
+        ),
+    '<h2>Late orders and why</h2>',
+    late.optimized.length > 0
+      ? lateTable(late.optimized)
+      : paragraph(
+          optimized.late_orders === 0
+            ? 'No order is late in the proposed plan.'
+            : 'No late-order details were returned for the proposed plan.',
+        ),
+    late.baseline.length > 0
+      ? `<h2>Late orders in the FIFO reference</h2>${lateTable(late.baseline)}`
+      : '',
+    paragraph(
+      'The last column shows the longest wait on the order’s route. It is not a proven root cause.',
+    ),
+    '<h2>Method and limits</h2>',
+    paragraph(
+      methodNote(provenance)?.title &&
+        `${methodNote(provenance)?.title}. ${methodNote(provenance)?.detail}`,
+    ),
+    paragraph(scoreNote(provenance)),
+    paragraph(
+      provenance?.reproducible === true
+        ? 'Repeatable: the same data and settings give the same plan.'
+        : provenance?.reproducible === false
+          ? 'Another run on the same data may give a different plan.'
+          : null,
+    ),
+    paragraph(
+      'All values are planned, not measured savings or confirmed customer outcomes. Imported data can be incomplete.',
+    ),
+    paragraph(
+      'This review does not release the plan. Only a named administrator can release a plan to the shop floor.',
+    ),
+    `<p class="meta">Saved plan ${escapeHtml(optimized.schedule_version_id || 'not saved')}</p>`,
   ].join('\n')
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>IndoFlow planning review</title>
+<style>${style}</style>
+</head>
+<body>
+${body}
+</body>
+</html>
+`
 }

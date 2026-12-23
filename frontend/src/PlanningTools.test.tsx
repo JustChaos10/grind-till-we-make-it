@@ -142,28 +142,56 @@ const objectives: ObjectiveComparisonResponse = {
 it('compares the solver objectives side by side', async () => {
   vi.mocked(api).mockResolvedValue(objectives)
   render(<ObjectiveCompare disabled={false} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Compare objectives' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Compare goals' }))
   const table = await screen.findByRole('table', {
-    name: 'Plan metrics for the FIFO reference and each solver objective',
+    name: 'Measures of the FIFO reference and the plan for each planning goal',
   })
-  expect(
-    within(table)
-      .getAllByRole('columnheader')
-      .map((cell) => cell.textContent),
-  ).toEqual([
-    'Measure',
-    'FIFO reference',
-    'Balanced',
-    'Prioritize due dates',
-    'Prioritize earlier completion',
-    'Maximize on-time orders',
-  ])
-  expect(within(table).getByRole('row', { name: /Late orders/ })).toHaveTextContent('1215131612')
-  expect(within(table).getByRole('row', { name: /Schedule span/ })).toHaveTextContent('————')
-  expect(screen.getByText(/4 objectives produced 3 different plans/)).toBeInTheDocument()
-  expect(screen.getByText(/Fewest projected late orders this run:/)).toHaveTextContent(
-    'Maximize on-time orders (12)',
+  const rows = within(table).getAllByRole('row').slice(1)
+  expect(rows).toHaveLength(4)
+  const [reference, balanced, merged, onTime] = rows
+  // Two goals share a plan, so they share a row, each with its own solver status.
+  expect(within(merged).getByRole('rowheader')).toHaveTextContent(
+    'Prioritize due datesValid plan, not proven bestPrioritize earlier completionProven best for this goalThese goals gave the same plan.',
   )
+  const cell = (row: HTMLElement, column: string) => {
+    const index = within(table)
+      .getAllByRole('columnheader')
+      .findIndex((header) => header.textContent === column)
+    return within(row).getAllByRole('cell')[index - 1]
+  }
+  expect(rows.map((row) => cell(row, 'Late orders').textContent)).toEqual([
+    '12Best, tied',
+    '15',
+    '13',
+    '12Best, tied',
+  ])
+  expect(cell(merged, 'Priority-weighted late hours')).toHaveTextContent('1,190 hBest')
+  expect(cell(balanced, 'Last order finishes')).toHaveTextContent('—')
+  expect(reference).toHaveTextContent('First come, first served')
+  expect(onTime).toHaveTextContent('Proven best for this goal')
+  expect(screen.getByText(/4 goals gave 3 different plans/)).toHaveTextContent(
+    'Fewest late orders: 12, a tie between 2 of the 4 plans below.',
+  )
+})
+
+it('blocks other searches while goals are compared, also after a failure', async () => {
+  vi.mocked(api).mockRejectedValue(new Error('The solver is busy.'))
+  const onSolving = vi.fn()
+  render(<ObjectiveCompare disabled={false} onSolving={onSolving} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Compare goals' }))
+  expect(screen.getByRole('button', { name: 'Comparing…' })).toBeDisabled()
+  expect(await screen.findByRole('alert')).toHaveTextContent('The solver is busy.')
+  expect(onSolving.mock.calls).toEqual([[true], [false]])
+})
+
+it('says when the factory data was refreshed after the comparison', async () => {
+  vi.mocked(api).mockResolvedValue(objectives)
+  const { rerender } = render(<ObjectiveCompare disabled={false} dataVersion={1} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Compare goals' }))
+  await screen.findByRole('table')
+  expect(screen.queryByText(/refreshed after this comparison/)).toBeNull()
+  rerender(<ObjectiveCompare disabled={false} dataVersion={2} />)
+  expect(screen.getByText(/refreshed after this comparison/)).toBeInTheDocument()
 })
 
 it('lists recorded decisions and records a new one with its reason', async () => {
@@ -180,12 +208,19 @@ it('lists recorded decisions and records a new one with its reason', async () =>
     .mockResolvedValueOnce({ ...existing, id: 2, decision: 'accepted', reason: 'Looks right' })
   render(<PlanDecisions scheduleId="plan-1" canDecide />)
   expect(await screen.findByText('Hold CNC-3')).toBeInTheDocument()
+  expect(screen.getByText('Changes requested')).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Record another decision' }))
   const record = screen.getByRole('button', { name: 'Record decision' })
   expect(record).toBeDisabled()
-  fireEvent.click(screen.getByRole('radio', { name: 'Accept for release review' }))
+  // Nothing is preselected: a reason alone is not a decision.
+  for (const option of screen.getAllByRole('radio')) expect(option).not.toBeChecked()
   fireEvent.change(screen.getByLabelText('Reason'), { target: { value: 'Looks right' } })
+  expect(record).toBeDisabled()
+  fireEvent.click(screen.getByRole('radio', { name: 'Accept for release review' }))
   fireEvent.click(record)
-  expect(await screen.findByText('Looks right')).toBeInTheDocument()
+  const log = screen.getByRole('list', { name: 'Recorded decisions' })
+  expect(await within(log).findByText('Looks right')).toBeInTheDocument()
+  expect(within(log).getByText('Accepted for release review')).toBeInTheDocument()
   expect(vi.mocked(api).mock.calls[1]?.[0]).toBe('/api/schedules/plan-1/decisions')
   expect(vi.mocked(api).mock.calls[1]?.[1]?.body).toBe(
     JSON.stringify({ decision: 'accepted', reason: 'Looks right' }),
@@ -200,4 +235,39 @@ it('shows decisions read-only to reviewers', async () => {
   render(<PlanDecisions scheduleId="plan-1" canDecide={false} />)
   expect(await screen.findByText('No decision recorded for this plan yet.')).toBeInTheDocument()
   expect(screen.queryByRole('button', { name: 'Record decision' })).toBeNull()
+})
+
+it('does not claim that no decision exists while the log is loading or unreadable', async () => {
+  let fail: (reason: Error) => void = () => {}
+  vi.mocked(api).mockReturnValue(new Promise((_, reject) => (fail = reject)))
+  render(<PlanDecisions scheduleId="plan-1" canDecide />)
+  expect(screen.getByText('Checking for recorded decisions…')).toBeInTheDocument()
+  expect(screen.queryByText('No decision recorded for this plan yet.')).toBeNull()
+  fail(new Error('Connection lost.'))
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Earlier decisions are not shown. Connection lost.',
+  )
+  expect(screen.queryByText('No decision recorded for this plan yet.')).toBeNull()
+})
+
+it('starts an empty form for another plan and never invents a name', async () => {
+  vi.mocked(api).mockResolvedValue({ decisions: [] })
+  const { rerender } = render(<PlanDecisions scheduleId="plan-1" canDecide />)
+  fireEvent.click(await screen.findByRole('radio', { name: 'Reject' }))
+  vi.mocked(api).mockResolvedValue({
+    decisions: [
+      {
+        id: 3,
+        schedule_version_id: 'plan-2',
+        decision: 'rejected',
+        reason: 'Too late',
+        actor: 'api-client',
+        decided_at: '2026-12-03T10:00:00Z',
+      },
+    ],
+  })
+  rerender(<PlanDecisions scheduleId="plan-2" canDecide />)
+  expect(await screen.findByText(/Not signed in \(local demo\)/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Record another decision' }))
+  expect(screen.getByRole('radio', { name: 'Reject' })).not.toBeChecked()
 })

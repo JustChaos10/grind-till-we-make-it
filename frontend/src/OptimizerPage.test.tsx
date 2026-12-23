@@ -67,24 +67,25 @@ describe('schedule optimizer page', () => {
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
-    await screen.findByText('Proposed model schedule ready')
-    const furnaceCard = screen.getByText('Furnace batch fill').closest('article')!
-    expect(furnaceCard).toHaveTextContent('72%')
-    expect(furnaceCard).toHaveTextContent('77%')
-    expect(furnaceCard).toHaveTextContent('+5 pp')
+    await screen.findByRole('region', { name: 'Decision summary' })
+    const fill = screen.getByRole('row', { name: /Average furnace fill/, hidden: true })
+    expect(fill).toHaveTextContent('72%77%')
+    expect(fill).toHaveTextContent('Better+5 points')
+    // One order is late but no reason came back, so the page must not read as "none late".
     expect(
-      screen.getByText('No late-order explanations were returned for this schedule.'),
+      screen.getByText('No late-order details were returned for the proposed plan.'),
     ).toBeTruthy()
-    expect(screen.getByText('0 EXPLANATIONS')).toBeTruthy()
-    expect(screen.queryByText('No late orders projected')).toBeNull()
+    expect(screen.queryByText('No order is late in the proposed plan.')).toBeNull()
     expect(screen.getByRole('heading', { name: 'Schedule optimizer' })).toHaveFocus()
-    expect(screen.queryByText(/Data was refreshed since this model run/)).toBeNull()
+    expect(screen.queryByText(/Factory data was refreshed after this plan was made/)).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-    expect(await screen.findByText(/Run optimization again after refreshing/)).toBeTruthy()
+    expect(
+      await screen.findByText(/Factory data was refreshed after this plan was made/),
+    ).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Run optimization' }))
     expect(screen.getByRole('heading', { name: 'Schedule optimizer' })).toHaveFocus()
     await waitFor(() =>
-      expect(screen.queryByText(/Run optimization again after refreshing/)).toBeNull(),
+      expect(screen.queryByText(/Factory data was refreshed after this plan was made/)).toBeNull(),
     )
     fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
     fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
@@ -125,7 +126,7 @@ describe('schedule optimizer page', () => {
     expect(
       ((calls[1][1] as RequestInit).headers as Record<string, string>)['Idempotency-Key'],
     ).toBe(key['Idempotency-Key'])
-    const profile = screen.getByLabelText('Solver objective')
+    const profile = screen.getByLabelText('Planning goal')
     expect(
       within(profile).getByRole('option', { name: 'Maximize on-time orders' }),
     ).toBeInTheDocument()
@@ -208,7 +209,7 @@ describe('schedule optimizer page', () => {
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
-    await screen.findByText('Proposed model schedule ready')
+    await screen.findByRole('region', { name: 'Decision summary' })
     fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
     fireEvent.click(
       await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
@@ -252,7 +253,10 @@ describe('schedule optimizer page', () => {
             ? {
                 comparison: {
                   baseline: { ...metrics, schedule_version_id: 'baseline-1' },
-                  optimized: { ...metrics, schedule_version_id: 'proposed-1' },
+                  optimized: {
+                    ...metrics,
+                    schedule_version_id: `proposed-${optimizeBodies.length}`,
+                  },
                   delta: {
                     late_orders: 0,
                     avg_wip_age_hours: 0,
@@ -285,16 +289,18 @@ describe('schedule optimizer page', () => {
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
-    await screen.findByText('Proposed model schedule ready')
+    await screen.findByRole('region', { name: 'Decision summary' })
     fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
     fireEvent.click(
       await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
     )
-    fireEvent.click(screen.getByRole('button', { name: 'Baseline' }))
+    // A second run replaces the shown plan before the first plan's saved steps arrive.
+    fireEvent.click(screen.getByRole('button', { name: /^Run optimization$/ }))
+    expect(await screen.findByText(/proposed-2/)).toBeInTheDocument()
     await act(async () => openGate())
     fireEvent.click(screen.getByRole('button', { name: /^Run optimization$/ }))
-    await waitFor(() => expect(optimizeBodies).toHaveLength(2))
-    expect(JSON.parse(optimizeBodies[1]).pin_operation_ids).toBeUndefined()
+    await waitFor(() => expect(optimizeBodies).toHaveLength(3))
+    expect(JSON.parse(optimizeBodies[2]).pin_operation_ids).toBeUndefined()
   })
 
   it('posts one optimizer request and labels the API result as a proposed schedule', async () => {
@@ -322,7 +328,7 @@ describe('schedule optimizer page', () => {
         fetchMock.mock.calls.filter(([input]) => String(input).endsWith('/api/schedule/optimize')),
       ).toHaveLength(1),
     )
-    const optimizeButton = screen.getByRole('button', { name: /running model/i })
+    const optimizeButton = screen.getByRole('button', { name: /optimizing/i })
     expect(optimizeButton).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Flow board' }))
 
@@ -385,35 +391,35 @@ describe('schedule optimizer page', () => {
 
     expect(screen.getByRole('heading', { name: 'Production flow overview' })).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Schedule optimizer' }))
-    expect(await screen.findByText('Proposed model schedule ready')).toBeTruthy()
-    expect(
-      screen.getByText('All returned operations · hours from the model planning origin'),
-    ).toBeTruthy()
-    expect(screen.getByText(/completed within 168 hours/)).toBeTruthy()
-    expect(screen.getByText(/not utilization or OEE/)).toBeTruthy()
-    const deltaLabels = Array.from(document.querySelectorAll('.delta-chip')).map((chip) =>
-      chip.textContent?.replace(/\s+/g, ' ').trim(),
-    )
-    expect(deltaLabels).toEqual([
-      'Improved · -1 orders',
-      'Unchanged · 0 h',
-      'Worsened · +1 hours',
-      'Unchanged · 0 orders',
-      'Unavailable',
-    ])
+    expect(await screen.findByRole('region', { name: 'Decision summary' })).toBeTruthy()
     const summary = screen.getByRole('region', { name: 'Decision summary' })
-    expect(summary).toHaveTextContent(
-      'Better on lateness: 1 fewer late order, the same priority-weighted late hours.',
-    )
-    expect(summary).toHaveTextContent('Validation receipt not recorded for this run')
-    const lateOrders = screen.getByRole('region', { name: 'Late order explanations' })
+    expect(
+      within(summary).getByRole('heading', {
+        level: 2,
+        name: 'The proposed plan has 1 late order. The FIFO reference has 2.',
+      }),
+    ).toBeInTheDocument()
+    expect(summary).toHaveTextContent('The cost: orders are 1 h older on average when they finish.')
+    expect(summary).toHaveTextContent('No record of the independent checks for this plan')
+    expect(summary).toHaveTextContent('Average fill not reported')
+    const change = (name: RegExp) =>
+      within(screen.getByRole('row', { name, hidden: true }))
+        .getAllByRole('cell', { hidden: true })
+        .at(-1)?.textContent
+    expect(change(/^Late orders/)).toBe('Better−1 orders')
+    expect(change(/^Priority-weighted late hours/)).toBe('Same')
+    expect(change(/^Average order age/)).toBe('Worse+1 h')
+    expect(change(/^Orders completed within 168 h/)).toBe('Same')
+    expect(change(/^Average furnace fill/)).toBe('Unavailable')
+    expect(screen.getByText(/Not measured utilization/)).toBeTruthy()
+    const lateOrders = screen.getByRole('region', { name: 'Late orders in the proposed plan' })
     expect(lateOrders).toHaveAttribute('tabindex', '0')
     expect(within(lateOrders).getByRole('table')).toBeTruthy()
     expect(within(lateOrders).getByRole('columnheader', { name: 'Due' })).toBeTruthy()
-    expect(within(lateOrders).getByRole('columnheader', { name: 'Completion' })).toBeTruthy()
+    expect(within(lateOrders).getByRole('columnheader', { name: 'Finishes' })).toBeTruthy()
     const lastOrder = within(lateOrders).getByRole('row', { name: /WO-010/ })
-    expect(within(lastOrder).getByText('24h')).toBeTruthy()
-    expect(within(lastOrder).getByText('30h')).toBeTruthy()
+    expect(within(lastOrder).getByText('hour 24')).toBeTruthy()
+    expect(within(lastOrder).getByText('hour 30')).toBeTruthy()
     expect(within(lastOrder).getByText('2')).toBeTruthy()
     fireEvent.click(within(lateOrders).getByRole('button', { name: 'WO-001' }))
     expect(screen.getByLabelText('Work order')).toHaveValue('WO-001')
@@ -481,7 +487,7 @@ describe('schedule optimizer page', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Flow board' }))
     expect(screen.getByRole('heading', { name: 'Production flow overview' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Schedule optimizer' }))
-    expect(screen.queryByText('Generate a proposed schedule')).toBeNull()
+    expect(screen.queryByText('No plan yet')).toBeNull()
     expect(screen.getByRole('status', { name: 'Optimization run status' })).toBe(status)
 
     fireEvent.click(screen.getByRole('button', { name: 'Run optimization' }))

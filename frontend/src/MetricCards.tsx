@@ -1,5 +1,4 @@
 import type { ReactNode } from 'react'
-import { ArrowDownRight, ArrowRight, ArrowUpRight } from 'lucide-react'
 import { fmt } from './api'
 
 export function StatCard({
@@ -28,79 +27,6 @@ export function StatCard({
         <span className="tiny-status" />
         {foot}
       </div>
-    </article>
-  )
-}
-
-export function CompareCard({
-  title,
-  before,
-  after,
-  delta,
-  unit,
-  valueUnit = unit,
-  goodDown,
-  comparable = true,
-}: {
-  title: string
-  before: number | null | undefined
-  after: number | null | undefined
-  delta: number | null | undefined
-  unit: string
-  valueUnit?: string
-  goodDown: boolean
-  comparable?: boolean
-}) {
-  const improved = delta != null && (goodDown ? delta < 0 : delta > 0)
-  const hasDelta = delta != null && Number.isFinite(delta)
-  const worsened = hasDelta && delta !== 0 && !improved
-  const status = !hasDelta
-    ? 'Unavailable'
-    : delta === 0
-      ? 'Unchanged'
-      : improved
-        ? 'Improved'
-        : 'Worsened'
-  return (
-    <article className="compare-card">
-      <div className="compare-title">
-        {title}
-        <span className={improved ? 'delta-chip good' : worsened ? 'delta-chip bad' : 'delta-chip'}>
-          {hasDelta &&
-            delta !== 0 &&
-            (delta < 0 ? <ArrowDownRight size={13} /> : <ArrowUpRight size={13} />)}
-          <span>{status}</span>
-          {hasDelta && <> · </>}
-          {hasDelta && delta > 0 ? '+' : ''}
-          {hasDelta ? `${fmt(delta)} ${unit}` : ''}
-        </span>
-      </div>
-      <div className="compare-numbers">
-        <div>
-          <small>REFERENCE</small>
-          <b>
-            {fmt(before)}
-            <i>{before == null ? '' : valueUnit}</i>
-          </b>
-        </div>
-        <ArrowRight size={15} />
-        <div>
-          <small>PROPOSED</small>
-          <b className={improved ? 'better-number' : ''}>
-            {fmt(after)}
-            <i>{after == null ? '' : valueUnit}</i>
-          </b>
-        </div>
-      </div>
-      {comparable && (
-        <div className="compare-bar">
-          <span
-            style={{
-              width: `${before == null || after == null || before <= 0 ? 0 : Math.min(100, (after / before) * 100)}%`,
-            }}
-          />
-        </div>
-      )}
     </article>
   )
 }

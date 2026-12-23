@@ -1,6 +1,6 @@
-import { cleanup, render, screen, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
-import { DecisionSummary } from './DecisionSummary'
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { CheckedRules, DecisionSummary, MeasuresTable } from './DecisionSummary'
 import type { Metrics, SolverProvenance, TransportCheck } from './types'
 
 const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
@@ -62,7 +62,7 @@ describe('DecisionSummary', () => {
           furnace_batch_efficiency_pct: 67,
         })}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={provenance}
         changes={{
           orders_compared: 37,
@@ -77,26 +77,78 @@ describe('DecisionSummary', () => {
     )
     const summary = screen.getByRole('region', { name: 'Decision summary' })
     expect(summary).toHaveTextContent(
-      'Mixed: 3 more late orders, 14% fewer priority-weighted late hours.',
+      'The proposed plan has 15 late orders. The FIFO reference has 12.',
     )
-    expect(summary).toHaveTextContent('weighs every late hour by order priority')
-    expect(summary).toHaveTextContent('Exact solver (CP-SAT): feasible, not proven optimal')
-    expect(summary).toHaveTextContent('Of 37 scheduled orders, 10 finish earlier, 20 finish later')
-
-    const table = within(summary).getByRole('table')
-    const batchRow = within(table).getByRole('row', { name: /Furnace batch fill/ })
-    expect(batchRow).toHaveTextContent('Better')
-    expect(batchRow).toHaveTextContent('+53 pp')
-    const lateRow = within(table).getByRole('row', { name: /Late orders/ })
-    expect(lateRow).toHaveTextContent('Worse')
-
+    expect(summary).toHaveTextContent('The cost: 3 more orders are late.')
+    expect(summary).toHaveTextContent('count each late hour once per priority point')
+    expect(summary).toHaveTextContent('Valid plan, not proven best')
+    expect(summary).toHaveTextContent('Worse: 3 more')
+    expect(summary).toHaveTextContent('Better: 196 h less')
+    expect(summary).toHaveTextContent('Average fill 14% to 67%')
     expect(summary).toHaveTextContent(
-      'Independent checks passed · 180 operations · 1 rule families',
+      '1 independent rule check passed on 180 operations and 37 orders',
     )
-    expect(summary).toHaveTextContent('Nothing to check in this schedule: Continuous lanes.')
-    expect(summary).toHaveTextContent(
-      'Releasing a plan to the shop floor requires a named administrator.',
+    expect(screen.getByRole('region', { name: 'What changed' })).toHaveTextContent(
+      'Of 37 planned orders, 10 finish earlier, 20 finish later',
     )
+  })
+
+  it('lists each measure and each checked rule in the details', () => {
+    render(
+      <>
+        <MeasuresTable
+          before={metrics()}
+          after={metrics({ late_orders: 15, furnace_batch_efficiency_pct: 67 })}
+          beforeLabel="FIFO reference"
+          afterLabel="Proposed plan"
+        />
+        <CheckedRules validation={provenance.validation} />
+      </>,
+    )
+    const fillRow = screen.getByRole('row', { name: /Average furnace fill/ })
+    expect(fillRow).toHaveTextContent('Better+53 points')
+    expect(screen.getByRole('row', { name: /Late orders/ })).toHaveTextContent('Worse')
+    expect(screen.getByRole('row', { name: /Furnace loads/ })).toHaveTextContent('——Unavailable')
+    expect(screen.getByText(/Nothing to check in this plan: Continuous lanes/)).toBeInTheDocument()
+  })
+
+  it('says which orders become late, stay late and recover', () => {
+    const late = (wo_number: string, delay_hours: number, priority = 3) => ({
+      work_order_id: wo_number,
+      wo_number,
+      due_date_hours: 40,
+      completion_hours: 40 + delay_hours,
+      delay_hours,
+      priority,
+      explanation: 'Longest wait: 9 h for furnace F-1',
+    })
+    const onFocusOrder = vi.fn()
+    render(
+      <DecisionSummary
+        kind="optimization"
+        before={metrics()}
+        after={metrics()}
+        beforeLabel="FIFO reference"
+        afterLabel="Proposed plan"
+        provenance={provenance}
+        whyLate={{
+          baseline: [late('WO-1', 5, 5), late('WO-2', 8)],
+          optimized: [late('WO-2', 3), late('WO-3', 1)],
+        }}
+        onFocusOrder={onFocusOrder}
+      />,
+    )
+    const changed = screen.getByRole('region', { name: 'What changed' })
+    expect(changed).toHaveTextContent(
+      '1 order is no longer late. 1 order becomes late. 1 order is late in both plans.',
+    )
+    expect(within(changed).getByRole('row', { name: /WO-3/ })).toHaveTextContent(
+      'On time1 h lateBecomes late',
+    )
+    expect(within(changed).getByRole('row', { name: /WO-2/ })).toHaveTextContent('Still late')
+    expect(within(changed).getByRole('row', { name: /WO-1/ })).toHaveTextContent('No longer late')
+    fireEvent.click(within(changed).getByRole('button', { name: 'WO-3' }))
+    expect(onFocusOrder).toHaveBeenCalledWith('WO-3')
   })
 
   it('reports identical plans, matching objectives and missing receipts', () => {
@@ -106,7 +158,7 @@ describe('DecisionSummary', () => {
         before={metrics()}
         after={metrics()}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={{ ...provenance, validation: undefined }}
         changes={{
           orders_compared: 3,
@@ -121,10 +173,11 @@ describe('DecisionSummary', () => {
       />,
     )
     const summary = screen.getByRole('region', { name: 'Decision summary' })
-    expect(summary).toHaveTextContent('The two plans are identical')
-    expect(summary).toHaveTextContent('Same plan as the Prioritize due dates objective')
-    expect(summary).toHaveTextContent('Validation receipt not recorded for this run')
-    expect(summary).not.toHaveTextContent('weighs every late hour')
+    const changed = screen.getByRole('region', { name: 'What changed' })
+    expect(changed).toHaveTextContent('The two plans are identical')
+    expect(changed).toHaveTextContent('Same plan as the goal Prioritize due dates')
+    expect(summary).toHaveTextContent('No record of the independent checks for this plan')
+    expect(summary).not.toHaveTextContent('count each late hour once per priority point')
   })
 
   it('warns when a capacity-only scenario improves and explains heuristic results', () => {
@@ -148,15 +201,12 @@ describe('DecisionSummary', () => {
     )
     const summary = screen.getByRole('region', { name: 'Decision summary' })
     expect(summary).toHaveTextContent(
-      'This scenario only removes capacity, yet its model score improved',
+      'This scenario only removes capacity, yet its plan scored better',
     )
-    expect(summary).toHaveTextContent(
-      'Dispatch heuristic: feasible and checked, not proven near-optimal',
-    )
+    expect(summary).toHaveTextContent('Valid plan from dispatch rules, not proven best')
     expect(summary).toHaveTextContent(
       '2 orders change completion or due date. 0 become late and 1 are no longer late.',
     )
-    expect(summary).not.toHaveTextContent('requires a named administrator')
     expect(summary).toHaveTextContent('1 order moves between plants in this plan')
   })
 
@@ -167,7 +217,7 @@ describe('DecisionSummary', () => {
         before={metrics()}
         after={metrics()}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={provenance}
         objective={{
           profile: 'due_dates',
@@ -178,15 +228,13 @@ describe('DecisionSummary', () => {
       />
     )
     const { rerender } = render(summary(true))
-    const note = screen.getByText(/scores better on the objective/).closest('[role="note"]')
+    const note = screen.getByText(/scores better on the goal/).closest('[role="note"]')
+    expect(note).toHaveTextContent('The FIFO reference scores better on the goal of this run')
     expect(note).toHaveTextContent(
-      'The FIFO reference scores better on the objective this run minimized',
-    )
-    expect(note).toHaveTextContent(
-      'On the Prioritize due dates objective, the proposed plan scores 5,100,000 and the FIFO reference scores 4,900,000 (lower is better).',
+      'On the goal Prioritize due dates, the proposed plan scores 5,100,000 and the FIFO reference scores 4,900,000 (lower is better).',
     )
     rerender(summary(false))
-    expect(screen.queryByText(/scores better on the objective/)).toBeNull()
+    expect(screen.queryByText(/scores better on the goal/)).toBeNull()
   })
 
   it('shows the real fleet and dock check for cross-plant orders when the API ran one', () => {
@@ -196,24 +244,23 @@ describe('DecisionSummary', () => {
         before={metrics()}
         after={metrics()}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={provenance}
         crossPlant={2}
         transport={transport}
       />
     )
-    const caveat = 'Fleet and dock capacity are checked when an administrator releases the plan'
+    const caveat = 'Truck and dock capacity are checked when an administrator releases the plan'
+    const changed = () => screen.getByRole('region', { name: 'What changed' })
     const { rerender } = render(summary({ status: 'feasible', detail: null, trips: 2 }))
     let note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
-    expect(note).toHaveTextContent('Fleet and dock capacity checked: 2 trips fit')
+    expect(note).toHaveTextContent('Truck and dock capacity checked: 2 trips fit')
     expect(note).not.toHaveTextContent('planned the trips together')
     expect(note).not.toHaveTextContent(caveat)
     expect(note).not.toHaveClass('caution')
 
     rerender(summary({ status: 'feasible', detail: null, trips: 1 }))
-    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
-      'Fleet and dock capacity checked: 1 trip fits',
-    )
+    expect(changed()).toHaveTextContent('Truck and dock capacity checked: 1 trip fits')
 
     rerender(
       summary({
@@ -227,21 +274,25 @@ describe('DecisionSummary', () => {
     expect(note).toHaveTextContent('LOT-1 has too little time before Sintering for its transfer.')
     expect(note).not.toHaveTextContent('capacity checked')
 
-    for (const status of ['not_configured', 'no_transfers'] as const) {
-      rerender(summary({ status, detail: 'not used', trips: 0 }))
-      note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
-      expect(note).toHaveClass('caution')
-      expect(note).toHaveTextContent(caveat)
-    }
+    rerender(summary({ status: 'no_transfers', detail: 'not used', trips: 0 }))
+    note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveTextContent(caveat)
+    // Release is refused while capacity is not set up (main.py), so the note says exactly that.
+    rerender(summary({ status: 'not_configured', detail: 'not used', trips: 2 }))
+    note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveTextContent(
+      'Truck and dock capacity are not set up, so they were not checked, and the plan cannot be released until they are.',
+    )
+    expect(note).not.toHaveTextContent('capacity checked')
     rerender(summary({ status: 'not_checked', detail: 'Lane PA-PB has no capacity', trips: 0 }))
     note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
     expect(note).toHaveClass('caution')
     expect(note).toHaveTextContent(
-      'Fleet and dock capacity could not be checked for this plan: Lane PA-PB has no capacity.',
+      'Truck and dock capacity could not be checked for this plan: Lane PA-PB has no capacity.',
     )
     expect(note).not.toHaveTextContent('capacity checked')
     rerender(summary())
-    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(caveat)
+    expect(changed()).toHaveTextContent(caveat)
   })
 
   it('says when the solver planned cross-plant trips with manufacturing', () => {
@@ -251,14 +302,14 @@ describe('DecisionSummary', () => {
         before={metrics()}
         after={metrics({ transport_constrained: true })}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={provenance}
         crossPlant={1}
         transport={{ status: 'feasible', detail: null, trips: 1 }}
       />,
     )
-    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
-      'Fleet and dock capacity checked: 1 trip fits. The solver planned the trips together with manufacturing.',
+    expect(screen.getByRole('region', { name: 'What changed' })).toHaveTextContent(
+      'Truck and dock capacity checked: 1 trip fits. The solver planned the trips together with production.',
     )
   })
 
@@ -269,7 +320,7 @@ describe('DecisionSummary', () => {
         before={metrics()}
         after={metrics()}
         beforeLabel="FIFO reference"
-        afterLabel="Proposed"
+        afterLabel="Proposed plan"
         provenance={provenance}
         releaseChange={{
           dispatch_id: 3,
@@ -284,8 +335,8 @@ describe('DecisionSummary', () => {
         }}
       />,
     )
-    expect(screen.getByRole('region', { name: 'Decision summary' })).toHaveTextContent(
-      '7 of 10 shared operations keep their machine and time; 2 move in time and 1 move to another machine. 4 operations are new and 5 from the release are no longer planned',
+    expect(screen.getByRole('region', { name: 'What changed' })).toHaveTextContent(
+      '7 of 10 shared operations keep their machine and time. 2 move in time and 1 move to another machine. 4 are new, and 5 from the release are no longer planned',
     )
   })
 })

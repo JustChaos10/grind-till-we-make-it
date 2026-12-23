@@ -122,7 +122,7 @@ with sync_playwright() as p:
     failures += check('Previous data warning', page.get_by_text('Showing the last successfully loaded data. Retry to update it.'))
     fail_path = ''
     page.get_by_role('button', name='Run comparison').click()
-    expect(page.get_by_text('Proposed model schedule ready')).to_be_visible()
+    expect(page.get_by_role('region', name='Decision summary')).to_be_visible()
     failures += check('Optimization results', page.locator('body'))
     run_optimization = page.get_by_role('button', name='Run optimization', exact=True)
     run_optimization.hover()

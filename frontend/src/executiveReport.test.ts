@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { executiveReportMarkdown } from './executiveReport'
+import { executiveReportHtml } from './executiveReport'
 import type { OptimizeResponse } from './types'
 
 describe('executive report', () => {
@@ -24,24 +24,42 @@ describe('executive report', () => {
             objective_profile: 'on_time_delivery',
             method: 'cp_sat',
             solver_status: 'OPTIMAL',
-            validation: { passed: true, operations_checked: 34 },
+            validation: { passed: true, operations_checked: 34, rule_families: [] },
           },
         },
       },
       why_late: {
+        baseline: [],
         optimized: [
-          { wo_number: 'WO-7', delay_hours: 2, priority: 5, explanation: 'Furnace queue' },
+          {
+            work_order_id: 'w7',
+            wo_number: 'WO-7',
+            due_date_hours: 40,
+            completion_hours: 42,
+            delay_hours: 2,
+            priority: 5,
+            explanation: 'Longest wait: 3 h for <furnace> F-1',
+          },
         ],
       },
     } as unknown as OptimizeResponse
-    const markdown = executiveReportMarkdown(result, 'ERP import', new Date('2026-12-07T10:00:00Z'))
+    const html = executiveReportHtml(
+      result,
+      'Imported & unverified',
+      new Date('2026-12-07T10:00:00Z'),
+    )
 
-    expect(markdown).toContain('Factory snapshot: ERP import')
-    expect(markdown).toContain('| Projected late orders | 8.00 | 6.00 | -2.00 |')
-    expect(markdown).toContain('OPTIMAL')
-    expect(markdown).toContain('Independent schedule validation: passed (34 operations checked)')
-    expect(markdown).toContain('not measured savings')
-    expect(markdown).toContain('Planner review and approval are required')
-    expect(markdown).toContain('WO-7: 2.00 h projected delay')
+    expect(html).toContain('Data: Imported &amp; unverified')
+    expect(html).toContain('The proposed plan has 6 late orders. The FIFO reference has 8.')
+    expect(html).toContain('<td>Late orders</td><td>8</td><td>6</td><td>Better, −2 orders</td>')
+    expect(html).toContain('<td>Furnace loads</td><td>—</td><td>—</td><td>Unavailable</td>')
+    expect(html).toContain('Proven best for this goal')
+    expect(html).toContain('Independent checks passed')
+    expect(html).toContain('34 operations')
+    expect(html).toContain('not measured savings')
+    expect(html).toContain('Only a named administrator can release a plan')
+    expect(html).not.toMatch(/approval/i)
+    expect(html).toContain('<td>WO-7</td><td>5</td><td>hour 40</td><td>hour 42</td><td>2 h</td>')
+    expect(html).toContain('for &lt;furnace&gt; F-1')
   })
 })
