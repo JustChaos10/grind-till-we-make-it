@@ -1,7 +1,11 @@
 import { useState } from 'react'
 import { api } from './api'
 import { pageSize, jsonRequest, useAction, Feedback } from './AdminShared'
+import { plural } from './format'
+import { inWords } from './labels'
+import { ObservedTimestamp } from './PlanningClock'
 import type { PlanDecision } from './types'
+import { useLoaded } from './useLoaded'
 
 export type DispatchSummary = {
   id: number
@@ -28,21 +32,27 @@ const verdicts: Record<PlanDecision['decision'], string> = {
   needs_changes: 'asked for changes to this plan',
 }
 
+const isPreview = (value: ReleasePreview) => typeof value?.schedule_version_id === 'string'
+
 export function ScheduleDispatch() {
   const action = useAction<DispatchSummary | DispatchStatus>()
   const [schedule, setSchedule] = useState('')
   const [origin, setOrigin] = useState('')
   const [confirmed, setConfirmed] = useState(false)
   const [overrideReason, setOverrideReason] = useState('')
-  const preview = useAction<ReleasePreview>()
+  // The plan whose recorded decision is read. A newer ID cancels the check of an older one.
+  const [checked, setChecked] = useState('')
   const path = '/api/admin/schedule-dispatch'
-  const review = preview.result?.schedule_version_id === schedule.trim() ? preview.result : null
+  const preview = useLoaded<ReleasePreview>(
+    checked ? `${path}/preview?${new URLSearchParams({ schedule_version_id: checked })}` : null,
+    isPreview,
+  )
+  const review = preview.data?.schedule_version_id === schedule.trim() ? preview.data : null
   const overrideRequired = review?.override_reason_required ?? false
 
   function loadDecision() {
-    if (!schedule.trim()) return
-    const params = new URLSearchParams({ schedule_version_id: schedule.trim() })
-    void preview.run(() => api<ReleasePreview>(`${path}/preview?${params}`))
+    if (schedule.trim() === checked) preview.reload()
+    else setChecked(schedule.trim())
   }
 
   function loadStatus(after = 0) {
@@ -62,6 +72,7 @@ export function ScheduleDispatch() {
   return (
     <section aria-labelledby="dispatch-heading">
       <h3 id="dispatch-heading">Release schedule to ERP or MES</h3>
+      <p>The schedule ID is under Technical details when a plan is open in Factory data.</p>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -94,7 +105,7 @@ export function ScheduleDispatch() {
                 setOverrideReason('')
                 clearConfirmation()
               }}
-              onBlur={loadDecision}
+              onBlur={() => setChecked(schedule.trim())}
             />
           </label>
           <button type="button" disabled={!schedule.trim()} onClick={() => loadStatus()}>
@@ -117,6 +128,9 @@ export function ScheduleDispatch() {
               {review.latest_decision.actor} {verdicts[review.latest_decision.decision]}:{' '}
               {review.latest_decision.reason}
             </p>
+          )}
+          {preview.error && checked === schedule.trim() && !action.error && (
+            <p role="alert">Could not read the recorded decision: {preview.error}</p>
           )}
           {overrideRequired && (
             <label>
@@ -153,8 +167,8 @@ export function ScheduleDispatch() {
       <Feedback {...action}>
         {action.result && (
           <p>
-            Release {action.result.id} contains {action.result.operation_count} operations for{' '}
-            {action.result.source}.
+            Release {action.result.id} contains {plural(action.result.operation_count, 'operation')}{' '}
+            for {action.result.source}.
           </p>
         )}
       </Feedback>
@@ -166,8 +180,8 @@ export function ScheduleDispatch() {
             <ul aria-label="Execution updates">
               {status.events.map((event) => (
                 <li key={event.id}>
-                  {event.operation_id} · {event.status} ·{' '}
-                  <time dateTime={event.occurred_at}>{event.occurred_at}</time>
+                  {inWords(event.status)} · <ObservedTimestamp value={event.occurred_at} /> ·
+                  operation <code>{event.operation_id}</code>
                 </li>
               ))}
             </ul>
@@ -234,7 +248,9 @@ export type AdherenceReport = {
 function delayText(minutes: number | null) {
   if (minutes == null) return '—'
   if (minutes === 0) return 'on plan'
-  return `${Math.abs(minutes)} min ${minutes > 0 ? 'late' : 'early'}`
+  const size = Math.abs(minutes)
+  const length = size < 120 ? `${size} min` : `${modelHour.format(Math.round(size / 6) / 10)} h`
+  return `${length} ${minutes > 0 ? 'late' : 'early'}`
 }
 
 export function ExecutionAdherence() {
@@ -279,7 +295,7 @@ export function ExecutionAdherence() {
       {report && (
         <>
           <p>
-            {report.counts.operations} operations: {report.counts.completed} completed (
+            {plural(report.counts.operations, 'operation')}: {report.counts.completed} completed (
             {report.counts.completed_on_time} on time), {report.counts.in_progress} in progress,{' '}
             {report.counts.not_started} not started ({report.counts.overdue_to_start} past their
             planned start), {report.counts.canceled} canceled. {report.counts.started_on_time}{' '}
@@ -292,8 +308,9 @@ export function ExecutionAdherence() {
                 <tr>
                   <th scope="col">Order</th>
                   <th scope="col">Stage</th>
-                  <th scope="col">Resource</th>
+                  <th scope="col">Machine</th>
                   <th scope="col">State</th>
+                  <th scope="col">Planned start</th>
                   <th scope="col">Start</th>
                   <th scope="col">Finish</th>
                 </tr>
@@ -304,7 +321,10 @@ export function ExecutionAdherence() {
                     <th scope="row">{row.wo_number}</th>
                     <td>{row.stage}</td>
                     <td>{row.resource_id}</td>
-                    <td>{row.state.replace('_', ' ')}</td>
+                    <td>{inWords(row.state)}</td>
+                    <td>
+                      <ObservedTimestamp value={row.planned_start} />
+                    </td>
                     <td>{delayText(row.start_delay_minutes)}</td>
                     <td>{delayText(row.end_delay_minutes)}</td>
                   </tr>
@@ -365,7 +385,7 @@ export function TransportPreview() {
           <p>
             {result.detail ??
               (result.transfer_count
-                ? `${result.transfer_count} transfers fit the available fleet and docks.`
+                ? `${plural(result.transfer_count, 'transfer')} ${result.transfer_count === 1 ? 'fits' : 'fit'} the available fleet and docks.`
                 : 'No transfers between plants are scheduled.')}
           </p>
         )}
@@ -375,7 +395,7 @@ export function TransportPreview() {
           <p>
             Times are in hours from{' '}
             {result.model_hour_zero ? (
-              <time dateTime={result.model_hour_zero}>{result.model_hour_zero}</time>
+              <ObservedTimestamp value={result.model_hour_zero} />
             ) : (
               'the schedule start'
             )}

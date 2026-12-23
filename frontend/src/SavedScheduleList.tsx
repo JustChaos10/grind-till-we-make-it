@@ -79,65 +79,65 @@ export function SavedScheduleList({
         </p>
       )}
       {list && list.items.length > 0 && (
-        <>
-          <div className="data-table-wrap page-table">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Plan</th>
-                  <th scope="col">Saved</th>
-                  <th scope="col">Goal</th>
-                  <th scope="col">Result</th>
-                  <th scope="col" className="numeric">
-                    Late orders
+        <div className="data-table-wrap page-table">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Plan</th>
+                <th scope="col">Saved</th>
+                <th scope="col">Goal</th>
+                <th scope="col">Result</th>
+                <th scope="col" className="numeric">
+                  Late orders
+                </th>
+                <th scope="col" className="numeric">
+                  Furnace loads
+                </th>
+                <th scope="col" className="numeric">
+                  Last order finishes
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {list.items.map((version) => (
+                <tr key={version.id}>
+                  <th scope="row">
+                    <button
+                      className="row-link"
+                      type="button"
+                      aria-label={`Open ${planName(version)}, saved ${localTime(version.created_at)}`}
+                      onClick={() => onOpen(version.id)}
+                    >
+                      {planName(version)}
+                    </button>
                   </th>
-                  <th scope="col" className="numeric">
-                    Furnace loads
-                  </th>
-                  <th scope="col" className="numeric">
-                    Last order finishes
-                  </th>
+                  <td>
+                    <time dateTime={version.created_at}>{localTime(version.created_at)}</time>
+                  </td>
+                  <td>
+                    {version.provenance?.objective_profile
+                      ? objectiveLabels[version.provenance.objective_profile]
+                      : version.mode === 'NAIVE_ERP'
+                        ? 'First in, first out'
+                        : '—'}
+                  </td>
+                  <td>{solverStatusLabel(version.provenance?.solver_status)}</td>
+                  <td className="numeric">{fmt(version.metrics?.late_orders, 0)}</td>
+                  <td className="numeric">{fmt(version.metrics?.furnace_runs, 0)}</td>
+                  <td className="numeric">{atHour(version.metrics?.makespan_hours)}</td>
                 </tr>
-              </thead>
-              <tbody>
-                {list.items.map((version) => (
-                  <tr key={version.id}>
-                    <th scope="row">
-                      <button
-                        className="row-link"
-                        type="button"
-                        aria-label={`Open ${planName(version)}, saved ${localTime(version.created_at)}`}
-                        onClick={() => onOpen(version.id)}
-                      >
-                        {planName(version)}
-                      </button>
-                    </th>
-                    <td>
-                      <time dateTime={version.created_at}>{localTime(version.created_at)}</time>
-                    </td>
-                    <td>
-                      {version.provenance?.objective_profile
-                        ? objectiveLabels[version.provenance.objective_profile]
-                        : version.mode === 'NAIVE_ERP'
-                          ? 'First in, first out'
-                          : '—'}
-                    </td>
-                    <td>{solverStatusLabel(version.provenance?.solver_status)}</td>
-                    <td className="numeric">{fmt(version.metrics?.late_orders, 0)}</td>
-                    <td className="numeric">{fmt(version.metrics?.furnace_runs, 0)}</td>
-                    <td className="numeric">{atHour(version.metrics?.makespan_hours)}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-          <Pager
-            page={list}
-            noun="schedules"
-            busy={busy}
-            onOffset={(offset) => setRequest({ ...request, offset })}
-          />
-        </>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {list && (
+        <Pager
+          page={list}
+          noun="schedules"
+          busy={busy}
+          onOffset={(offset) => setRequest({ ...request, offset })}
+        />
       )}
     </section>
   )

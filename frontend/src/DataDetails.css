@@ -177,7 +177,8 @@
   .page-table {
     overflow: visible;
   }
-  .data-details .page-table .data-table thead th {
+  /* Only the list itself: a table inside an open row keeps its own scroll box. */
+  .data-details .page-table > .data-table > thead > tr > th {
     top: var(--topbar-height);
   }
 }
@@ -297,6 +298,13 @@
 .data-details .tile-row {
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
   margin-top: var(--space-5);
+}
+/* Label, figure and note share rows, so a label on two lines does not push its figure down. */
+.data-details .tile {
+  display: grid;
+  grid-row: span 3;
+  grid-template-rows: subgrid;
+  row-gap: 0;
 }
 .plain-list {
   margin: var(--space-3) 0 0;
@@ -419,6 +427,7 @@
     gap: var(--space-4);
     margin-inline: -14px;
     padding-inline: 14px;
+    scroll-padding-inline: 14px;
   }
   .data-tabs button {
     font-size: var(--font-size-secondary);

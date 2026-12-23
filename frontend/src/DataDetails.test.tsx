@@ -271,3 +271,36 @@ it('offers a retry when a section cannot be read', async () => {
   expect(await screen.findByRole('button', { name: 'WO-1' })).toBeVisible()
   expect(screen.queryByRole('alert')).toBeNull()
 })
+
+it('names an order the plan still knows after it closed, and opens an earlier plan in place', async () => {
+  answers['/api/schedules/run-3'] = () => ({
+    ...version('run-3', {
+      provenance: {
+        ...provenance,
+        operation_pins: { source_schedule_id: 'run-1', source_operation_ids: ['op-1'] },
+      },
+    }),
+    operations: [{ ...operation('op-9', 'gone', 'Molding'), wo_number: 'WO-CLOSED' }],
+    time_origin: 'Hour 0.',
+  })
+  window.history.replaceState(null, '', '/?schedule=run-3#data')
+  show()
+  expect(await screen.findByRole('rowheader', { name: 'WO-CLOSED' })).toBeVisible()
+  fireEvent.click(screen.getByRole('button', { name: 'Open the earlier plan' }))
+  await waitFor(() => expect(paths()).toContain('/api/schedules/run-1'))
+  expect(window.location.search).toBe('?schedule=run-1')
+  expect(await screen.findByRole('heading', { name: 'Proposed plan' })).toHaveFocus()
+})
+
+it('keeps the page buttons when the list became shorter than the page shown', async () => {
+  answers['/api/work-orders'] = (path) =>
+    path.includes('offset=50')
+      ? { items: [], total: 60, offset: 50, limit: 50 }
+      : { items: [order], total: 60, offset: 0, limit: 50 }
+  show()
+  fireEvent.click(await screen.findByRole('button', { name: 'Next work orders' }))
+  const back = screen.getByRole('button', { name: 'Previous work orders' })
+  await waitFor(() => expect(back).toBeEnabled())
+  fireEvent.click(back)
+  expect(await screen.findByRole('button', { name: 'WO-1' })).toBeVisible()
+})

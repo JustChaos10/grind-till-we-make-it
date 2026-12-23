@@ -16,6 +16,7 @@ type ReadinessReport = {
     excluded_work_orders: number
     orders_by_current_stage: Record<string, number>
     resources_with_calendar_coverage: number
+    molding_parts: number
     molding_parts_with_tool_id: number
   }
   checks: {
@@ -56,11 +57,6 @@ export function FactoryReadiness({
     error,
     reload,
   } = useLoaded<ReadinessReport>(active ? '/api/factory/readiness' : null, isReport, refreshKey)
-  // The report counts molded parts without a mold only when it lists that gap.
-  const namedMolds = report?.counts.molding_parts_with_tool_id ?? 0
-  const moldedParts =
-    namedMolds +
-    (report?.checks.find((check) => check.key === 'mold_identity')?.affected_count ?? 0)
 
   return (
     <section className="panel" aria-labelledby="readiness-heading">
@@ -108,9 +104,11 @@ export function FactoryReadiness({
             />
             <Tile
               label="Parts linked to a physical mold"
-              value={namedMolds}
+              value={report.counts.molding_parts_with_tool_id}
               note={
-                moldedParts ? `of ${plural(moldedParts, 'molded part')}` : 'No molded parts listed'
+                report.counts.molding_parts
+                  ? `of ${plural(report.counts.molding_parts, 'molded part')}`
+                  : 'No molded parts listed'
               }
             />
           </div>

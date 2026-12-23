@@ -1,6 +1,15 @@
 import { useState } from 'react'
 import { api } from './api'
-import { type AdminResult, pageSize, useAction, Feedback, ResultDetails } from './AdminShared'
+import {
+  type AdminResult,
+  type RejectedRow,
+  pageSize,
+  useAction,
+  Feedback,
+  RejectedRows,
+  ResultDetails,
+} from './AdminShared'
+import { plural } from './format'
 
 const importTypes = {
   erp: { label: 'ERP CSV', path: '/api/import/erp-csv' },
@@ -162,8 +171,9 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
       {kind === 'erp' && previewed && action.result && (
         <div className="admin-import-preview" aria-label="ERP CSV preview results">
           <b>
-            {action.result.accepted ?? 0} rows passed · {action.result.rejected ?? 0} rows need
-            fixes
+            {plural(action.result.accepted ?? 0, 'row')} passed ·{' '}
+            {plural(action.result.rejected ?? 0, 'row')}{' '}
+            {action.result.rejected === 1 ? 'needs' : 'need'} fixes
           </b>
           <p>
             {action.result.rejected
@@ -171,14 +181,7 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
               : 'No rejected rows. The preview has not changed factory data.'}
           </p>
           {action.result.rejected_rows && action.result.rejected_rows.length > 0 && (
-            <ul>
-              {action.result.rejected_rows.slice(0, 10).map((row, index) => (
-                <li key={`${row.row}-${row.work_order_id ?? index}`}>
-                  CSV row {row.row}
-                  {row.work_order_id ? ` (${row.work_order_id})` : ''}: {row.errors.join('; ')}
-                </li>
-              ))}
-            </ul>
+            <RejectedRows rows={action.result.rejected_rows.slice(0, 10)} noun="CSV row" />
           )}
           {(action.result.rejected_rows?.length ?? 0) > 10 && (
             <small>
@@ -187,6 +190,12 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
             </small>
           )}
         </div>
+      )}
+      {!previewed && Boolean(action.result?.rejected) && (
+        <p>
+          Rejected rows were not imported. Review them with the batch ID below, correct the source
+          and import it again.
+        </p>
       )}
       {action.result && <ResultDetails value={action.result} />}
     </section>
@@ -200,7 +209,7 @@ export function ImportRejections({
   batchId: string
   setBatchId: (id: string) => void
 }) {
-  const action = useAction<AdminResult>()
+  const action = useAction<AdminResult & { items?: RejectedRow[] }>()
   const [offset, setOffset] = useState(0)
   const [loadedBatch, setLoadedBatch] = useState('')
 
@@ -208,7 +217,7 @@ export function ImportRejections({
     const id = batchId.trim()
     if (!id) return
     const result = await action.run(() =>
-      api<AdminResult>(
+      api<AdminResult & { items?: RejectedRow[] }>(
         `/api/import/batches/${encodeURIComponent(id)}/rejections?offset=${page}&limit=${pageSize}`,
       ),
     )
@@ -221,6 +230,7 @@ export function ImportRejections({
   return (
     <section aria-labelledby="rejection-heading">
       <h3 id="rejection-heading">Import rejections</h3>
+      <p>An import fills in its batch ID here. Older ones are in Factory data, under Imports.</p>
       <form
         onSubmit={(event) => {
           event.preventDefault()
@@ -246,24 +256,26 @@ export function ImportRejections({
       <Feedback {...action}>
         {action.result && loadedBatch === batchId.trim() && (
           <p>
-            {action.result.total ?? 0} rejected rows in batch {loadedBatch}.
+            {plural(action.result.total ?? 0, 'rejected row')} in batch {loadedBatch}.
           </p>
         )}
       </Feedback>
       {action.result && loadedBatch === batchId.trim() && Boolean(action.result.items?.length) && (
         <>
-          <ResultDetails value={action.result.items} />
-          <div className="admin-actions">
-            <button disabled={offset === 0} onClick={() => void load(offset - pageSize)}>
-              Previous rows
-            </button>
-            <button
-              disabled={offset + pageSize >= (action.result.total ?? 0)}
-              onClick={() => void load(offset + pageSize)}
-            >
-              Next rows
-            </button>
-          </div>
+          <RejectedRows rows={action.result.items!} noun="Row" />
+          {(action.result.total ?? 0) > pageSize && (
+            <div className="admin-actions">
+              <button disabled={offset === 0} onClick={() => void load(offset - pageSize)}>
+                Previous rows
+              </button>
+              <button
+                disabled={offset + pageSize >= (action.result.total ?? 0)}
+                onClick={() => void load(offset + pageSize)}
+              >
+                Next rows
+              </button>
+            </div>
+          )}
         </>
       )}
     </section>

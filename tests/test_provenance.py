@@ -32,6 +32,8 @@ def test_drill_down_and_schedule_history(client, monkeypatch):
     assert detail['provenance']['time_origin'] == 'planning_snapshot_relative_hours'
     assert detail['provenance'] == result.json()['comparison']['optimized']['provenance']
     assert detail['operations'] and all(op['modeled_wait_hours'] >= 0 for op in detail['operations'])
+    numbers = {item['id']: item['wo_number'] for item in client.get('/api/work-orders?limit=200').json()['items']}
+    assert all(op['wo_number'] == numbers[op['work_order_id']] for op in detail['operations'])
     assert client.get('/api/schedules/missing').status_code == 404
     assert client.get('/api/provenance/metrics').json()['metric_definition_version'] == 'schedule-metrics-v1'
 
@@ -282,6 +284,8 @@ def test_saved_schedule_comparison_and_csv(client, monkeypatch):
     assert comparison['total'] == sum(comparison['coverage'].values()) > 1
     first, = comparison['items']
     assert first['coverage'] == 'matched_stages'
+    names = {op['work_order_id']: op['wo_number'] for op in expected_operations}
+    assert first['wo_number'] == names[first['work_order_id']]
     assert first['completion_delta_hours'] == round(first['selected_end_hour'] - first['reference_end_hour'], 4)
     response = client.get(compare_url, params={'reference_id': reference, 'limit': 1, 'offset': 1}, headers=headers)
     assert response.json()['items'][0]['work_order_id'] != first['work_order_id']

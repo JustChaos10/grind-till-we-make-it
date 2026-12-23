@@ -102,6 +102,8 @@ export function useWorkbench() {
   const [board, setBoard] = useState<Board | null>(null)
   const [resources, setResources] = useState<Resource[]>([])
   const [orders, setOrders] = useState<WorkOrder[]>([])
+  // Kept apart from `orders`: these can be looked up but never planned.
+  const [heldOrders, setHeldOrders] = useState<WorkOrder[]>([])
   const [planningStep, setPlanningStep] = useState<PlanningStep>(15)
   const lastPlanningStep = useRef<PlanningStep>(15)
   const [optimization, setOptimization] = useState<Optimization | null>(null)
@@ -296,6 +298,7 @@ export function useWorkbench() {
       setMetadataCurrent(metadata !== null)
       setResources(catalog.resources)
       setOrders(catalog.work_orders)
+      setHeldOrders(catalog.held_work_orders ?? [])
       const nextPlanningStep = catalog.planning_step_minutes ?? 15
       if (lastPlanningStep.current !== nextPlanningStep) {
         lastPlanningStep.current = nextPlanningStep
@@ -755,6 +758,7 @@ export function useWorkbench() {
     board,
     resources,
     orders,
+    heldOrders,
     planningStep,
     optimization,
     scenarioName,

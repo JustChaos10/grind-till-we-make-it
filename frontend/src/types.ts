@@ -460,5 +460,7 @@ export type PlanningStep = 1 | 5 | 15
 export type CatalogResponse = {
   resources: Resource[]
   work_orders: WorkOrder[]
+  /** Orders on quality hold. Plans leave them out, so they are never a planning choice. */
+  held_work_orders?: WorkOrder[]
   planning_step_minutes?: PlanningStep
 }

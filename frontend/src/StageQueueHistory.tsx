@@ -14,7 +14,13 @@ type Visit = {
 }
 
 /** Queue visits another system recorded for one order. Measured, not planned. */
-export function StageQueueHistory({ orderId }: { orderId: string }) {
+export function StageQueueHistory({
+  orderId,
+  refreshKey,
+}: {
+  orderId: string
+  refreshKey?: number
+}) {
   const [offset, setOffset] = useState(0)
   const query = new URLSearchParams({
     work_order_id: orderId,
@@ -24,6 +30,7 @@ export function StageQueueHistory({ orderId }: { orderId: string }) {
   const { data, busy, error, reload } = useLoaded<Page<Visit>>(
     `/api/stage-queue-history?${query}`,
     isPage,
+    refreshKey,
   )
 
   return (

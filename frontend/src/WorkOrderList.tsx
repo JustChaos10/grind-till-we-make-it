@@ -34,7 +34,7 @@ type Order = {
   latest_quality_release?: { code: string; released_at: string; resulting_status: string } | null
 }
 
-function OrderFacts({ order }: { order: Order }) {
+function OrderFacts({ order, refreshKey }: { order: Order; refreshKey?: number }) {
   const transfers = Object.entries(order.stage_transfers ?? {})
   return (
     <>
@@ -82,7 +82,7 @@ function OrderFacts({ order }: { order: Order }) {
           </div>
         )}
       </dl>
-      <StageQueueHistory orderId={order.id} />
+      <StageQueueHistory orderId={order.id} refreshKey={refreshKey} />
     </>
   )
 }
@@ -149,80 +149,80 @@ export function WorkOrderList({ active, refreshKey }: { active: boolean; refresh
         </p>
       )}
       {data && data.items.length > 0 && (
-        <>
-          <div className="data-table-wrap page-table">
-            <table className="data-table">
-              <thead>
-                <tr>
-                  <th scope="col">Order</th>
-                  <th scope="col">Part (SKU)</th>
-                  <th scope="col">Now at</th>
-                  <th scope="col">Status</th>
-                  <th scope="col">Plant</th>
-                  <th scope="col" className="numeric">
-                    Quantity
-                  </th>
-                  <th scope="col" className="numeric">
-                    Due
-                  </th>
-                  <th scope="col" className="numeric">
-                    Age (h)
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {data.items.map((order) => {
-                  const open = openId === order.id
-                  return (
-                    <Fragment key={order.id}>
-                      <tr className={open ? 'row-open' : undefined}>
-                        <th scope="row">
-                          <button
-                            className="row-toggle"
-                            type="button"
-                            aria-expanded={open}
-                            onClick={() => setOpenId(open ? '' : order.id)}
-                          >
-                            <ChevronRight size={16} aria-hidden="true" />
-                            {order.wo_number}
-                          </button>
-                        </th>
-                        <td>{order.sku_code}</td>
-                        <td>{order.current_stage}</td>
-                        <td>
-                          {order.status === 'QUALITY_HOLD' ? (
-                            <Chip tone="caution">Quality hold</Chip>
-                          ) : (
-                            inWords(order.status)
-                          )}
+        <div className="data-table-wrap page-table">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Order</th>
+                <th scope="col">Part (SKU)</th>
+                <th scope="col">Now at</th>
+                <th scope="col">Status</th>
+                <th scope="col">Plant</th>
+                <th scope="col" className="numeric">
+                  Quantity
+                </th>
+                <th scope="col" className="numeric">
+                  Due
+                </th>
+                <th scope="col" className="numeric">
+                  Age (h)
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {data.items.map((order) => {
+                const open = openId === order.id
+                return (
+                  <Fragment key={order.id}>
+                    <tr className={open ? 'row-open' : undefined}>
+                      <th scope="row">
+                        <button
+                          className="row-toggle"
+                          type="button"
+                          aria-expanded={open}
+                          onClick={() => setOpenId(open ? '' : order.id)}
+                        >
+                          <ChevronRight size={16} aria-hidden="true" />
+                          {order.wo_number}
+                        </button>
+                      </th>
+                      <td>{order.sku_code}</td>
+                      <td>{order.current_stage}</td>
+                      <td>
+                        {order.status === 'QUALITY_HOLD' ? (
+                          <Chip tone="caution">Quality hold</Chip>
+                        ) : (
+                          inWords(order.status)
+                        )}
+                      </td>
+                      <td>{order.plant}</td>
+                      <td className="numeric">{fmt(order.quantity, 0)}</td>
+                      <td className="numeric">{atHour(order.due_date_hours)}</td>
+                      <td className="numeric">{hourNumber(order.wip_age_hours)}</td>
+                    </tr>
+                    {open && (
+                      <tr className="row-details">
+                        <td colSpan={8}>
+                          <OrderFacts order={order} refreshKey={refreshKey} />
                         </td>
-                        <td>{order.plant}</td>
-                        <td className="numeric">{fmt(order.quantity, 0)}</td>
-                        <td className="numeric">{atHour(order.due_date_hours)}</td>
-                        <td className="numeric">{hourNumber(order.wip_age_hours)}</td>
                       </tr>
-                      {open && (
-                        <tr className="row-details">
-                          <td colSpan={8}>
-                            <OrderFacts order={order} />
-                          </td>
-                        </tr>
-                      )}
-                    </Fragment>
-                  )
-                })}
-              </tbody>
-            </table>
-          </div>
-          <Pager
-            page={data}
-            noun="work orders"
-            busy={busy}
-            onOffset={(offset) => setRequest({ ...request, offset })}
-          >
-            {request.query && ` matching “${request.query}”`}
-          </Pager>
-        </>
+                    )}
+                  </Fragment>
+                )
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+      {data && (
+        <Pager
+          page={data}
+          noun="work orders"
+          busy={busy}
+          onOffset={(offset) => setRequest({ ...request, offset })}
+        >
+          {request.query && ` matching “${request.query}”`}
+        </Pager>
       )}
     </section>
   )

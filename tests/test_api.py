@@ -206,6 +206,18 @@ def test_verified_replay_requires_matching_runtime_and_results(client, monkeypat
         incompatible = client.post(endpoint, json=request)
         assert incompatible.status_code == 409
         assert 'original scheduling runtime' in incompatible.json()['detail']
+    with monkeypatch.context() as patch:
+        solve = main.run_solver
+
+        def stopped_on_clock(*args, **kwargs):
+            result = solve(*args, **kwargs)
+            result.metrics['reproducible'] = False
+            return result
+
+        patch.setattr(main, 'run_solver', stopped_on_clock)
+        unfinished = client.post(endpoint, json=request)
+        assert unfinished.status_code == 409
+        assert 'ran out of time' in unfinished.json()['detail']
     with sqlite3.connect(client.app.state.database_path) as connection:
         connection.execute(
             "UPDATE schedule_versions SET provenance = json_set(provenance, '$.replay_verification.reference', 'bad') "

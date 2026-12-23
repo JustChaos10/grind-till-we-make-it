@@ -24,6 +24,7 @@ describe('factory readiness', () => {
             excluded_work_orders: 3,
             orders_by_current_stage: { Molding: 20 },
             resources_with_calendar_coverage: 2,
+            molding_parts: 12,
             molding_parts_with_tool_id: 4,
           },
           checks: [

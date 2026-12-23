@@ -24,6 +24,8 @@ export type Version = {
 export type Operation = {
   id: string
   work_order_id: string
+  /** Missing when the order has since been removed. */
+  wo_number?: string | null
   resource_id: string
   stage: string
   start_hour: number

@@ -353,6 +353,7 @@ export function SavedSchedule({
   reference,
   onReference,
   onBack,
+  onOpen,
   actions,
 }: {
   id: string
@@ -361,6 +362,7 @@ export function SavedSchedule({
   reference: PlanReference | null
   onReference: (reference: PlanReference | null) => void
   onBack: () => void
+  onOpen: (id: string) => void
   actions: PlanActions
 }) {
   const heading = useRef<HTMLHeadingElement>(null)
@@ -377,12 +379,15 @@ export function SavedSchedule({
   // Saved operations hold ids only. A record that has since been removed keeps its id.
   const names = useMemo<Names>(() => {
     const orderNames = new Map(orders.map((order) => [order.id, order.wo_number]))
+    // The plan names its own orders, including those that have closed since.
+    for (const { work_order_id, wo_number } of detail?.operations ?? [])
+      if (wo_number) orderNames.set(work_order_id, wo_number)
     const machineNames = new Map(resources.map((resource) => [resource.id, resource.name]))
     return {
       order: (key) => orderNames.get(key) ?? key,
       machine: (key) => machineNames.get(key) ?? key,
     }
-  }, [orders, resources])
+  }, [orders, resources, detail])
 
   const back = (
     <button className="text-button back-button" type="button" onClick={onBack}>
@@ -523,11 +528,13 @@ export function SavedSchedule({
           {provenance.operation_pins.freeze_before_hour != null &&
             `, everything before ${atHour(provenance.operation_pins.freeze_before_hour)}`}
           .{' '}
-          <a
-            href={`?schedule=${encodeURIComponent(provenance.operation_pins.source_schedule_id)}#data`}
+          <button
+            className="link-button"
+            type="button"
+            onClick={() => onOpen(provenance.operation_pins!.source_schedule_id)}
           >
             Open the earlier plan
-          </a>
+          </button>
         </p>
       )}
       {compareWith && compareWith.id !== detail.id && (

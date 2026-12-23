@@ -1,5 +1,5 @@
 import { LoadState } from './DataPage'
-import { inWords, localTime } from './labels'
+import { inWords, localTime, timeZoneName } from './labels'
 import { ResourceUtilization } from './ResourceUtilization'
 import type { Resource } from './types'
 import { useLoaded } from './useLoaded'
@@ -21,6 +21,7 @@ const sources: Record<string, string> = {
   erp: 'ERP work orders',
   calendar: 'Machine calendars',
   resources: 'Machines',
+  quality: 'Quality releases',
 }
 const isFreshness = (value: Freshness) => Array.isArray(value?.batches)
 
@@ -44,7 +45,8 @@ export function ImportHistory({
         <div>
           <h2 id="imports-heading">Imports</h2>
           <p>
-            What arrived, and when. The received time does not show how old the source data was.
+            What arrived, and when, in your time zone ({timeZoneName()}). The received time does not
+            show how old the source data was.
           </p>
         </div>
       </div>
@@ -108,12 +110,18 @@ export function ImportHistory({
               </tbody>
             </table>
           </div>
+          {data.batches.some((batch) => batch.rejected > 0) && (
+            <p className="data-note">
+              An administrator can list the rejected rows, with the reason for each, in Factory
+              administration under Import rejections. It needs the batch ID.
+            </p>
+          )}
           {data.batches.length === data.limit && (
             <p className="data-note">The {data.limit} most recent imports are listed.</p>
           )}
         </>
       )}
-      <ResourceUtilization resources={resources} />
+      <ResourceUtilization resources={resources} refreshKey={refreshKey} />
     </section>
   )
 }
