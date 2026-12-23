@@ -1,35 +1,36 @@
 import { useState } from 'react'
-import { api, fmt } from './api'
+import { api } from './api'
+import { Pager } from './DataPage'
+import { hourNumber } from './format'
+import type { Page } from './useLoaded'
 
 const coverageLabels = {
-  matched_stages: 'Matching stages',
+  matched_stages: 'Same stages',
   stages_differ: 'Different stages',
-  selected_only: 'Open schedule only',
-  reference_only: 'Reference schedule only',
+  selected_only: 'This plan only',
+  reference_only: 'Other plan only',
 }
 
 type Coverage = keyof typeof coverageLabels
-type Comparison = {
+type Comparison = Page<{
+  work_order_id: string
+  coverage: Coverage
+  selected_end_hour: number | null
+  reference_end_hour: number | null
+  completion_delta_hours: number | null
+}> & {
   comparable: boolean
   coverage: Record<Coverage, number>
-  items: {
-    work_order_id: string
-    coverage: Coverage
-    selected_end_hour: number | null
-    reference_end_hour: number | null
-    completion_delta_hours: number | null
-  }[]
-  total: number
-  offset: number
-  limit: number
 }
 
 export function SavedScheduleComparison({
-  referenceId,
+  reference,
   scheduleId,
+  orderName,
 }: {
-  referenceId: string
+  reference: { id: string; name: string }
   scheduleId: string
+  orderName: (id: string) => string
 }) {
   const [comparison, setComparison] = useState<Comparison | null>(null)
   const [error, setError] = useState('')
@@ -39,7 +40,7 @@ export function SavedScheduleComparison({
     setError('')
     setBusy(true)
     try {
-      const query = new URLSearchParams({ reference_id: referenceId, offset: String(offset) })
+      const query = new URLSearchParams({ reference_id: reference.id, offset: String(offset) })
       setComparison(
         await api<Comparison>(`/api/schedules/${encodeURIComponent(scheduleId)}/compare?${query}`),
       )
@@ -51,72 +52,78 @@ export function SavedScheduleComparison({
   }
 
   return (
-    <section aria-label="Saved schedule comparison">
-      <h4>Compare saved schedules</h4>
-      <p>Reference schedule {referenceId}</p>
-      <button className="secondary-button" disabled={busy} onClick={() => void compare(0)}>
-        Compare with reference schedule
+    <section className="data-subsection" aria-label="Saved schedule comparison">
+      <h3>Compare order by order</h3>
+      <p>The other plan is {reference.name}.</p>
+      <button
+        className="secondary-button"
+        type="button"
+        disabled={busy}
+        onClick={() => void compare(0)}
+      >
+        {comparison ? 'Compare again' : 'Compare finish times'}
       </button>
       {busy && <p role="status">Comparing saved schedules…</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
       {comparison && (
         <>
-          <p role="status">
+          <p className="comparison-counts" role="status">
             {Object.entries(coverageLabels)
               .map(([key, label]) => `${label} ${comparison.coverage[key as Coverage]}`)
               .join(' · ')}
           </p>
           <p>
             {comparison.comparable
-              ? 'A negative completion difference means the open schedule finishes the order earlier. Hours use the model planning origin.'
-              : 'Completion differences require matching input fingerprints and a shared model planning origin.'}
+              ? 'A negative difference means this plan finishes the order earlier. Hours count from the plan start.'
+              : 'These plans used different factory data or a different start, so finish times cannot be compared.'}
           </p>
           {comparison.items.length > 0 && (
-            <div className="late-table" role="region" aria-label="Order differences" tabIndex={0}>
-              <table>
+            <div
+              className="data-table-wrap bounded-table"
+              role="region"
+              aria-label="Order differences"
+              tabIndex={0}
+            >
+              <table className="data-table">
                 <thead>
                   <tr>
-                    <th scope="col">Work order ID</th>
-                    <th scope="col">Coverage</th>
-                    <th scope="col">Reference end h</th>
-                    <th scope="col">Open schedule end h</th>
-                    <th scope="col">Difference h</th>
+                    <th scope="col">Work order</th>
+                    <th scope="col">Planned in</th>
+                    <th scope="col" className="numeric">
+                      Other plan finishes (hour)
+                    </th>
+                    <th scope="col" className="numeric">
+                      This plan finishes (hour)
+                    </th>
+                    <th scope="col" className="numeric">
+                      Difference (h)
+                    </th>
                   </tr>
                 </thead>
                 <tbody>
                   {comparison.items.map((order) => (
                     <tr key={order.work_order_id}>
-                      <th scope="row">{order.work_order_id}</th>
+                      <th scope="row">{orderName(order.work_order_id)}</th>
                       <td>{coverageLabels[order.coverage]}</td>
-                      <td>{fmt(order.reference_end_hour, 4)}</td>
-                      <td>{fmt(order.selected_end_hour, 4)}</td>
-                      <td>{fmt(order.completion_delta_hours, 4)}</td>
+                      <td className="numeric">{hourNumber(order.reference_end_hour)}</td>
+                      <td className="numeric">{hourNumber(order.selected_end_hour)}</td>
+                      <td className="numeric">{hourNumber(order.completion_delta_hours)}</td>
                     </tr>
                   ))}
                 </tbody>
               </table>
             </div>
           )}
-          <p>
-            Showing {comparison.items.length ? comparison.offset + 1 : 0}–
-            {comparison.offset + comparison.items.length} of {comparison.total}
-          </p>
-          <div className="scenario-actions">
-            <button
-              className="secondary-button"
-              disabled={busy || comparison.offset === 0}
-              onClick={() => void compare(Math.max(0, comparison.offset - comparison.limit))}
-            >
-              Previous orders
-            </button>
-            <button
-              className="secondary-button"
-              disabled={busy || comparison.offset + comparison.limit >= comparison.total}
-              onClick={() => void compare(comparison.offset + comparison.limit)}
-            >
-              Next orders
-            </button>
-          </div>
+          <Pager
+            page={comparison}
+            noun="orders"
+            busy={busy}
+            onOffset={(offset) => void compare(offset)}
+          />
         </>
       )}
     </section>

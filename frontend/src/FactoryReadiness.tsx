@@ -1,5 +1,8 @@
-import { useState } from 'react'
-import { api } from './api'
+import { RefreshCw } from 'lucide-react'
+import { LoadState } from './DataPage'
+import { plural } from './format'
+import { Chip, Tile } from './ui'
+import { useLoaded } from './useLoaded'
 
 type ReadinessReport = {
   status: 'blocked' | 'review' | 'ready'
@@ -26,58 +29,113 @@ type ReadinessReport = {
   interpretation: string
 }
 
-export function FactoryReadiness() {
-  const [report, setReport] = useState<ReadinessReport | null>(null)
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
+const verdicts = {
+  blocked: 'Planning is blocked until the data below is fixed',
+  review: 'Planning can run, with gaps to review first',
+  ready: 'No gaps found in the planning data',
+}
+const levels = {
+  blocker: { label: 'Must fix', tone: 'bad' },
+  warning: { label: 'Review', tone: 'caution' },
+  info: { label: 'Note', tone: undefined },
+} as const
 
-  async function load() {
-    setBusy(true)
-    setError('')
-    try {
-      setReport(await api<ReadinessReport>('/api/factory/readiness'))
-    } catch (failure) {
-      setError(failure instanceof Error ? failure.message : 'Could not check factory readiness')
-    } finally {
-      setBusy(false)
-    }
-  }
+const isReport = (value: ReadinessReport) =>
+  Array.isArray(value?.checks) && Boolean(value.counts) && value.status in verdicts
+
+export function FactoryReadiness({
+  active = true,
+  refreshKey,
+}: {
+  active?: boolean
+  refreshKey?: number
+}) {
+  const {
+    data: report,
+    busy,
+    error,
+    reload,
+  } = useLoaded<ReadinessReport>(active ? '/api/factory/readiness' : null, isReport, refreshKey)
+  // The report counts molded parts without a mold only when it lists that gap.
+  const namedMolds = report?.counts.molding_parts_with_tool_id ?? 0
+  const moldedParts =
+    namedMolds +
+    (report?.checks.find((check) => check.key === 'mold_identity')?.affected_count ?? 0)
 
   return (
-    <section className="readiness-panel" aria-labelledby="readiness-heading">
-      <div>
-        <h3 id="readiness-heading">Factory data readiness</h3>
-        <p>Read-only check of input coverage and scheduling consistency.</p>
+    <section className="panel" aria-labelledby="readiness-heading">
+      <div className="panel-heading data-heading">
+        <div>
+          <h2 id="readiness-heading">Is the data ready for planning?</h2>
+          <p>Checks what was loaded for gaps and contradictions. It changes nothing.</p>
+        </div>
+        <button className="secondary-button" type="button" onClick={reload} disabled={busy}>
+          <RefreshCw size={15} aria-hidden="true" />
+          {busy ? 'Checking…' : 'Check again'}
+        </button>
       </div>
-      <button className="secondary-button" onClick={() => void load()} disabled={busy}>
-        {busy ? 'Checking…' : report ? 'Refresh readiness check' : 'Check factory readiness'}
-      </button>
-      {error && <p role="alert">{error}</p>}
+      <LoadState
+        busy={busy}
+        error={error}
+        loaded={report !== null}
+        what="readiness check"
+        onRetry={reload}
+      />
       {report && (
-        <div className="readiness-results">
-          <p role="status">
-            <b>{report.status.toUpperCase()}</b> · {report.counts.schedulable_work_orders}{' '}
-            schedulable orders · {report.counts.active_resources} active machines ·{' '}
-            {report.counts.parts} SKUs
+        <>
+          <p className="readiness-verdict" role="status">
+            {verdicts[report.status]}
           </p>
-          <p>
-            Calendars: {report.counts.resources_with_calendar_coverage}/
-            {report.counts.active_resources} active machines · Physical molds:{' '}
-            {report.counts.molding_parts_with_tool_id}/ SKUs with molding
-          </p>
+          <div className="tile-row">
+            <Tile
+              label="Orders that can be planned"
+              value={report.counts.schedulable_work_orders}
+              note={
+                report.counts.excluded_work_orders
+                  ? `${report.counts.excluded_work_orders} of ${plural(report.counts.work_orders, 'order')} left out, such as orders on hold`
+                  : `of ${plural(report.counts.work_orders, 'order')}`
+              }
+            />
+            <Tile
+              label="Active machines"
+              value={report.counts.active_resources}
+              note={`of ${report.counts.resources} registered`}
+            />
+            <Tile
+              label="Machines with a shift calendar"
+              value={report.counts.resources_with_calendar_coverage}
+              note={`of ${report.counts.active_resources} active`}
+            />
+            <Tile
+              label="Parts linked to a physical mold"
+              value={namedMolds}
+              note={
+                moldedParts ? `of ${plural(moldedParts, 'molded part')}` : 'No molded parts listed'
+              }
+            />
+          </div>
           {report.checks.length ? (
-            <ul>
+            <ul className="readiness-checks" aria-label="Gaps found">
               {report.checks.map((check) => (
-                <li key={check.key} data-level={check.level}>
-                  <b>{check.title}</b>: {check.detail} <span>{check.next_step}</span>
+                <li key={check.key}>
+                  <Chip tone={levels[check.level]?.tone}>
+                    {levels[check.level]?.label ?? 'Note'}
+                  </Chip>
+                  <div>
+                    <h3>{check.title}</h3>
+                    <p>{check.detail}</p>
+                    <p>
+                      <b>Next step:</b> {check.next_step}
+                    </p>
+                  </div>
                 </li>
               ))}
             </ul>
           ) : (
-            <p>No current input gaps were detected by these checks.</p>
+            <p>These checks found no gaps in the current data.</p>
           )}
-          <small>{report.interpretation}</small>
-        </div>
+          <p className="data-note">{report.interpretation}</p>
+        </>
       )}
     </section>
   )

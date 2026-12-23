@@ -1,4 +1,14 @@
 import { useState, type ReactNode } from 'react'
+import {
+  ArrowLeft,
+  ClipboardCheck,
+  Factory,
+  FileInput,
+  History,
+  Send,
+  type LucideIcon,
+} from 'lucide-react'
+import { AdminDataset } from './AdminDataset'
 import { ImportForm, ImportRejections } from './AdminIntake'
 import { ScheduleRetention, ScheduleExpiration, ScheduleArchive } from './AdminHistory'
 import { ScheduleDispatch, TransportPreview, ExecutionAdherence } from './AdminRelease'
@@ -9,32 +19,37 @@ import {
   WorkOrderTransfers,
   MasterDataChange,
 } from './AdminFloor'
+import './Shell.css'
 import './Admin.css'
 
 const ADMIN_GROUPS = [
   {
     id: 'admin-intake',
     title: 'Data intake',
+    icon: FileInput,
     summary: 'Bring approved factory records in and review rejected rows.',
   },
   {
     id: 'admin-release',
     title: 'Release and verification',
+    icon: Send,
     summary:
       'Check transport capacity, release a plan to ERP or MES, compare plan with actual, export replays.',
   },
   {
     id: 'admin-floor',
     title: 'Shop floor and quality',
+    icon: ClipboardCheck,
     summary:
       'Quality holds, work in progress from receipts, lot splits, cross-plant routes and registered master data.',
   },
   {
     id: 'admin-history',
     title: 'Schedule history',
+    icon: History,
     summary: 'Retention, archive and permanent expiration of saved schedules.',
   },
-] as const
+] as const satisfies { id: string; title: string; icon: LucideIcon; summary: string }[]
 
 function AdminGroup({
   id,
@@ -57,60 +72,94 @@ function AdminGroup({
 
 export default function Admin() {
   const [batchId, setBatchId] = useState('')
+  // An import can change where the records come from, so the label is read again after one.
+  const [imports, setImports] = useState(0)
   return (
-    <main className="admin-page">
-      <header>
-        <a href="/">Back to planning</a>
-        <h1>Factory administration</h1>
-        <p className="admin-intro">
-          Changes here affect factory records. Each write shows a preview first, needs your
-          confirmation and records your administrator account.
-        </p>
-        <nav className="admin-nav" aria-label="Administration sections">
-          <ul>
-            {ADMIN_GROUPS.map((group) => (
-              <li key={group.id}>
-                <a href={`#${group.id}`}>{group.title}</a>
-              </li>
-            ))}
-          </ul>
+    <div className="app-shell">
+      <aside className="sidebar">
+        <a className="brand" href="/" aria-label="IndoFlow, back to planning">
+          <span className="brand-mark">
+            <Factory size={19} strokeWidth={2.4} aria-hidden="true" />
+          </span>
+          <span className="brand-name">
+            indo<span>flow</span>
+          </span>
+        </a>
+        <nav className="nav-list" aria-label="Administration sections">
+          {ADMIN_GROUPS.map(({ id, title, icon: Icon }) => (
+            <a key={id} className="nav-item" href={`#${id}`}>
+              <Icon size={18} aria-hidden="true" />
+              <span>{title}</span>
+            </a>
+          ))}
         </nav>
-      </header>
-      <AdminGroup id="admin-intake">
-        <ImportForm onBatch={setBatchId} />
-        <ImportRejections batchId={batchId} setBatchId={setBatchId} />
-      </AdminGroup>
-      <AdminGroup id="admin-release">
-        <TransportPreview />
-        <ScheduleDispatch />
-        <ExecutionAdherence />
-        <section className="admin-card" aria-labelledby="replay-export-heading">
-          <h3 id="replay-export-heading">Export scenario replay</h3>
-          <p>
-            Download the saved factory inputs and result fingerprints for verification with the
-            original solver.
-          </p>
-          <form action="/api/admin/schedule-replay-bundle" method="get">
-            <label>
-              Saved scenario ID
-              <input name="schedule_id" required maxLength={128} pattern="[A-Za-z0-9_\\-]+" />
-            </label>
-            <button type="submit">Download replay bundle</button>
-          </form>
-        </section>
-      </AdminGroup>
-      <AdminGroup id="admin-floor">
-        <QualityInspections />
-        <ExecutionWip />
-        <WorkOrderLotSplit />
-        <WorkOrderTransfers />
-        <MasterDataChange />
-      </AdminGroup>
-      <AdminGroup id="admin-history">
-        <ScheduleRetention />
-        <ScheduleArchive />
-        <ScheduleExpiration />
-      </AdminGroup>
-    </main>
+        <p className="sidebar-note">
+          IndoFlow proposes plans. A named administrator releases them.
+        </p>
+      </aside>
+      <main className="main-area">
+        <header className="topbar">
+          <span className="topbar-page">Factory administration</span>
+          <AdminDataset refreshKey={imports} />
+          <div className="top-actions">
+            <a className="secondary-button" href="/">
+              <ArrowLeft size={16} aria-hidden="true" />
+              Back to planning
+            </a>
+          </div>
+        </header>
+        <div className="page-content admin-page">
+          <div className="page-heading">
+            <div>
+              <h1>Factory administration</h1>
+              <p className="heading-sub">
+                Changes here affect factory records and are saved with your administrator account.
+                Read each preview before you confirm.
+              </p>
+            </div>
+          </div>
+          <AdminGroup id="admin-intake">
+            <ImportForm
+              onBatch={(batch) => {
+                setBatchId(batch)
+                setImports((count) => count + 1)
+              }}
+            />
+            <ImportRejections batchId={batchId} setBatchId={setBatchId} />
+          </AdminGroup>
+          <AdminGroup id="admin-release">
+            <TransportPreview />
+            <ScheduleDispatch />
+            <ExecutionAdherence />
+            <section className="admin-card" aria-labelledby="replay-export-heading">
+              <h3 id="replay-export-heading">Export scenario replay</h3>
+              <p>
+                Download the saved factory inputs and result fingerprints for verification with the
+                original solver.
+              </p>
+              <form action="/api/admin/schedule-replay-bundle" method="get">
+                <label>
+                  Saved scenario ID
+                  <input name="schedule_id" required maxLength={128} pattern="[A-Za-z0-9_\\-]+" />
+                </label>
+                <button type="submit">Download replay bundle</button>
+              </form>
+            </section>
+          </AdminGroup>
+          <AdminGroup id="admin-floor">
+            <QualityInspections />
+            <ExecutionWip />
+            <WorkOrderLotSplit />
+            <WorkOrderTransfers />
+            <MasterDataChange />
+          </AdminGroup>
+          <AdminGroup id="admin-history">
+            <ScheduleRetention />
+            <ScheduleArchive />
+            <ScheduleExpiration />
+          </AdminGroup>
+        </div>
+      </main>
+    </div>
   )
 }

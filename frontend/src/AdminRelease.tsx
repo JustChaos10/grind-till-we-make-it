@@ -92,7 +92,7 @@ export function ScheduleDispatch() {
             />
             Confirm release to the configured dispatch feed
           </label>
-          <button type="submit" disabled={!confirmed}>
+          <button className="primary-button" type="submit" disabled={!confirmed}>
             Release schedule
           </button>
         </fieldset>

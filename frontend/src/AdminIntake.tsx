@@ -136,7 +136,12 @@ export function ImportForm({ onBatch }: { onBatch: (batch: string) => void }) {
                 />
                 Apply this import to the factory
               </label>
-              <button type="button" disabled={!confirmed} onClick={() => void submit(false)}>
+              <button
+                className="primary-button"
+                type="button"
+                disabled={!confirmed}
+                onClick={() => void submit(false)}
+              >
                 Apply import
               </button>
             </>

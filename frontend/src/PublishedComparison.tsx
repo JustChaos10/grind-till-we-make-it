@@ -1,7 +1,10 @@
 import { useState } from 'react'
-import { api, fmt } from './api'
+import { api } from './api'
+import { Pager } from './DataPage'
+import { hourNumber } from './format'
+import { localTime } from './labels'
+import type { Page } from './useLoaded'
 
-type Page<T> = { items: T[]; total: number; offset: number; limit: number }
 type PublishedPlan = {
   id: string
   source_system: string
@@ -12,10 +15,10 @@ type PublishedPlan = {
 const statusLabels = {
   earlier: 'Earlier',
   later: 'Later',
-  unchanged: 'Same completion',
+  unchanged: 'Same finish',
   published_only: 'Published plan only',
-  proposed_only: 'Optimized plan only',
-  stage_mismatch: 'Different stage coverage',
+  proposed_only: 'Proposed plan only',
+  stage_mismatch: 'Different stages planned',
 }
 type Status = keyof typeof statusLabels
 type OrderComparison = {
@@ -68,19 +71,15 @@ export function PublishedComparison({ scheduleId }: { scheduleId: string }) {
   }
 
   return (
-    <section aria-label="Published plan comparison">
-      <h4>Compare with a published plan</h4>
-      <button type="button" onClick={() => loadPlans()} disabled={busy}>
-        {plans ? 'Refresh published plans' : 'Find published plans'}
-      </button>
-      {plans?.total === 0 && (
-        <p role="status">No published plans are linked to this planning snapshot.</p>
-      )}
-      {plans && plans.items.length > 0 && (
-        <div>
-          <label>
-            Published plan{' '}
+    <section className="data-subsection" aria-label="Published plan comparison">
+      <h3>Compare with the plan your factory published</h3>
+      <p>Checks this plan against one that your own planning system released, order by order.</p>
+      <div className="compare-controls">
+        {plans && plans.items.length > 0 && (
+          <div className="data-field">
+            <label htmlFor="published-plan">Published plan</label>
             <select
+              id="published-plan"
               value={selected}
               disabled={busy}
               onChange={(event) => {
@@ -94,61 +93,74 @@ export function PublishedComparison({ scheduleId }: { scheduleId: string }) {
                 </option>
               ))}
             </select>
-          </label>{' '}
-          <button type="button" onClick={() => compare()} disabled={busy || !selected}>
+          </div>
+        )}
+        {plans && plans.items.length > 0 && (
+          <button
+            className="secondary-button"
+            type="button"
+            onClick={() => compare()}
+            disabled={busy || !selected}
+          >
             Compare published plan
           </button>
-          {plans.total > plans.limit && (
-            <p>
-              Plans {plans.offset + 1}–{plans.offset + plans.items.length} of {plans.total}{' '}
-              <button
-                type="button"
-                disabled={busy || plans.offset === 0}
-                onClick={() => loadPlans(plans.offset - plans.limit)}
-              >
-                Previous plans
-              </button>{' '}
-              <button
-                type="button"
-                disabled={busy || plans.offset + plans.limit >= plans.total}
-                onClick={() => loadPlans(plans.offset + plans.limit)}
-              >
-                Next plans
-              </button>
-            </p>
-          )}
-        </div>
+        )}
+        <button
+          className={plans ? 'text-button' : 'secondary-button'}
+          type="button"
+          onClick={() => loadPlans()}
+          disabled={busy}
+        >
+          {plans ? 'Refresh published plans' : 'Find published plans'}
+        </button>
+      </div>
+      {plans?.total === 0 && (
+        <p role="status">No published plan was imported for the data this plan used.</p>
+      )}
+      {plans && plans.total > plans.limit && (
+        <Pager page={plans} noun="plans" busy={busy} onOffset={loadPlans} />
       )}
       {busy && <p role="status">Loading published plan data…</p>}
-      {error && <p role="alert">{error}</p>}
+      {error && (
+        <p className="field-error" role="alert">
+          {error}
+        </p>
+      )}
       {comparison && (
         <>
-          <h5>
+          <h4>
             {comparison.plan.source_system} · {comparison.plan.source_revision}
-          </h5>
+          </h4>
           <p>
-            Model hour zero is {comparison.plan.planning_origin}. Completion differences apply to
-            orders with matching stage coverage. Negative differences mean earlier completion.
+            Hours count from {localTime(comparison.plan.planning_origin)}. A difference is shown
+            only when both plans cover the same stages of an order. A negative difference means the
+            proposed plan finishes it earlier.
           </p>
-          <p role="status">
+          <p className="comparison-counts" role="status">
             {(Object.keys(statusLabels) as Status[])
               .map((status) => `${statusLabels[status]} ${comparison.summary[status]}`)
               .join(' · ')}
           </p>
           <div
-            className="late-table"
+            className="data-table-wrap bounded-table"
             role="region"
             aria-label="Order completion differences"
             tabIndex={0}
           >
-            <table>
+            <table className="data-table">
               <thead>
                 <tr>
                   <th scope="col">Work order</th>
                   <th scope="col">Result</th>
-                  <th scope="col">Published completion (h)</th>
-                  <th scope="col">Optimized completion (h)</th>
-                  <th scope="col">Difference (h)</th>
+                  <th scope="col" className="numeric">
+                    Published finish (hour)
+                  </th>
+                  <th scope="col" className="numeric">
+                    Proposed finish (hour)
+                  </th>
+                  <th scope="col" className="numeric">
+                    Difference (h)
+                  </th>
                 </tr>
               </thead>
               <tbody>
@@ -156,34 +168,15 @@ export function PublishedComparison({ scheduleId }: { scheduleId: string }) {
                   <tr key={order.wo_number}>
                     <th scope="row">{order.wo_number}</th>
                     <td>{statusLabels[order.status]}</td>
-                    <td>{fmt(order.published_completion_hour, 2)}</td>
-                    <td>{fmt(order.proposed_completion_hour, 2)}</td>
-                    <td>{fmt(order.delta_hours, 2)}</td>
+                    <td className="numeric">{hourNumber(order.published_completion_hour)}</td>
+                    <td className="numeric">{hourNumber(order.proposed_completion_hour)}</td>
+                    <td className="numeric">{hourNumber(order.delta_hours)}</td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-          {comparison.total > comparison.limit && (
-            <p>
-              Orders {comparison.offset + 1}–{comparison.offset + comparison.items.length} of{' '}
-              {comparison.total}{' '}
-              <button
-                type="button"
-                disabled={busy || comparison.offset === 0}
-                onClick={() => compare(comparison.offset - comparison.limit)}
-              >
-                Previous orders
-              </button>{' '}
-              <button
-                type="button"
-                disabled={busy || comparison.offset + comparison.limit >= comparison.total}
-                onClick={() => compare(comparison.offset + comparison.limit)}
-              >
-                Next orders
-              </button>
-            </p>
-          )}
+          <Pager page={comparison} noun="orders" busy={busy} onOffset={compare} />
         </>
       )}
     </section>

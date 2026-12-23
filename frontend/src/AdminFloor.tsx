@@ -200,7 +200,9 @@ export function QualityInspections() {
                 ))}
               </select>
             </label>
-            <button disabled={!code}>Approve quality release</button>
+            <button className="primary-button" disabled={!code}>
+              Approve quality release
+            </button>
           </fieldset>
         </form>
       )}
@@ -242,7 +244,10 @@ export function QualityInspections() {
                 onChange={(event) => setArrival(event.target.value)}
               />
             </label>
-            <button disabled={!receiptReference.trim() || !arrival.trim()}>
+            <button
+              className="primary-button"
+              disabled={!receiptReference.trim() || !arrival.trim()}
+            >
               Confirm transfer arrival
             </button>
           </fieldset>
@@ -361,7 +366,11 @@ export function ExecutionWip() {
           )}
           {plan.unchanged.length > 0 && <p>Already current: {plan.unchanged.join(', ')}.</p>}
           {!plan.applied && plan.changes.length > 0 && (
-            <button disabled={action.busy} onClick={() => void submit(plan.preview_token)}>
+            <button
+              className="primary-button"
+              disabled={action.busy}
+              onClick={() => void submit(plan.preview_token)}
+            >
               Apply work-in-progress update
             </button>
           )}
@@ -492,7 +501,7 @@ export function WorkOrderLotSplit() {
             {plan.previous_lots?.length ?? 0} current{' '}
             {plan.previous_lots?.length === 1 ? 'lot' : 'lots'}.
           </p>
-          <h3>Replacement lots</h3>
+          <h4>Replacement lots</h4>
           <ul>
             {lots.map((lot) => (
               <li key={lot.wo_number}>
@@ -505,7 +514,11 @@ export function WorkOrderLotSplit() {
             ))}
           </ul>
           {!plan.actor_id && plan.preview_token && (
-            <button disabled={action.busy} onClick={() => void submit(plan.preview_token)}>
+            <button
+              className="primary-button"
+              disabled={action.busy}
+              onClick={() => void submit(plan.preview_token)}
+            >
               Apply lot split
             </button>
           )}
@@ -711,7 +724,7 @@ export function WorkOrderTransfers() {
       </Feedback>
       {result?.preview_token && !result.actor_id && (
         <>
-          <h3>Proposed transfers</h3>
+          <h4>Proposed transfers</h4>
           {Object.keys(result.proposed_transfers ?? {}).length ? (
             <ul>
               {Object.entries(result.proposed_transfers ?? {}).map(([stage, transfer]) => (
@@ -726,6 +739,7 @@ export function WorkOrderTransfers() {
             <p>Clear all future transfers.</p>
           )}
           <button
+            className="primary-button"
             disabled={action.busy}
             onClick={() => void submit(result.preview_token, result.recommended)}
           >
@@ -886,7 +900,7 @@ export function MasterDataChange() {
       )}
       {preview && (
         <>
-          <label>
+          <label className="admin-confirm">
             <input
               type="checkbox"
               checked={confirmed}
@@ -895,6 +909,7 @@ export function MasterDataChange() {
             Confirm this master data change
           </label>
           <button
+            className="primary-button"
             type="button"
             disabled={!confirmed || action.busy}
             onClick={() => void applyChange()}

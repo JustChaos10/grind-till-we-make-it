@@ -166,6 +166,7 @@ export function ScheduleExpiration() {
           I confirm permanent deletion of the schedules in this preview.
         </label>
         <button
+          className="danger-button"
           disabled={!previewToken || !confirmed}
           onClick={() => {
             if (previewToken) void request(previewToken)

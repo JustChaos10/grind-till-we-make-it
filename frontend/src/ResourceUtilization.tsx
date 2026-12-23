@@ -1,8 +1,9 @@
 import { useId, useState } from 'react'
 import { fmt } from './api'
+import { LoadState, Pager } from './DataPage'
 import { ObservedTimestamp } from './PlanningClock'
 import type { Resource } from './types'
-import { useObservedPage } from './useObservedPage'
+import { isPage, useLoaded, type Page } from './useLoaded'
 
 type Measurement = {
   source: string
@@ -18,70 +19,83 @@ type Measurement = {
 }
 
 function ResourceMeasurements({ resourceId }: { resourceId: string }) {
-  const { page, failedOffset, busy, load } = useObservedPage<Measurement>(
-    '/api/resource-utilization',
-    { resource_id: resourceId },
+  const [offset, setOffset] = useState(0)
+  const query = new URLSearchParams({
+    resource_id: resourceId,
+    offset: String(offset),
+    limit: '10',
+  })
+  const { data, busy, error, reload } = useLoaded<Page<Measurement>>(
+    `/api/resource-utilization?${query}`,
+    isPage,
   )
 
   return (
-    <div>
-      {!page && failedOffset === null && (
-        <button disabled={busy} onClick={() => void load(0)}>
-          Load utilization history
-        </button>
+    <>
+      <LoadState
+        busy={busy}
+        error={error}
+        loaded={data !== null}
+        what="machine measurements"
+        onRetry={reload}
+      />
+      {data?.total === 0 && (
+        <p role="status">No measured machine time was imported for this machine.</p>
       )}
-      {busy && <p role="status">Loading utilization history…</p>}
-      {failedOffset !== null && (
+      {data && data.items.length > 0 && (
         <>
-          <p role="alert">Could not load utilization history.</p>
-          <button onClick={() => void load(failedOffset)}>Retry utilization history</button>
+          <div className="data-table-wrap">
+            <table className="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Period</th>
+                  <th scope="col" className="numeric">
+                    Utilization
+                  </th>
+                  <th scope="col" className="numeric">
+                    Scheduled (h)
+                  </th>
+                  <th scope="col" className="numeric">
+                    Ran in schedule (h)
+                  </th>
+                  <th scope="col" className="numeric">
+                    Ran outside it (h)
+                  </th>
+                  <th scope="col" className="numeric">
+                    Ran in total (h)
+                  </th>
+                  <th scope="col">Recorded by</th>
+                </tr>
+              </thead>
+              <tbody>
+                {data.items.map((window) => (
+                  <tr key={JSON.stringify([window.source, window.window_id])}>
+                    <th scope="row">
+                      <ObservedTimestamp value={window.coverage_start} /> to{' '}
+                      <ObservedTimestamp value={window.coverage_end} />
+                    </th>
+                    <td className="numeric">
+                      {window.utilization_pct === null
+                        ? 'No scheduled time'
+                        : `${fmt(window.utilization_pct, 2)}%`}
+                    </td>
+                    <td className="numeric">{fmt(window.scheduled_hours, 3)}</td>
+                    <td className="numeric">{fmt(window.running_in_schedule_hours, 3)}</td>
+                    <td className="numeric">{fmt(window.running_outside_schedule_hours, 3)}</td>
+                    <td className="numeric">{fmt(window.running_hours, 3)}</td>
+                    <td>
+                      {window.source}, window {window.window_id}, calendar{' '}
+                      {window.calendar_reference}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <Pager page={data} noun="periods" busy={busy} onOffset={setOffset} />
         </>
       )}
-      {page &&
-        (page.total === 0 ? (
-          <p role="status">No utilization observations were imported for this resource.</p>
-        ) : (
-          <>
-            <p role="status">
-              Utilization windows {page.offset + 1}–{page.offset + page.items.length} of{' '}
-              {page.total}
-            </p>
-            <ul>
-              {page.items.map((window) => (
-                <li key={JSON.stringify([window.source, window.window_id])}>
-                  <strong>
-                    {window.utilization_pct === null
-                      ? 'Utilization unavailable (no scheduled time)'
-                      : `${fmt(window.utilization_pct, 2)}% utilization from imported observations`}
-                  </strong>
-                  <br />
-                  <ObservedTimestamp value={window.coverage_start} /> to{' '}
-                  <ObservedTimestamp value={window.coverage_end} />
-                  <br />
-                  {fmt(window.scheduled_hours, 3)} h scheduled · {fmt(window.running_hours, 3)} h
-                  running ({fmt(window.running_in_schedule_hours, 3)} h during the schedule and{' '}
-                  {fmt(window.running_outside_schedule_hours, 3)} h outside it)
-                  <br />
-                  Source {window.source} · Window {window.window_id} · Reported calendar{' '}
-                  {window.calendar_reference}
-                </li>
-              ))}
-            </ul>
-            <button
-              disabled={busy || page.offset === 0}
-              onClick={() => void load(page.offset - page.limit)}
-            >
-              Previous utilization windows
-            </button>{' '}
-            <button
-              disabled={busy || page.offset + page.items.length >= page.total}
-              onClick={() => void load(page.offset + page.limit)}
-            >
-              Next utilization windows
-            </button>
-          </>
-        ))}
-    </div>
+    </>
   )
 }
 
@@ -91,28 +105,32 @@ export function ResourceUtilization({ resources }: { resources: Resource[] }) {
   const resource = resources.find(({ id }) => id === selection)
 
   return (
-    <details>
-      <summary>Measured resource utilization</summary>
+    <section className="data-subsection" aria-labelledby={`${selectId}-heading`}>
+      <h3 id={`${selectId}-heading`}>Measured machine use</h3>
+      <p>
+        Running time that another system measured and sent to IndoFlow. Planned hours are not
+        included.
+      </p>
       {resources.length === 0 ? (
-        <p>No resources are available.</p>
+        <p>No machines are registered.</p>
       ) : (
-        <p>
-          <label htmlFor={selectId}>Resource </label>
+        <div className="data-field">
+          <label htmlFor={selectId}>Machine</label>
           <select
             id={selectId}
             value={resource?.id ?? ''}
             onChange={(event) => setSelection(event.target.value)}
           >
-            <option value="">Select a resource</option>
+            <option value="">Choose a machine</option>
             {resources.map(({ id, name, plant, stage }) => (
               <option key={id} value={id}>
                 {name} · {plant} · {stage}
               </option>
             ))}
           </select>
-        </p>
+        </div>
       )}
       {resource && <ResourceMeasurements key={resource.id} resourceId={resource.id} />}
-    </details>
+    </section>
   )
 }
