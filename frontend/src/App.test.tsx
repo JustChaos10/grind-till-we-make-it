@@ -228,15 +228,22 @@ describe('frontend data states', () => {
                 total_wip_orders: 1,
                 avg_wip_age_hours: null,
                 queues: [{ stage: 'Molding', queue_depth: 1 }],
+                route_map: {
+                  plants: ['Plant-A'],
+                  stages: ['Molding'],
+                  cells: [{ plant: 'Plant-A', stage: 'Molding', orders: 1 }],
+                  transfers: [],
+                  unassigned_orders: 0,
+                },
               },
         ),
       ),
     )
     render(<App />)
 
-    expect(await screen.findByText('Age unavailable')).toBeVisible()
-    expect(screen.queryByText(/—h/)).not.toBeInTheDocument()
-    expect(screen.getByText('Average WIP age').parentElement).toHaveTextContent('—')
+    const ages = await screen.findByRole('row', { name: /^Average age/ })
+    const shown = within(ages).getAllByRole('cell')
+    expect(shown.map((cell) => cell.textContent)).toEqual(shown.map(() => '—'))
   })
 
   it('opens the schedule without starting an optimization', async () => {
@@ -249,7 +256,7 @@ describe('frontend data states', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
 
-    fireEvent.click(await screen.findByRole('button', { name: /view schedule/i }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Schedule optimizer' }))
     expect(screen.getByRole('heading', { name: 'Schedule optimizer' })).toHaveFocus()
     expect(screen.getByRole('heading', { name: 'Generate a proposed schedule' })).toBeVisible()
     expect(
@@ -308,7 +315,7 @@ describe('frontend data states', () => {
     render(<App />)
 
     expect(await screen.findByRole('heading', { name: 'No open work orders' })).toBeVisible()
-    expect(screen.queryByRole('button', { name: /load synthetic example/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
     expect(screen.getByText('Data source not confirmed')).toBeVisible()
     expect(screen.queryByText('DEMO DATA ONLY', { exact: false })).toBeNull()
   })
@@ -322,9 +329,10 @@ describe('frontend data states', () => {
     expect(
       screen.getByText(/ask your factory data administrator to add work orders/i),
     ).toBeVisible()
-    expect(screen.queryByRole('button', { name: /load synthetic example/i })).toBeNull()
+    expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
     expect(screen.queryByText('Clear for now')).toBeNull()
-    expect(screen.getAllByText('—')).toHaveLength(2)
+    // No orders means no figures at all, so nothing can read as a measured zero.
+    expect(screen.queryByText('0')).toBeNull()
 
     expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/seed'))).toBe(false)
   })
@@ -337,7 +345,7 @@ describe('frontend data states', () => {
     await screen.findByRole('heading', { name: 'No open work orders' })
     expect(screen.getByText('No factory data loaded')).toBeVisible()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load synthetic example' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load synthetic demo data' }))
     await waitFor(() =>
       expect(fetchMock).toHaveBeenCalledWith(
         '/api/seed?only_safe=true&profile=compact',
@@ -363,7 +371,7 @@ describe('frontend data states', () => {
     render(<App />)
 
     expect(await screen.findByText('Synthetic and imported data')).toBeVisible()
-    expect(screen.queryByRole('button', { name: 'Load synthetic example' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Load synthetic demo data' })).toBeNull()
   })
 
   it('does not seed when the user cancels the confirmation', async () => {
@@ -373,7 +381,7 @@ describe('frontend data states', () => {
     render(<App />)
     await screen.findByRole('heading', { name: 'No open work orders' })
 
-    fireEvent.click(screen.getByRole('button', { name: 'Load synthetic example' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Load synthetic demo data' }))
 
     expect(window.confirm).toHaveBeenCalledOnce()
     expect(fetchMock.mock.calls.some(([input]) => String(input).includes('/api/seed'))).toBe(false)
@@ -510,7 +518,7 @@ describe('frontend data states', () => {
 
     await waitFor(() => expect(resolveFirst).toBeTypeOf('function'))
     fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-    expect(await screen.findByText('7 open work orders in this API snapshot')).toBeTruthy()
+    expect(await screen.findByText('7 open orders. 7 are at Molding.')).toBeTruthy()
 
     await act(async () => {
       resolveFirst?.({
@@ -521,7 +529,7 @@ describe('frontend data states', () => {
       } as Response)
     })
 
-    expect(screen.getByText('7 open work orders in this API snapshot')).toBeTruthy()
+    expect(screen.getByText('7 open orders. 7 are at Molding.')).toBeTruthy()
     expect(screen.queryByRole('heading', { name: 'No open work orders' })).toBeNull()
   })
 
@@ -582,15 +590,113 @@ describe('frontend data states', () => {
     render(<App />)
 
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    expect(screen.getByText('Largest stage queue')).toBeTruthy()
-    expect(screen.getByText('4 open work orders in this API snapshot')).toBeTruthy()
+    expect(screen.getByText('4 open orders. 4 are at Sintering.')).toBeTruthy()
+    expect(screen.getByText('At Sintering').parentElement).toHaveTextContent('4')
     expect(
       screen.getByText('Latest schedule identifies D-3 as the modeled busy-hours signal'),
     ).toBeTruthy()
     expect(screen.getByText('Stage queue')).toBeTruthy()
     expect(screen.getByText('Modeled busy-hours signal')).toBeTruthy()
-    expect(screen.getByText(/validate constraints with a planner/i)).toBeTruthy()
+    expect(screen.getByRole('heading', { name: 'Signals to check with a planner' })).toBeTruthy()
     expect(screen.getByText('Data source not confirmed')).toBeTruthy()
+  })
+
+  it('explains the plant from one response: totals, stages, decisions and next due orders', async () => {
+    const hold = {
+      id: 'quality_hold:wo-5',
+      kind: 'quality_hold',
+      severity: 'medium',
+      title: 'WO-005 is on quality hold',
+      detail: 'WO-005 at Molding (Plant-A) is on quality hold.',
+      subject_id: 'wo-5',
+      age_hours: 1.9,
+      due_date_hours: 64.4,
+      priority: 3,
+      quantity: 36,
+      action: { label: 'Resolve the hold in your quality system or ERP', target: null },
+    }
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
+      Response.json(
+        String(input).endsWith('/api/catalog')
+          ? makeCatalog()
+          : {
+              ...emptyBoard,
+              total_wip_orders: 5,
+              queues: [
+                { stage: 'Molding', queue_depth: 3, avg_wip_age_hours: 7 },
+                { stage: 'Sintering', queue_depth: 2, avg_wip_age_hours: 9 },
+              ],
+              route_map: {
+                plants: ['Plant-A', 'Plant-B', 'Plant-C'],
+                stages: ['Molding', 'Sintering'],
+                cells: [
+                  { plant: 'Plant-A', stage: 'Molding', orders: 3 },
+                  { plant: 'Plant-B', stage: 'Sintering', orders: 1 },
+                ],
+                transfers: [],
+                unassigned_orders: 1,
+              },
+              orders_on_hold: 1,
+              due_within_72h: 2,
+              due_next: [
+                {
+                  wo_number: 'WO-009',
+                  stage: 'Sintering',
+                  plant: null,
+                  due_date_hours: -3,
+                  priority: 4,
+                },
+              ],
+              needs_decision: { total: 6, counts_by_kind: { quality_hold: 6 }, items: [hold] },
+            },
+      ),
+    )
+    vi.stubGlobal('fetch', fetchMock)
+    render(<App />)
+
+    // Plant-C has no open orders, so the sentence does not count it.
+    expect(
+      await screen.findByText(
+        '5 open orders across 2 plants, 1 with no plant recorded. 3 are at Molding, 1 is on quality hold.',
+      ),
+    ).toBeVisible()
+    expect(screen.getByText('Plant-A 3, Plant-B 1, no plant 1')).toBeVisible()
+    expect(screen.getByText('60% of open orders')).toBeVisible()
+    expect(screen.getByText('Due within 72 h').parentElement).toHaveTextContent('2')
+    expect(screen.getByText('Includes past-due orders, not orders on hold')).toBeVisible()
+
+    const decisions = screen.getByRole('region', { name: 'Needs a decision' })
+    expect(decisions).toHaveTextContent('WO-005 is on quality hold')
+    expect(decisions).toHaveTextContent('Due hour 64.4, priority 3, 36 parts')
+    expect(within(decisions).getByRole('link', { name: 'See all 6' })).toHaveAttribute(
+      'href',
+      '#inbox',
+    )
+    const due = within(screen.getByRole('region', { name: 'Due next' }))
+    expect(due.getByRole('row', { name: /^WO-009/ })).toHaveTextContent(
+      'Sintering, plant not recorded3 h past due4',
+    )
+    expect(fetchMock.mock.calls.some(([input]) => String(input).includes('exceptions'))).toBe(false)
+  })
+
+  it('shows a dash, never zero, for figures an older server does not send', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) =>
+        Response.json(
+          String(input).endsWith('/api/catalog')
+            ? makeCatalog()
+            : { ...emptyBoard, total_wip_orders: 2 },
+        ),
+      ),
+    )
+    render(<App />)
+    expect(await screen.findByText('2 open orders.')).toBeVisible()
+    for (const label of ['Largest stage', 'On quality hold', 'Due within 72 h']) {
+      expect(screen.getByText(label).parentElement).toHaveTextContent('—')
+    }
+    expect(screen.queryByRole('region', { name: 'Needs a decision' })).toBeNull()
+    expect(screen.queryByRole('region', { name: 'Due next' })).toBeNull()
   })
 })
 

@@ -1,22 +1,295 @@
-.stage-help {
+.flow-panel {
+  position: relative;
+  padding-block: var(--space-4) 14px;
+}
+.flow-panel .panel-heading > div:first-child {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0 var(--space-5);
+  flex: 1;
+}
+.flow-panel .panel-heading p {
+  margin: 0;
+}
+/* Covers the reading note while open, so nothing on the page moves. */
+.stage-help-detail {
+  position: absolute;
+  top: 10px;
+  right: 14px;
+  left: 17rem;
+  z-index: 2;
+  padding: 6px var(--space-2);
+  background: var(--surface);
+  color: var(--text-body);
+  font-size: var(--font-size-secondary);
+  line-height: 1.5;
+  text-align: right;
+}
+.flow-scroll {
+  margin-top: var(--space-2);
+  overflow-x: auto;
+}
+.flow-table {
+  width: 100%;
+  min-width: 640px;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 4px;
+  font-variant-numeric: tabular-nums;
+}
+.flow-table th {
+  padding: 0;
+  color: var(--text-secondary-strong);
+  font-size: var(--font-size-secondary);
+  font-weight: 600;
+  text-align: left;
+}
+.flow-table td,
+.flow-table thead th {
+  text-align: center;
+}
+.flow-corner {
+  width: 116px;
+}
+.flow-table .flow-total {
+  width: 104px;
+}
+.flow-table thead th {
+  position: relative;
+  padding-top: 20px;
+}
+
+/* The route line: one marker per stage, joined in route order. */
+.stage-column::before,
+.fixed-order .stage-column::after {
+  content: '';
+  position: absolute;
+  background: var(--green);
+}
+.stage-column::before {
+  z-index: 1;
+  box-sizing: border-box;
+  top: 1px;
+  left: calc(50% - 7px);
+  width: 14px;
+  height: 14px;
+  border: 2px solid var(--green);
+  border-radius: 50%;
+}
+.stage-column.optional::before {
+  background: var(--surface);
+}
+.fixed-order .stage-column::after {
+  top: 7px;
+  left: -4px;
+  right: 0;
+  height: 2px;
+}
+.fixed-order .flow-corner + .stage-column::after {
+  left: 50%;
+}
+.fixed-order .stage-column:nth-last-child(1 of .stage-column)::after {
+  right: 50%;
+}
+.stage-heading {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
-  min-width: 44px;
-  min-height: 44px;
-  padding: var(--space-1) 2px;
+  justify-content: center;
+  /* Balances the help button, so the name sits under its marker. */
+  padding-left: 22px;
+}
+.stage-name {
+  color: var(--ink);
+  line-height: 1.25;
+}
+.stage-column.site .stage-name {
+  overflow-wrap: anywhere;
+}
+.stage-help {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin: -7px -12px -7px -10px;
   border: 0;
+  border-radius: var(--radius-sm);
   background: transparent;
+  color: var(--text-secondary);
+}
+.stage-help:hover,
+.stage-help[aria-expanded='true'] {
   color: var(--green-dark);
-  cursor: pointer;
+}
+.flow-table .stage-count,
+.flow-all .flow-total {
+  padding: 0;
+  color: var(--ink);
+  font-size: var(--font-size-page);
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.2;
+}
+.flow-cell,
+.flow-total {
+  height: 34px;
+  border-radius: var(--radius-xs);
+  color: var(--ink);
+  font-size: var(--font-size-title);
+  font-weight: 650;
+}
+/* One hue, light to dark; the count stays in the ink token for contrast. */
+.flow-cell.shade-0 {
+  background: var(--surface-soft);
+  color: var(--text-secondary);
+}
+.flow-cell.shade-1 {
+  background: #e7f5eb;
+}
+.flow-cell.shade-2 {
+  background: #c9e9d3;
+}
+.flow-cell.shade-3 {
+  background: #a3d8b4;
+}
+.flow-cell.shade-4 {
+  background: #7cc694;
+}
+.flow-age > * {
+  height: 26px;
+}
+.flow-age td {
+  color: var(--text-secondary-strong);
   font-size: var(--font-size-secondary);
 }
-.stage-route-note,
-.stage-help-detail {
-  margin: 12px 0 0;
-  color: var(--stage-label);
+.flow-foot {
+  display: grid;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  color: var(--text-secondary);
   font-size: var(--font-size-secondary);
+  line-height: 1.45;
 }
-.stage-help-detail {
-  min-height: 2.5em;
+.flow-foot:empty {
+  display: none;
+}
+.flow-foot > div {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 0 var(--space-4);
+}
+.flow-foot h3 {
+  margin: 0;
+  color: var(--text-secondary-strong);
+  font-size: var(--font-size-secondary);
+  font-weight: 650;
+}
+.flow-foot ul,
+.flow-foot p {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.flow-foot li > svg {
+  vertical-align: -0.1em;
+}
+
+@media (max-width: 1150px) {
+  .flow-corner {
+    width: 100px;
+  }
+  .flow-table .flow-total {
+    width: 84px;
+  }
+}
+
+/* Phones turn the table on its side: stages run down the route line, plants across. */
+@media (max-width: 720px) {
+  .stage-help-detail {
+    inset: var(--space-2) var(--space-2) auto;
+    padding: var(--space-3);
+    border-radius: var(--radius-sm);
+    box-shadow: var(--shadow-raised);
+    text-align: left;
+  }
+  .flow-table {
+    display: grid;
+    grid-template-columns: minmax(118px, 1.5fr);
+    grid-auto-columns: minmax(44px, 1fr);
+    gap: var(--space-1);
+    min-width: 0;
+  }
+  .flow-table caption {
+    position: absolute;
+  }
+  .flow-table :is(thead, tbody, tr) {
+    display: contents;
+  }
+  .flow-table :is(th, td),
+  .flow-table .flow-corner,
+  .flow-table .flow-total {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    grid-row: calc(var(--stage) + 1);
+    grid-column: calc(var(--row) + 1);
+    width: auto;
+    height: auto;
+    min-height: 44px;
+    padding: 0;
+  }
+  .flow-table tbody th {
+    justify-content: end;
+    font-size: var(--font-size-compact);
+    line-height: 1.25;
+    text-align: center;
+  }
+  .flow-table thead th {
+    position: relative;
+    align-items: start;
+    padding: 0 0 0 22px;
+    text-align: left;
+  }
+  .stage-heading {
+    padding-left: 0;
+  }
+  .stage-name {
+    font-size: 0.875rem;
+  }
+  .flow-foot > div {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .stage-column::before {
+    top: calc(50% - 7px);
+    left: 1px;
+  }
+  .fixed-order .stage-column::after,
+  .fixed-order .flow-corner + .stage-column::after {
+    top: -4px;
+    bottom: 0;
+    left: 7px;
+    right: auto;
+    width: 2px;
+    height: auto;
+  }
+  .fixed-order .flow-corner + .stage-column::after {
+    top: 50%;
+  }
+  .fixed-order .stage-column:nth-last-child(1 of .stage-column)::after {
+    right: auto;
+    bottom: 50%;
+  }
+  .flow-table .stage-count,
+  .flow-all .flow-total {
+    padding: 0;
+    font-size: 1.25rem;
+  }
+  .flow-age td {
+    font-size: var(--font-size-compact);
+  }
 }

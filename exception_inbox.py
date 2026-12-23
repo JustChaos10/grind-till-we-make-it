@@ -190,11 +190,11 @@ def _order_items(
             else:
                 severity = "medium" if order.priority >= HIGH_PRIORITY else "low"
                 age = round(order.wip_age_hours, 1)
-                reason = "is flagged LATE_RISK in the work-order data"
+                reason = "is flagged as a late risk in the order data"
             items.append(ExceptionItem(
                 id=f"late_risk:{order.id}", kind="late_risk", severity=severity, subject_id=order.id,
                 title=f"{order.wo_number} is late or at risk", age_hours=age,
-                detail=f"{_order_label(order)} {reason}. Priority {order.priority}; WIP age "
+                detail=f"{_order_label(order)} {reason}. Priority {order.priority}; order age "
                        f"{_hours(order.wip_age_hours)} h.",
                 action=ExceptionAction(label="Review in the schedule optimizer", target="#optimizer"), **facts,
             ))
