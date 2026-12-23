@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { FactoryReadiness } from './FactoryReadiness'
 
@@ -35,17 +35,30 @@ describe('factory readiness', () => {
               next_step: 'Import approved shifts and maintenance windows.',
               affected_count: 5,
             },
+            {
+              level: 'warning',
+              key: 'mold_identity',
+              title: 'Physical mold identity is missing',
+              detail: '8 of 12 molding SKUs do not identify a physical tool.',
+              next_step: 'Name the mold for each part.',
+              affected_count: 8,
+            },
           ],
           interpretation: 'Readiness is not proof of actual performance.',
         }),
       })),
     )
     render(<FactoryReadiness />)
-    fireEvent.click(screen.getByRole('button', { name: 'Check factory readiness' }))
     expect(
       await screen.findByText(/5 of 7 active resources have no calendar coverage/),
     ).toBeVisible()
     expect(screen.getByText(/Import approved shifts and maintenance windows/)).toBeVisible()
     expect(screen.getByText(/Readiness is not proof of actual performance/)).toBeVisible()
+    expect(screen.getByText('Planning can run, with gaps to review first')).toBeVisible()
+    // Every count names what it is counted out of.
+    expect(screen.getByText('of 7 active')).toBeVisible()
+    expect(screen.getByText('of 12 molded parts')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Check again' }))
+    await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2))
   })
 })

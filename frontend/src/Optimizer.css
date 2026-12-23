@@ -2,57 +2,6 @@
   color: var(--muted);
   margin: 12px 0;
 }
-.operation-list {
-  margin: 12px 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--surface);
-}
-.operation-list summary {
-  min-height: 44px;
-  padding: var(--space-3) 14px;
-  color: var(--ink);
-  font-size: 0.875rem;
-  font-weight: 700;
-  cursor: pointer;
-}
-.operation-list > div {
-  padding: 0 14px 14px;
-}
-.operation-list p {
-  color: var(--text-secondary);
-  font-size: var(--font-size-secondary);
-  line-height: 1.5;
-  margin: 8px 0;
-}
-.operation-list ul {
-  list-style: none;
-  padding: 0;
-  margin: 8px 0 0;
-  display: grid;
-  gap: var(--space-1);
-}
-.operation-list-item {
-  width: 100%;
-  min-height: 44px;
-  padding: 10px var(--space-3);
-  border: 1px solid var(--control-border);
-  border-radius: 5px;
-  background: var(--surface);
-  color: var(--ink);
-  line-height: 1.4;
-  text-align: left;
-  overflow-wrap: anywhere;
-  cursor: pointer;
-}
-.operation-list-item:hover {
-  background: var(--canvas);
-}
-.operation-list summary:focus-visible,
-.operation-list-item:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
 .optimizer-metadata {
   color: var(--muted);
   font-size: var(--font-size-secondary);

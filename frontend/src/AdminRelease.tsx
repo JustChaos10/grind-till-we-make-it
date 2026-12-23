@@ -142,6 +142,7 @@ export function ScheduleDispatch() {
             Confirm release to the configured dispatch feed
           </label>
           <button
+            className="primary-button"
             type="submit"
             disabled={!confirmed || (overrideRequired && overrideReason.trim().length < 3)}
           >

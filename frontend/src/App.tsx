@@ -291,7 +291,11 @@ function App() {
             )}
             {board && visited.has('trace') && (
               <div hidden={page !== 'trace'}>
-                <OrderTrace orders={orders} />
+                <OrderTrace
+                  orders={orders}
+                  active={page === 'trace'}
+                  refreshKey={lastUpdated?.getTime()}
+                />
               </div>
             )}
             {board && visited.has('data') && (
@@ -312,7 +316,10 @@ function App() {
                   </p>
                 )}
                 <DataDetails
+                  active={page === 'data'}
+                  refreshKey={lastUpdated?.getTime()}
                   resources={resources}
+                  orders={orders}
                   onReplay={(id, verify) => void runScenario(undefined, id, verify)}
                   canReplay={!readOnly && !solving && !loading && !refreshFailed}
                   pins={operationPins}

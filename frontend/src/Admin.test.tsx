@@ -4,6 +4,8 @@ import Admin from './Admin'
 import { api } from './api'
 
 vi.mock('./api', () => ({ api: vi.fn() }))
+// The label reads the API on its own; these tests script the answers to each form in order.
+vi.mock('./AdminDataset', () => ({ AdminDataset: () => null }))
 
 afterEach(() => {
   cleanup()

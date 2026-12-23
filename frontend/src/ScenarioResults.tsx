@@ -370,10 +370,11 @@ export function ScenarioResults({
         </div>
         <Gantt
           operations={simulation.gantt}
-          maxHour={scheduleEndHour(simulation.gantt)}
+          maxHour={Math.ceil(scheduleEndHour(simulation.gantt) / 12) * 12}
           provenance={provenance}
           dueHours={dueHours}
           outages={outages}
+          machines={resources}
         />
       </section>
       <div className="lab-disclosures">

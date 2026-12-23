@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
 import { api } from './api'
 import { OrderTrace } from './OrderTrace'
@@ -102,23 +102,72 @@ const trace: WorkOrderTrace = {
   automatic_release: false,
 }
 
-it('loads the chosen order and shows plan, events and readings', async () => {
-  vi.mocked(api).mockResolvedValue(trace)
-  render(<OrderTrace orders={orders} />)
-  expect(screen.getByText('Connect the plan to factory evidence.')).toBeInTheDocument()
-  fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-2' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Load order trace' }))
-  const plan = await screen.findByRole('table')
-  expect(vi.mocked(api).mock.calls[0]?.[0]).toBe('/api/work-orders/WO-2/traceability')
-  expect(within(plan).getByRole('row', { name: /Sintering/ })).toHaveTextContent('+0.5h start')
-  expect(screen.getByText('Density')).toBeInTheDocument()
-  expect(screen.getByText('Recorded limits 7.5 to — g/cm3')).toBeInTheDocument()
-  expect(screen.getByRole('heading', { name: 'NO QUALITY EVENT' })).toBeInTheDocument()
+const traceFor = (wo: string, changes: Partial<WorkOrderTrace> = {}): WorkOrderTrace => ({
+  ...trace,
+  ...changes,
+  work_order: { ...trace.work_order, wo_number: wo },
 })
 
-it('reports a failed or malformed trace', async () => {
-  vi.mocked(api).mockResolvedValueOnce({ unexpected: true })
+it('loads the first order due, then the chosen order, with plan, events and readings', async () => {
+  vi.mocked(api).mockResolvedValue(trace)
+  render(<OrderTrace orders={orders.toReversed()} />)
+  await screen.findByRole('region', { name: 'Planned and actual times by stage' })
+  expect(vi.mocked(api).mock.calls[0]?.[0]).toBe('/api/work-orders/WO-1/traceability')
+  fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-2' } })
+  const plan = await screen.findByRole('region', { name: 'Planned and actual times by stage' })
+  expect(vi.mocked(api).mock.lastCall?.[0]).toBe('/api/work-orders/WO-2/traceability')
+  expect(within(plan).getByRole('row', { name: /Sintering/ })).toHaveTextContent(
+    'Started 0.5 h late',
+  )
+  expect(within(plan).getByRole('row', { name: /Molding/ })).toHaveTextContent('Not in this plan')
+  const events = screen.getByRole('region', { name: 'Event history' })
+  expect(within(events).getByText(/Density/)).toHaveTextContent(
+    'Density 7.6 g/cm3, limit at least 7.5 g/cm3',
+  )
+  expect(screen.getByText('No quality event')).toBeInTheDocument()
+})
+
+it('cancels a slower earlier order and never shows it under the newer one', async () => {
+  const waiting = new Map<string, { answer: (value: unknown) => void; signal: AbortSignal }>()
+  vi.mocked(api).mockImplementation(
+    (path, options) =>
+      new Promise((answer) => {
+        waiting.set(String(path), {
+          answer: answer as (value: unknown) => void,
+          signal: options!.signal!,
+        })
+      }) as never,
+  )
   render(<OrderTrace orders={orders} />)
-  fireEvent.click(screen.getByRole('button', { name: 'Load order trace' }))
-  expect(await screen.findByRole('alert')).toHaveTextContent('unexpected order trace')
+  fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-2' } })
+  const first = waiting.get('/api/work-orders/WO-1/traceability')!
+  const second = waiting.get('/api/work-orders/WO-2/traceability')!
+  expect(first.signal.aborted).toBe(true)
+  await act(async () => second.answer(traceFor('WO-2')))
+  await act(async () =>
+    first.answer({ ...trace, work_order: { ...trace.work_order, part_name: 'Wrong part' } }),
+  )
+  expect(screen.getByText('Bracket')).toBeInTheDocument()
+  expect(screen.queryByText('Wrong part')).toBeNull()
+})
+
+it('says when there is no saved plan and no recorded event', async () => {
+  vi.mocked(api).mockResolvedValue(
+    traceFor('WO-1', {
+      schedule: { schedule_version_id: null, planning_origin_at: null, operations: [] },
+      events: [],
+    }),
+  )
+  render(<OrderTrace orders={orders} />)
+  expect(await screen.findByText(/No proposed plan has been saved yet/)).toBeInTheDocument()
+  expect(screen.getByText(/None recorded for this order/)).toBeInTheDocument()
+  expect(screen.queryByRole('table')).toBeNull()
+})
+
+it('reports a failed or malformed trace and lets the reader try again', async () => {
+  vi.mocked(api).mockResolvedValueOnce({ unexpected: true }).mockResolvedValueOnce(trace)
+  render(<OrderTrace orders={orders} />)
+  expect(await screen.findByRole('alert')).toHaveTextContent('unexpected answer')
+  fireEvent.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByText('Bracket')).toBeInTheDocument()
 })

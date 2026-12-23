@@ -99,10 +99,13 @@ export function OptimizerResults({
   // Both plans are drawn on the same scale, so switching between them compares like with like.
   const maxHour = useMemo(
     () =>
-      Math.max(
-        scheduleEndHour(optimization.gantt.baseline),
-        scheduleEndHour(optimization.gantt.optimized),
-      ),
+      // Ending on a half day leaves room beside the last bars for their late hours.
+      Math.ceil(
+        Math.max(
+          scheduleEndHour(optimization.gantt.baseline),
+          scheduleEndHour(optimization.gantt.optimized),
+        ) / 12,
+      ) * 12,
     [optimization],
   )
 
@@ -201,7 +204,8 @@ export function OptimizerResults({
           focusWorkOrderRequest={w.focusWorkOrderRequest}
           plan={w.scheduleTab}
           onPlanChange={showPlan}
-          dueHours={dueHours}
+          dueHours={w.optimizationSnapshotStale ? undefined : dueHours}
+          machines={w.resources}
           pinAction={w.timelinePinAction}
         />
       </section>

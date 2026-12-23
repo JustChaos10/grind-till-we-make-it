@@ -44,12 +44,12 @@ export type Operation = ScheduledOperation
 type Optimization = OptimizeResponse
 type Simulation = ScenarioResponse
 type ScenarioRun = { inputs?: ScenarioRequest; result: Simulation }
-type FactoryMetadata = {
+export type FactoryMetadata = {
   dataset_type: 'empty' | 'synthetic' | 'mixed' | 'import_activity' | 'unknown'
   dataset_profile?: 'standard' | 'compact' | null
   seed_safe: boolean
 }
-const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = {
+export const datasetLabels: Partial<Record<FactoryMetadata['dataset_type'], string>> = {
   empty: 'No factory data loaded',
   synthetic: 'Synthetic demo data',
   mixed: 'Synthetic and imported data',

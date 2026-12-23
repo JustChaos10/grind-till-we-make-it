@@ -44,7 +44,13 @@ export function BoardPage({ w, board }: { w: Workbench; board: Board }) {
       <div className="page-heading board-heading">
         <h1 tabIndex={-1}>Production flow overview</h1>
         <div className="board-actions">
-          <button className="secondary-button" onClick={() => navigateTo('scenario')}>
+          <button
+            className="secondary-button"
+            onClick={() => {
+              w.setLabTab('disruption')
+              navigateTo('scenario')
+            }}
+          >
             Plan for a disruption
           </button>
           <button
