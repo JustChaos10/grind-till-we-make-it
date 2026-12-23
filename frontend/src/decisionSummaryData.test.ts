@@ -170,6 +170,15 @@ describe('scoreNote', () => {
 })
 
 describe('tradeoffRows', () => {
+  it('reports no furnace fill for a plan without furnace loads', () => {
+    const none = metrics({ furnace_runs: 0, furnace_batch_efficiency_pct: 0 })
+    const fill = tradeoffRows(metrics({ furnace_runs: 5 }), none).find(
+      (row) => row.id === 'furnace_batch_efficiency_pct',
+    )
+    expect(fill).toMatchObject({ after: null, direction: 'unavailable' })
+    expect(planCosts(metrics({ furnace_runs: 5 }), none)).toBeNull()
+  })
+
   it('treats batch fill and throughput as higher-is-better and lateness as lower-is-better', () => {
     const rows = tradeoffRows(
       metrics(),
@@ -258,8 +267,12 @@ describe('methodNote', () => {
     })
     expect(methodNote(provenance())).toMatchObject({
       title: 'Valid plan, not proven best',
-      detail: 'The solver has not proven how close this plan is to the best possible one.',
+      // The gap is known here, so the page may not say that the distance is unknown.
+      detail: 'The solver has not proven that this is the best possible plan.',
     })
+    expect(methodNote(provenance({ optimality_gap_pct: null }))?.detail).toBe(
+      'The solver has not proven how close this plan is to the best possible one.',
+    )
     const dispatch = methodNote(
       provenance({ method: 'HEURISTIC', solver_status: 'HEURISTIC_SCALE_FALLBACK' }),
     )
@@ -267,7 +280,7 @@ describe('methodNote', () => {
       title: 'Valid plan from dispatch rules, not proven best',
       caution: true,
     })
-    expect(dispatch?.detail).toContain('has not proven how close this plan is')
+    expect(dispatch?.detail).toContain('has not proven that this is the best possible plan')
   })
 })
 

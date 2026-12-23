@@ -119,11 +119,14 @@
   color: var(--green-dark);
   font: inherit;
   text-decoration: underline;
-  text-decoration-color: transparent;
+  text-decoration-color: color-mix(in srgb, currentColor 40%, transparent);
   text-underline-offset: 3px;
 }
 .table-link:hover {
   text-decoration-color: currentColor;
+}
+.late-changes + .text-button {
+  padding-left: 0;
 }
 .late-changes td {
   white-space: nowrap;

@@ -4,12 +4,14 @@
  */
 import { hourNumber, hours, measureNames, plural, solverStatusLabel } from './format'
 import type {
+  CompareMetrics,
   DueDateImpact,
   LateOrder,
   Metrics,
   ScenarioModifiers,
   ScheduledOperation,
   SolverProvenance,
+  TransportCheck,
   ValidationReceipt,
 } from './types'
 
@@ -63,6 +65,10 @@ function row(
   }
 }
 
+/** A plan without furnace loads reports a fill of zero, which would read as empty furnaces. */
+export const furnaceFill = (metrics: CompareMetrics) =>
+  metrics.furnace_runs === 0 ? null : (metrics.furnace_batch_efficiency_pct ?? null)
+
 export function tradeoffRows(before: Metrics, after: Metrics): TradeoffRow[] {
   const horizon = before.throughput_horizon_hours
   return [
@@ -80,8 +86,8 @@ export function tradeoffRows(before: Metrics, after: Metrics): TradeoffRow[] {
       'furnace_batch_efficiency_pct',
       measureNames.furnace_batch_efficiency_pct,
       '%',
-      before,
-      after,
+      { ...before, furnace_batch_efficiency_pct: furnaceFill(before) as number },
+      { ...after, furnace_batch_efficiency_pct: furnaceFill(after) as number },
       'Planned load as a share of furnace capacity. Not measured utilization.',
     ),
     row('makespan_hours', measureNames.makespan_hours, 'h', before, after),
@@ -108,6 +114,14 @@ export function tradeoffRows(before: Metrics, after: Metrics): TradeoffRow[] {
   ]
 }
 
+/** A change with its sign and unit: "−1 order", "+15.6 points". */
+export function changeAmount({ delta, unit }: TradeoffRow): string {
+  const amount = hourNumber(Math.abs(delta ?? 0))
+  const words =
+    unit === '%' ? 'points' : unit !== 'h' && amount === '1' ? unit.replace(/s$/, '') : unit
+  return `${(delta ?? 0) > 0 ? '+' : '−'}${amount} ${words}`
+}
+
 /** The answer in one or two sentences, from the late-order counts alone. */
 export function planVerdict(before: Metrics, after: Metrics): string {
   const reference = before.late_orders as number | null | undefined
@@ -120,7 +134,7 @@ export function planVerdict(before: Metrics, after: Metrics): string {
   return `The proposed plan has ${proposed === 0 ? 'no late orders' : plural(proposed, 'late order')}. The FIFO reference has ${reference === 0 ? 'none' : reference}.`
 }
 
-const joinWords = (parts: string[]) =>
+export const joinWords = (parts: string[]) =>
   parts.length < 2 ? parts.join('') : `${parts.slice(0, -1).join(', ')} and ${parts.at(-1)}`
 
 /** What the proposed plan gives up, or null when a missing measure leaves that unknown. */
@@ -356,7 +370,7 @@ export type MethodNote = { title: string; detail: string; caution: boolean }
 /** Why dispatch rules, not the exact solver, built this plan. */
 function dispatchReason(provenance: SolverProvenance): string {
   if (provenance.solver_status === 'HEURISTIC_CONTINUOUS_FURNACE')
-    return 'Dispatch rules planned the continuous furnaces, so the exact solver was not run.'
+    return 'Dispatch rules built this plan because it uses continuous furnaces. The exact solver was not run.'
   if (provenance.solver_status === 'HEURISTIC_SCALE_FALLBACK')
     return provenance.operation_pins
       ? 'Dispatch rules built this plan. The exact solver was not run, because of the size of the workload or the steps kept from a saved plan.'
@@ -377,7 +391,11 @@ export function methodNote(provenance: SolverProvenance | undefined): MethodNote
       detail: 'The solver proved that no valid plan in this model scores better on this goal.',
       caution: false,
     }
-  const unproven = 'The solver has not proven how close this plan is to the best possible one.'
+  // With a proven limit the distance is known (see scoreNote), so only "best" stays unproven.
+  const unproven =
+    provenance.optimality_gap_pct == null
+      ? 'The solver has not proven how close this plan is to the best possible one.'
+      : 'The solver has not proven that this is the best possible plan.'
   return provenance.method === 'HEURISTIC'
     ? { title, detail: `${dispatchReason(provenance)} ${unproven}`, caution: true }
     : { title, detail: unproven, caution: false }
@@ -392,9 +410,28 @@ export function scoreNote(provenance: SolverProvenance | undefined): string | nu
   const gap = provenance.optimality_gap_pct
   return `${score} The proven limit is ${hourNumber(provenance.objective_lower_bound)}: no plan in this model can score below it.${
     gap != null && provenance.solver_status !== 'OPTIMAL'
-      ? ` A better plan, if one exists, could lower the score by ${gap < 0.1 ? 'less than 0.1' : `at most ${hourNumber(gap)}`}%.`
+      ? ` A better plan, if one exists, could lower the score by ${gap < 0.1 ? 'less than 0.1' : `at most ${hourNumber(Math.ceil(gap * 10) / 10)}`}%.`
       : ''
   }`
+}
+
+/** What is known about trucks and docks for a plan that moves orders between plants. */
+export function transportText(
+  transport: TransportCheck | undefined,
+  constrained: boolean | undefined,
+): string {
+  switch (transport?.status) {
+    case 'feasible':
+      return `Truck and dock capacity checked: ${plural(transport.trips, 'trip fits', 'trips fit')}.${constrained ? ' The solver planned the trips together with production.' : ''} An administrator still confirms capacity when releasing the plan.`
+    case 'over_capacity':
+      return `Truck and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
+    case 'not_checked':
+      return `Truck and dock capacity could not be checked for this plan${transport.detail ? `: ${transport.detail}` : ''}. An administrator checks capacity when releasing the plan.`
+    case 'not_configured':
+      return 'Transfer time is planned. Truck and dock capacity are not set up, so they were not checked, and the plan cannot be released until they are.'
+    default:
+      return 'Transfer time is planned. Truck and dock capacity are checked when an administrator releases the plan, not in this comparison.'
+  }
 }
 
 /** Removing capacity cannot improve the best possible plan. */

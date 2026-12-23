@@ -3,6 +3,7 @@ import type { ReactNode } from 'react'
 import {
   ArrowDownRight,
   ArrowUpRight,
+  ChevronRight,
   CircleCheck,
   Info,
   Minus,
@@ -11,8 +12,10 @@ import {
 } from 'lucide-react'
 import { fmt, objectiveLabels } from './api'
 import {
+  changeAmount,
   checkedFamilies,
   isMixedLateness,
+  joinWords,
   latenessChanges,
   lateHoursByPriority,
   lateVerdict,
@@ -20,6 +23,7 @@ import {
   planCosts,
   planVerdict,
   tradeoffRows,
+  transportText,
   type ChangeSummary,
   type LatenessChange,
   type ScenarioChange,
@@ -59,10 +63,7 @@ function DirectionCell({ row }: { row: TradeoffRow }) {
       <Icon size={14} aria-hidden="true" />
       {directionText[row.direction]}
       {row.delta != null && row.direction !== 'same' && (
-        <span className="decision-delta">
-          {row.delta > 0 ? '+' : '−'}
-          {hourNumber(Math.abs(row.delta))} {row.unit === '%' ? 'points' : row.unit}
-        </span>
+        <span className="decision-delta">{changeAmount(row)}</span>
       )}
     </span>
   )
@@ -174,21 +175,6 @@ function Note({
   )
 }
 
-function transportText(transport: TransportCheck | undefined, constrained: boolean | undefined) {
-  switch (transport?.status) {
-    case 'feasible':
-      return `Truck and dock capacity checked: ${plural(transport.trips, 'trip fits', 'trips fit')}.${constrained ? ' The solver planned the trips together with production.' : ''} An administrator still confirms capacity when releasing the plan.`
-    case 'over_capacity':
-      return `Truck and dock capacity do not fit this plan. ${transport.detail ?? ''} Releasing it is blocked until capacity changes or the plan is optimized again.`
-    case 'not_checked':
-      return `Truck and dock capacity could not be checked for this plan${transport.detail ? `: ${transport.detail}` : ''}. An administrator checks capacity when releasing the plan.`
-    case 'not_configured':
-      return 'Transfer time is planned. Truck and dock capacity are not set up, so they were not checked, and the plan cannot be released until they are.'
-    default:
-      return 'Transfer time is planned. Truck and dock capacity are checked when an administrator releases the plan, not in this comparison.'
-  }
-}
-
 function PlanTiles({
   before,
   after,
@@ -226,12 +212,7 @@ function PlanTiles({
   }
   const less = (id: string, down: string, up: string) => ((rows[id].delta ?? 0) < 0 ? down : up)
   const fill = rows.furnace_batch_efficiency_pct
-  // A plan without batch furnace loads reports a fill of zero, which would read as empty furnaces.
-  const fillKnown =
-    fill.before != null &&
-    fill.after != null &&
-    rows.furnace_runs.before !== 0 &&
-    rows.furnace_runs.after !== 0
+  const fillKnown = fill.before != null && fill.after != null
   return (
     <div className="tile-row plan-tiles" role="group" aria-label="FIFO reference to proposed plan">
       {tile('late_orders', (n) => `${n} ${less('late_orders', 'fewer', 'more')}`)}
@@ -429,8 +410,10 @@ function Moves({
   return (
     <>
       <p>
-        Of {plural(changes.orders_compared, 'planned order')}, {changes.earlier} finish earlier,{' '}
-        {changes.later} finish later and {changes.unchanged} finish at the same hour.{' '}
+        Of {plural(changes.orders_compared, 'planned order')},{' '}
+        {plural(changes.earlier, 'finishes', 'finish')} earlier,{' '}
+        {plural(changes.later, 'finishes', 'finish')} later and{' '}
+        {plural(changes.unchanged, 'finishes', 'finish')} at the same hour.{' '}
         {plural(changes.reassigned_orders, 'order uses', 'orders use')} a different machine for at
         least one step.
       </p>
@@ -467,7 +450,8 @@ function ScenarioMoves({ scenario }: { scenario: ScenarioChange }) {
     <>
       <p>
         {plural(scenario.changed, 'order changes', 'orders change')} completion or due date.{' '}
-        {scenario.newlyLate} become late and {scenario.recovered} are no longer late.
+        {plural(scenario.newlyLate, 'becomes', 'become')} late and{' '}
+        {plural(scenario.recovered, 'is', 'are')} no longer late.
       </p>
       {scenario.top.length > 0 && (
         <ul className="decision-moves" aria-label="Largest completion changes">
@@ -537,11 +521,12 @@ export function DecisionSummary({
   releaseChange?: ReleaseChange
 }) {
   const method = methodNote(provenance)
+  // A failed or impossible check is about this plan, so it goes above the details.
   const transportProblem =
     transport?.status === 'over_capacity' || transport?.status === 'not_checked'
   const crossPlantNote = crossPlant > 0 && (
     <Note
-      caution={transportProblem}
+      caution={transport?.status !== 'feasible'}
       title={`${plural(crossPlant, 'order moves', 'orders move')} between plants in this plan`}
     >
       {transportText(transport, after.transport_constrained)}
@@ -575,7 +560,9 @@ export function DecisionSummary({
     <>
       {!transportProblem && crossPlantNote}
       {sameAsProfiles.length > 0 && (
-        <Note title={`Same plan as the goal ${sameAsProfiles.join(' and ')}`}>
+        <Note
+          title={`Same plan as the ${sameAsProfiles.length === 1 ? 'goal' : 'goals'} ${joinWords(sameAsProfiles)}`}
+        >
           On this data, changing the planning goal did not change the plan.
         </Note>
       )}
@@ -632,6 +619,7 @@ export function DecisionSummary({
         </div>
         <details className="disclosure decision-checks">
           <summary>
+            <ChevronRight size={16} aria-hidden="true" />
             {provenance?.validation
               ? `Independent checks passed: ${plural(provenance.validation.operations_checked, 'operation')}`
               : 'No record of the independent checks for this plan'}

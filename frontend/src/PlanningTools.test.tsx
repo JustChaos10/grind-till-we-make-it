@@ -174,6 +174,28 @@ it('compares the solver objectives side by side', async () => {
   )
 })
 
+it('treats values that read the same as a tie and counts completions over the given hours', async () => {
+  const option = objectives.options[0]
+  vi.mocked(api).mockResolvedValue({
+    reference: { makespan_hours: 130, throughput: 36, furnace_runs: 0 },
+    options: [
+      { ...option, metrics: { makespan_hours: 125.71, throughput: 37 } },
+      { ...option, plan_fingerprint: 'b', metrics: { makespan_hours: 125.74, throughput: 37 } },
+    ],
+    distinct_plans: 2,
+  })
+  render(<ObjectiveCompare disabled={false} horizonHours={240} />)
+  fireEvent.click(screen.getByRole('button', { name: 'Compare goals' }))
+  const table = await screen.findByRole('table')
+  expect(within(table).getAllByText('125.7 h')).toHaveLength(2)
+  // Finish and completions each tie between both goals, and neither goal is called the best alone.
+  expect(within(table).getAllByText('Best, tied')).toHaveLength(4)
+  expect(within(table).queryByText('Best')).toBeNull()
+  expect(
+    within(table).getByRole('columnheader', { name: 'Orders completed within 240 h' }),
+  ).toBeInTheDocument()
+})
+
 it('blocks other searches while goals are compared, also after a failure', async () => {
   vi.mocked(api).mockRejectedValue(new Error('The solver is busy.'))
   const onSolving = vi.fn()

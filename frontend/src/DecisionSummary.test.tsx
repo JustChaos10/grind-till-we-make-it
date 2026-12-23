@@ -205,7 +205,7 @@ describe('DecisionSummary', () => {
     )
     expect(summary).toHaveTextContent('Valid plan from dispatch rules, not proven best')
     expect(summary).toHaveTextContent(
-      '2 orders change completion or due date. 0 become late and 1 are no longer late.',
+      '2 orders change completion or due date. 0 become late and 1 is no longer late.',
     )
     expect(summary).toHaveTextContent('1 order moves between plants in this plan')
   })
@@ -276,6 +276,7 @@ describe('DecisionSummary', () => {
 
     rerender(summary({ status: 'no_transfers', detail: 'not used', trips: 0 }))
     note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')
+    expect(note).toHaveClass('caution')
     expect(note).toHaveTextContent(caveat)
     // Release is refused while capacity is not set up (main.py), so the note says exactly that.
     rerender(summary({ status: 'not_configured', detail: 'not used', trips: 2 }))
@@ -283,6 +284,7 @@ describe('DecisionSummary', () => {
     expect(note).toHaveTextContent(
       'Truck and dock capacity are not set up, so they were not checked, and the plan cannot be released until they are.',
     )
+    expect(note).toHaveClass('caution')
     expect(note).not.toHaveTextContent('capacity checked')
     rerender(summary({ status: 'not_checked', detail: 'Lane PA-PB has no capacity', trips: 0 }))
     note = screen.getByText(/2 orders move between plants/).closest('[role="note"]')

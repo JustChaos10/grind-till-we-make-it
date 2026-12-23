@@ -406,7 +406,7 @@ describe('schedule optimizer page', () => {
       within(screen.getByRole('row', { name, hidden: true }))
         .getAllByRole('cell', { hidden: true })
         .at(-1)?.textContent
-    expect(change(/^Late orders/)).toBe('Better−1 orders')
+    expect(change(/^Late orders/)).toBe('Better−1 order')
     expect(change(/^Priority-weighted late hours/)).toBe('Same')
     expect(change(/^Average order age/)).toBe('Worse+1 h')
     expect(change(/^Orders completed within 168 h/)).toBe('Same')
@@ -421,6 +421,7 @@ describe('schedule optimizer page', () => {
     expect(within(lastOrder).getByText('hour 24')).toBeTruthy()
     expect(within(lastOrder).getByText('hour 30')).toBeTruthy()
     expect(within(lastOrder).getByText('2')).toBeTruthy()
+    expect(screen.getByText(/^Proposed plan: every planned step/)).toBeInTheDocument()
     fireEvent.click(within(lateOrders).getByRole('button', { name: 'WO-001' }))
     expect(screen.getByLabelText('Work order')).toHaveValue('WO-001')
     expect(screen.getByText(/baseline-1/)).toBeTruthy()

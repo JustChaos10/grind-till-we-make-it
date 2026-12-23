@@ -1,5 +1,6 @@
 import { useState } from 'react'
 import { api, objectiveLabels } from './api'
+import { furnaceFill } from './decisionSummaryData'
 import { hourNumber, measureNames, planNames, plural, solverStatusLabel } from './format'
 import type { CompareMetrics, ObjectiveComparisonResponse, ObjectiveProfile } from './types'
 import { SolveProgress } from './ui'
@@ -16,12 +17,7 @@ const measures: { key: keyof CompareMetrics; label: string; unit: string; higher
   },
   { key: 'makespan_hours', label: measureNames.makespan_hours, unit: ' h' },
   { key: 'avg_wip_age_hours', label: measureNames.avg_wip_age_hours, unit: ' h' },
-  {
-    key: 'throughput',
-    label: `${measureNames.throughput} within 168 h`,
-    unit: '',
-    higher: true,
-  },
+  { key: 'throughput', label: measureNames.throughput, unit: '', higher: true },
 ]
 
 type Option = ObjectiveComparisonResponse['options'][number]
@@ -50,13 +46,18 @@ const rowName = (row: PlanRow) =>
     ? planNames.baseline
     : row.options.map((option) => goalName(option.profile)).join(', ')
 
+const metric = (row: PlanRow, key: keyof CompareMetrics) =>
+  key === 'furnace_batch_efficiency_pct' ? furnaceFill(row.metrics) : row.metrics[key]
+
 /** The rows holding the best value; none when a value is missing or every row is equal. */
 function bestRows(rows: PlanRow[], key: keyof CompareMetrics, higher = false) {
-  const values = rows.map((row) => row.metrics[key])
+  const values = rows.map((row) => metric(row, key))
   if (values.some((value) => value == null)) return []
   const known = values as number[]
-  const best = higher ? Math.max(...known) : Math.min(...known)
-  return known.every((value) => value === best) ? [] : rows.filter((_, i) => known[i] === best)
+  const best = hourNumber(higher ? Math.max(...known) : Math.min(...known))
+  // Values that read the same on screen are a tie.
+  const winners = rows.filter((_, i) => hourNumber(known[i]) === best)
+  return winners.length === rows.length ? [] : winners
 }
 
 /** Solve once per planning goal and show what each one gives up. Saves nothing. */
@@ -64,6 +65,7 @@ export function ObjectiveCompare({
   disabled,
   onSolving,
   shownProfile,
+  horizonHours,
   dataVersion,
   keepsSavedSteps = false,
 }: {
@@ -72,6 +74,8 @@ export function ObjectiveCompare({
   onSolving?: (solving: boolean) => void
   /** Goal of the plan shown on the page. */
   shownProfile?: ObjectiveProfile | null
+  /** Hours in which completed orders are counted. */
+  horizonHours?: number | null
   /** Changes when the factory data is refreshed, which makes a comparison out of date. */
   dataVersion?: unknown
   /** Pins or a freeze window are set; this comparison does not apply them. */
@@ -191,6 +195,9 @@ export function ObjectiveCompare({
                   {shownMeasures.map((measure) => (
                     <th scope="col" className="numeric" key={measure.key}>
                       {measure.label}
+                      {measure.key === 'throughput' &&
+                        horizonHours != null &&
+                        ` within ${horizonHours} h`}
                     </th>
                   ))}
                 </tr>
@@ -215,7 +222,7 @@ export function ObjectiveCompare({
                       {row.options.length > 1 && <small>These goals gave the same plan.</small>}
                     </th>
                     {shownMeasures.map((measure) => {
-                      const value = row.metrics[measure.key]
+                      const value = metric(row, measure.key)
                       const winners = best.get(measure.key) ?? []
                       return (
                         <td className="numeric" key={measure.key}>

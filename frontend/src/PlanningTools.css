@@ -33,13 +33,8 @@
   color: var(--text-secondary);
 }
 
-.planning-form .wide {
-  grid-column: 1 / -1;
-}
-
 .planning-form input,
-.planning-form select,
-.planning-form textarea {
+.planning-form select {
   min-height: 2.75rem;
   padding: 0.5rem 0.625rem;
   border: 1px solid var(--control-border);
@@ -186,6 +181,7 @@
   font-weight: 650;
 }
 .decision-form legend {
+  padding: 0;
   margin-bottom: 6px;
 }
 .decision-form fieldset label {

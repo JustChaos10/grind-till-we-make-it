@@ -87,6 +87,9 @@
 .optimizer-controls .primary-button {
   font-size: var(--font-size-secondary);
 }
+.optimizer-controls .primary-button {
+  min-height: 46px;
+}
 .optimizer-controls > p {
   grid-column: 1 / -1;
   max-width: 452px;

@@ -1,5 +1,7 @@
 import { objectiveLabels } from './api'
 import {
+  changeAmount,
+  crossPlantOrders,
   latenessChanges,
   lateHoursByPriority,
   methodNote,
@@ -7,6 +9,7 @@ import {
   planVerdict,
   scoreNote,
   tradeoffRows,
+  transportText,
 } from './decisionSummaryData'
 import { atHour, hourNumber, hours, planNames, plural } from './format'
 import type { LateOrder, OptimizeResponse } from './types'
@@ -58,8 +61,14 @@ h2 { margin: 28px 0 6px; font-size: 17px; break-after: avoid; }
 p { margin: 6px 0; }
 table { width: 100%; margin: 8px 0; border-collapse: collapse; font-variant-numeric: tabular-nums; }
 th, td { padding: 6px 10px 6px 0; border-bottom: 1px solid #d5dbd5; text-align: left; vertical-align: top; }
+th, td:not(:last-child) { white-space: nowrap; }
 tr { break-inside: avoid; }
 thead { display: table-header-group; }
+@media print {
+  body { max-width: none; margin: 0; padding: 0; font-size: 12px; }
+  h2 { margin-top: 20px; }
+  table { break-inside: avoid; }
+}
 `
 
 /** One printable file with the same names and order as the optimizer page. */
@@ -68,12 +77,15 @@ export function executiveReportHtml(
   datasetLabel: string,
   createdAt = new Date(),
 ) {
-  const { baseline, optimized } = optimization.comparison
+  const { baseline, optimized, objective, transport } = optimization.comparison
   const late = optimization.why_late
   const provenance = optimized.provenance
   const profile = provenance?.objective_profile
   const validation = provenance?.validation
   const changes = latenessChanges(late.baseline, late.optimized)
+  const method = methodNote(provenance)
+  const crossPlant = crossPlantOrders(optimization.gantt.optimized)
+  const keptSteps = provenance?.operation_pins?.source_operation_ids.length ?? 0
   const amount = (value: number | null, unit: string) =>
     value == null ? '—' : `${hourNumber(value)}${unit === 'h' ? ' h' : unit === '%' ? '%' : ''}`
   const checked = validation?.rule_families?.filter((family) => family.checked > 0).length
@@ -93,9 +105,24 @@ export function executiveReportHtml(
         amount(row.before, row.unit),
         amount(row.after, row.unit),
         row.direction === 'better' || row.direction === 'worse'
-          ? `${directions[row.direction]}, ${(row.delta ?? 0) > 0 ? '+' : '−'}${hourNumber(Math.abs(row.delta ?? 0))} ${row.unit === '%' ? 'points' : row.unit}`
+          ? `${directions[row.direction]}, ${changeAmount(row)}`
           : directions[row.direction],
       ]),
+    ),
+    paragraph(
+      objective?.proposed_worse
+        ? `The FIFO reference scores better on the goal of this run. On the goal ${objectiveLabels[objective.profile]}, the proposed plan scores ${objective.proposed_value.toLocaleString('en-US')} and the FIFO reference scores ${objective.reference_value.toLocaleString('en-US')}. Lower is better. Find out why before using this plan.`
+        : null,
+    ),
+    paragraph(
+      crossPlant > 0
+        ? `${plural(crossPlant, 'order moves', 'orders move')} between plants in this plan. ${transportText(transport, optimized.transport_constrained)}`
+        : null,
+    ),
+    paragraph(
+      keptSteps > 0
+        ? `${plural(keptSteps, 'step was', 'steps were')} kept from a saved plan.`
+        : null,
     ),
     paragraph(
       validation?.passed === true
@@ -139,12 +166,13 @@ export function executiveReportHtml(
       ? `<h2>Late orders in the FIFO reference</h2>${lateTable(late.baseline)}`
       : '',
     paragraph(
-      'The last column shows the longest wait on the order’s route. It is not a proven root cause.',
+      late.optimized.length + late.baseline.length > 0
+        ? 'The last column shows the longest wait on the order’s route. It is not a proven root cause.'
+        : null,
     ),
     '<h2>Method and limits</h2>',
     paragraph(
-      methodNote(provenance)?.title &&
-        `${methodNote(provenance)?.title}. ${methodNote(provenance)?.detail}`,
+      method ? `${method.title}. ${method.detail}` : 'The method was not recorded for this plan.',
     ),
     paragraph(scoreNote(provenance)),
     paragraph(

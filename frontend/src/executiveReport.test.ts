@@ -27,6 +27,20 @@ describe('executive report', () => {
             validation: { passed: true, operations_checked: 34, rule_families: [] },
           },
         },
+        objective: {
+          profile: 'on_time_delivery',
+          reference_value: 8,
+          proposed_value: 9,
+          proposed_worse: true,
+        },
+        transport: { status: 'not_configured', detail: null, trips: 1 },
+      },
+      gantt: {
+        baseline: [],
+        optimized: [
+          { work_order_id: 'w7', plant: 'Plant-A' },
+          { work_order_id: 'w7', plant: 'Plant-B' },
+        ],
       },
       why_late: {
         baseline: [],
@@ -56,6 +70,10 @@ describe('executive report', () => {
     expect(html).toContain('Proven best for this goal')
     expect(html).toContain('Independent checks passed')
     expect(html).toContain('34 operations')
+    // Warnings on the page must not get lost in the printed version.
+    expect(html).toContain('The FIFO reference scores better on the goal of this run.')
+    expect(html).toContain('1 order moves between plants in this plan.')
+    expect(html).toContain('the plan cannot be released until they are')
     expect(html).toContain('not measured savings')
     expect(html).toContain('Only a named administrator can release a plan')
     expect(html).not.toMatch(/approval/i)

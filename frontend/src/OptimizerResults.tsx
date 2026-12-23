@@ -165,7 +165,8 @@ export function OptimizerResults({
         provenance={provenance}
         changes={w.optimizationChanges}
         whyLate={optimization.why_late}
-        dueHours={dueHours}
+        // After a refresh the catalog can hold other due hours than this plan used.
+        dueHours={w.optimizationSnapshotStale ? undefined : dueHours}
         onFocusOrder={(order) => focusOrder(order, 'optimized')}
         sameAsProfiles={w.sameObjectivePlans}
         crossPlant={crossPlantOrders(optimization.gantt.optimized)}
@@ -187,7 +188,10 @@ export function OptimizerResults({
         <div className="panel-heading timeline-heading">
           <div>
             <h2 id="timeline-heading">Production timeline</h2>
-            <p>Every planned step on every machine, in hours from the start of the plan.</p>
+            <p>
+              {planNames[w.scheduleTab]}: every planned step on every machine, in hours from the
+              start of the plan.
+            </p>
           </div>
         </div>
         <Gantt
@@ -252,6 +256,7 @@ export function OptimizerResults({
           disabled={w.solving !== null || w.orders.length === 0}
           onSolving={(solving) => w.setPageSolve(solving ? 'objectives' : null)}
           shownProfile={profile}
+          horizonHours={optimized.throughput_horizon_hours}
           dataVersion={w.lastUpdated}
           keepsSavedSteps={w.operationPins.length > 0 || w.freezeWindow !== null}
         />
