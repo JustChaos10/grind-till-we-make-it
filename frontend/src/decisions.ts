@@ -18,8 +18,8 @@ export const decisionKinds: Record<ExceptionKind, [label: string, one: string, m
 export const dueText = (hour: number | null | undefined) =>
   hour != null && hour < 0 ? `${hours(-hour)} past due` : atHour(hour)
 
-/** How long the condition has lasted, in the terms the record supports. */
-export function heldFact(item: ExceptionItem): { label: string; value: string } {
+/** How long the condition has lasted, or null when the due hour already says it. */
+export function heldFact(item: ExceptionItem): { label: string; value: string } | null {
   if (item.age_hours == null) return { label: 'Start time', value: 'not recorded' }
   const value = hours(item.age_hours)
   switch (item.kind) {
@@ -30,9 +30,7 @@ export function heldFact(item: ExceptionItem): { label: string; value: string } 
     case 'stale_data':
       return { label: 'Ended', value: `${value} ago` }
     case 'late_risk':
-      return (item.due_date_hours ?? 0) < 0
-        ? { label: 'Past due', value }
-        : { label: 'Order age', value }
+      return (item.due_date_hours ?? 0) < 0 ? null : { label: 'Order age', value }
     default:
       return { label: 'Lasted', value }
   }

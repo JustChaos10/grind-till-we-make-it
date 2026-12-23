@@ -83,9 +83,12 @@
 }
 .inbox-item dl {
   display: grid;
-  grid-template-columns: 78px 86px 58px 66px 86px;
+  grid-template-columns: 82px 84px 58px 66px 88px;
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+.inbox-since {
+  grid-column: 5;
 }
 .inbox-item dt {
   color: var(--text-secondary);
@@ -130,6 +133,9 @@
   .inbox-item dl {
     grid-template-columns: repeat(5, auto);
     gap: var(--space-2);
+  }
+  .inbox-since {
+    grid-column: auto;
   }
   .inbox-item dl,
   .inbox-item > :last-child {

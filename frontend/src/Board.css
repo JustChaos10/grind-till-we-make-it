@@ -46,6 +46,8 @@
 }
 .board-actions > .primary-button {
   order: 1;
+  /* Holds its width while the label reads Working. */
+  min-width: 172px;
 }
 .tile-row.board-tiles {
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -66,6 +68,8 @@
   font-weight: 650;
 }
 .board-tiles a {
+  /* Extends the target without moving the layout. */
+  padding-block: 12px;
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -98,6 +102,30 @@
 .board-next .panel-heading p {
   margin: 0;
   font-size: var(--font-size-compact);
+}
+.board-signals {
+  display: grid;
+  grid-template-columns: 250px minmax(0, 1fr);
+  gap: 0 var(--space-4);
+  margin-top: 10px;
+  padding-inline: 23px;
+  color: var(--text-secondary);
+  font-size: var(--font-size-secondary);
+  line-height: 1.45;
+}
+.board-signals h2 {
+  margin: 0;
+  color: var(--text-secondary-strong);
+  font-size: inherit;
+  font-weight: 650;
+  line-height: inherit;
+}
+.board-signals ul {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 .board-none {
   margin: var(--space-3) 0 0;
@@ -178,6 +206,10 @@
   }
 }
 @media (max-width: 720px) {
+  .board-signals {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline: 14px;
+  }
   .board-heading {
     align-items: stretch;
     gap: var(--space-3);
@@ -191,6 +223,7 @@
   }
   .board-actions > button {
     flex: 1;
+    min-width: 0;
     padding: 0 var(--space-3);
   }
   .tile-row.board-tiles {

@@ -66,6 +66,9 @@ it('lists exceptions by severity with their actions and filters by kind', async 
   ])
   expect(items[0]).toHaveTextContent('Severity High')
   expect(items[0]).toHaveTextContent('Start time not recorded')
+  // A machine has no due hour, priority or quantity, so none is shown as unknown.
+  expect(items[0]).not.toHaveTextContent('—')
+  expect(items[0]).not.toHaveTextContent('Quantity')
   expect(items[1]).toHaveTextContent('On hold 12.5 h')
   expect(
     screen.getByRole('link', { name: 'Open quality inspections: WO-DEMO-005 is on quality hold' }),
@@ -151,4 +154,18 @@ it('shows the facts of each hold and plain guidance when the next step is elsewh
   expect(second).toHaveTextContent('Due 4 h past due')
   expect(second).toHaveTextContent('Priority —')
   expect(second).toHaveTextContent('Start time not recorded')
+})
+
+it('states a past-due order once, not as both a due hour and a waiting time', async () => {
+  vi.mocked(api).mockResolvedValue({
+    ...response,
+    total: 1,
+    counts_by_kind: { late_risk: 1 },
+    items: [{ ...response.items[2], age_hours: 5.5, due_date_hours: -5.5, priority: 2 }],
+  })
+  render(<ExceptionInbox canOpenAdmin />)
+  const item = await screen.findByRole('listitem')
+  expect(within(item).getAllByText('5.5 h past due')).toHaveLength(1)
+  expect(within(item).queryByText('Past due')).toBeNull()
+  expect(within(item).queryByText('Order age')).toBeNull()
 })

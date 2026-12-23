@@ -110,7 +110,7 @@ function PopulatedBoard({ w, board }: { w: Workbench; board: Board }) {
             ) : held > 0 ? (
               <a href="#inbox">See what is needed</a>
             ) : (
-              'No order is waiting on quality'
+              'No open order is on hold'
             )
           }
         />
@@ -130,24 +130,24 @@ function PopulatedBoard({ w, board }: { w: Workbench; board: Board }) {
         queues={board.queues}
         routeMap={board.route_map}
         averageAge={board.avg_wip_age_hours}
-      >
-        {boardAlerts.length > 0 && (
-          <div>
-            <h3>Signals to check with a planner</h3>
-            <ul>
-              {boardAlerts.map((alert) => (
-                <li key={`${alert.title}:${alert.message}`}>
-                  <span>{alert.title}</span>: <span>{alert.message}</span>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-      </StageFlow>
+      />
       <div className="board-next">
         {board.needs_decision && <DecisionList decisions={board.needs_decision} />}
         {board.due_next && <DueNext orders={board.due_next} />}
       </div>
+      {/* Last, because its length varies: the figures above keep their place. */}
+      {boardAlerts.length > 0 && (
+        <section className="board-signals" aria-labelledby="board-signals-heading">
+          <h2 id="board-signals-heading">Signals to check with a planner</h2>
+          <ul>
+            {boardAlerts.map((alert) => (
+              <li key={`${alert.title}:${alert.message}`}>
+                <span>{alert.title}</span>: <span>{alert.message}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
     </>
   )
 }
@@ -171,7 +171,8 @@ function DecisionList({ decisions }: { decisions: NeedsDecision }) {
           {decisions.items.map((item) => {
             const since = heldFact(item)
             const facts = [
-              item.due_date_hours != null && `Due ${dueText(item.due_date_hours)}`,
+              item.due_date_hours != null &&
+                (item.due_date_hours < 0 ? '' : 'Due ') + dueText(item.due_date_hours),
               item.priority != null && `priority ${item.priority}`,
               item.quantity != null && plural(item.quantity, 'part'),
             ].filter(Boolean)
@@ -179,9 +180,11 @@ function DecisionList({ decisions }: { decisions: NeedsDecision }) {
               <li key={item.id}>
                 <b>{item.title}</b>
                 <span>{facts.join(', ') || decisionKinds[item.kind][0]}</span>
-                <span className="board-held">
-                  {since.label} {since.value}
-                </span>
+                {since && (
+                  <span className="board-held">
+                    {since.label} {since.value}
+                  </span>
+                )}
               </li>
             )
           })}

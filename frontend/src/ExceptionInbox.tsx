@@ -224,6 +224,9 @@ export function ExceptionInbox({
           {visible.length ? (
             <ol className="inbox-list" aria-label="Exceptions needing a decision">
               {visible.map((item) => {
+                // Machines and calendars have no due hour, priority or quantity to be unknown.
+                const isOrder = item.kind !== 'resource_down' && item.kind !== 'stale_data'
+                const since = heldFact(item)
                 const facts = [
                   {
                     label: 'Severity',
@@ -233,10 +236,13 @@ export function ExceptionInbox({
                       </Chip>
                     ),
                   },
-                  { label: 'Due', value: dueText(item.due_date_hours) },
-                  { label: 'Priority', value: item.priority ?? '—' },
-                  { label: 'Quantity', value: item.quantity?.toLocaleString() ?? '—' },
-                  heldFact(item),
+                  ...(isOrder
+                    ? [
+                        { label: 'Due', value: dueText(item.due_date_hours) },
+                        { label: 'Priority', value: item.priority ?? '—' },
+                        { label: 'Quantity', value: item.quantity?.toLocaleString() ?? '—' },
+                      ]
+                    : []),
                 ]
                 return (
                   <li key={item.id} className="inbox-item">
@@ -250,6 +256,11 @@ export function ExceptionInbox({
                           <dt>{label}</dt> <dd>{value}</dd>
                         </div>
                       ))}
+                      {since && (
+                        <div className="inbox-since">
+                          <dt>{since.label}</dt> <dd>{since.value}</dd>
+                        </div>
+                      )}
                     </dl>
                     <Action item={item} canOpenAdmin={canOpenAdmin} />
                   </li>

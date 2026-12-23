@@ -40,7 +40,7 @@ describe('production stage flow', () => {
     expect(cell('Average age', 'CNC Machining')).toHaveTextContent('—')
     // An empty stage has no orders to average, so its zero is not shown as an age.
     expect(cell('Average age', 'Molding')).toHaveTextContent('—')
-    expect(screen.getByText(/Some parts skip a stage with a hollow marker/)).toBeInTheDocument()
+    expect(screen.getByText(/Hollow marker: some parts skip this stage/)).toBeInTheDocument()
     const help = screen.getByRole('button', { name: 'Help for CNC Machining' })
     fireEvent.focus(help)
     expect(help).toHaveAttribute('aria-expanded', 'true')
@@ -173,7 +173,7 @@ describe('orders by plant and stage', () => {
     const { rerender } = render(
       <StageFlow queues={queues} routeMap={{ ...map, transfers: [], unassigned_orders: 0 }} />,
     )
-    expect(screen.getByText('No open order has a planned move between plants.')).toBeInTheDocument()
+    expect(screen.getByText('None recorded for the open orders.')).toBeInTheDocument()
     expect(screen.queryByText(/count only under All orders/)).toBeNull()
 
     rerender(<StageFlow queues={queues} routeMap={{ ...map, plants: [], cells: [] }} />)

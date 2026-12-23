@@ -1,4 +1,4 @@
-import { useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useRef, useState, type CSSProperties } from 'react'
 import { ArrowRight, Info } from 'lucide-react'
 import { hours, plural } from './format'
 import { inspectionStage, isSiteStage, stages } from './stages'
@@ -21,12 +21,10 @@ export function StageFlow({
   queues,
   routeMap,
   averageAge,
-  children,
 }: {
   queues: Queue[]
   routeMap?: RouteMap | null
   averageAge?: number | null
-  children?: ReactNode
 }) {
   const [focused, setFocused] = useState<string | null>(null)
   const [hovered, setHovered] = useState<string | null>(null)
@@ -67,9 +65,8 @@ export function StageFlow({
           <h2 id="flow-heading">Where open orders are now</h2>
           <p>
             {plants.length > 0 && 'Darker cells hold more orders. '}
-            {fixedOrder
-              ? 'Some parts skip a stage with a hollow marker.'
-              : 'Operation order varies by part route.'}
+            Hollow marker: some parts skip this stage.
+            {!fixedOrder && ' Operation order varies by part route.'}
           </p>
         </div>
         <div
@@ -224,7 +221,7 @@ export function StageFlow({
                 ))}
               </ul>
             ) : (
-              <p>No open order has a planned move between plants.</p>
+              <p>None recorded for the open orders.</p>
             )}
           </div>
         )}
@@ -236,7 +233,6 @@ export function StageFlow({
             </p>
           </div>
         )}
-        {children}
       </div>
     </section>
   )
