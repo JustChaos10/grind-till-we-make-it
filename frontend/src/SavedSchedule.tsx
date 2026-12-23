@@ -505,11 +505,14 @@ export function SavedSchedule({
         <Tile
           label={measureNames.weighted_tardiness_hours}
           value={hourNumber(metrics?.weighted_tardiness_hours)}
+          unit={metrics?.weighted_tardiness_hours == null ? undefined : 'h'}
+          note="Late hours times order priority"
         />
         <Tile
           label={measureNames.makespan_hours}
           value={hourNumber(metrics?.makespan_hours)}
-          note="Hours from the plan start"
+          unit={metrics?.makespan_hours == null ? undefined : 'h'}
+          note="Hours from the start of the plan"
         />
         <Tile label={measureNames.furnace_runs} value={fmt(metrics?.furnace_runs, 0)} />
         <Tile

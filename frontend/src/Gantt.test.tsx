@@ -729,7 +729,9 @@ describe('Gantt on the optimizer page', () => {
     try {
       render(
         <div className="optimizer-results">
-          <h3>Page heading</h3>
+          <section className="panel">
+            <h3>Page heading</h3>
+          </section>
           <Gantt operations={[first]} maxHour={24} />
         </div>,
       )

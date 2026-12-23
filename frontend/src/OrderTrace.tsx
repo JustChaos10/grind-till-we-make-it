@@ -250,7 +250,7 @@ function EventHistory({ trace }: { trace: WorkOrderTrace }) {
                   <td>{event.resource_name ?? '—'}</td>
                   <td>
                     {[
-                      event.quantity !== null && `${fmt(event.quantity, 0)} units`,
+                      event.quantity !== null && `${fmt(event.quantity, 0)} parts`,
                       event.lot_id && `lot ${event.lot_id}`,
                     ]
                       .filter(Boolean)
@@ -402,7 +402,7 @@ export function OrderTrace({
                 </div>
                 <div>
                   <dt>Quantity</dt>
-                  <dd>{fmt(trace.work_order.quantity, 0)} units</dd>
+                  <dd>{fmt(trace.work_order.quantity, 0)} parts</dd>
                 </div>
                 <div>
                   <dt>Plant</dt>

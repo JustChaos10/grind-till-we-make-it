@@ -128,7 +128,8 @@ it('shows the facts of each hold and plain guidance when the next step is elsewh
     items: [
       {
         ...response.items[1],
-        detail: 'WO-DEMO-005 at Molding is on quality hold since 2025-12-02T09:11:36.818573+00:00.',
+        detail:
+          'WO-DEMO-005 at Molding has been on quality hold since 2025-12-02T09:11:36.818573+00:00.',
         due_date_hours: 70.7,
         priority: 1,
         quantity: 68,

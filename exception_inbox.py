@@ -174,12 +174,12 @@ def _order_items(
                 if since and order.current_stage == INSPECTION_STAGE
                 else ExceptionAction(label="Resolve the hold in your quality system or ERP", target=None)
             )
-            held = f"on quality hold since {in_utc(since).isoformat()}" if since else "on quality hold; the hold start is not recorded"
+            held = f"has been on quality hold since {in_utc(since).isoformat()}" if since else "is on quality hold; the hold start is not recorded"
             items.append(ExceptionItem(
                 id=f"quality_hold:{order.id}", kind="quality_hold",
                 severity="high" if overdue else "medium", subject_id=order.id,
                 title=f"{order.wo_number} is on quality hold", age_hours=_hours_since(since, now),
-                detail=f"{_order_label(order)} is {held}.{due_note}",
+                detail=f"{_order_label(order)} {held}.{due_note}",
                 action=action, **facts,
             ))
         elif overdue or status == "LATE_RISK":
