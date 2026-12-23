@@ -1,97 +1,83 @@
-# IndoFlow founder demo runbook
+# CEO demo runbook
 
-For the reasoning behind this runbook, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md).
+Use this for a live meeting. For the recorded video, use [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md). It has the exact words, every number and answers to ten hard questions. For the reasons behind the demo, see [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md).
 
 ## Ground rules
 
-- Every record in the demo is **synthetic** and labelled synthetic on screen. Never describe it as Indo-MIM data, and never quote an improvement percentage for Indo-MIM.
-- The FIFO reference is an **illustrative** first-in, first-out plan. It is not Indo-MIM's schedule or any real plant's.
-- Report results as the API returns them, including when the proposed plan is worse on a metric. Do not rerun until the result looks good.
-- IndoFlow recommends and validates plans. A named administrator releases plans, and a planner decides.
-- Use the **compact** synthetic profile, which the demo button loads. Its plants are the neutral `Plant-A` and `Plant-B`. Its assumptions are listed in the [README](../README.md#optional-synthetic-demo). If anyone asks how the data was made, read those assumptions aloud.
+- All data is **synthetic**, and the label at the top of every page says so. It is not the company's data. Never quote a saving or an improvement for the company.
+- The FIFO reference is a **deliberately simple** first come, first served plan. Say this before you read a comparison. It is not how any plant works today.
+- Read results as they appear, including the costs. Do not run again until a result looks good.
+- IndoFlow proposes. A planner decides. A named administrator releases.
+- Say "valid plan, not proven best" unless the screen says "Proven best for this goal".
+
+If someone asks how the data was made, read the assumptions in the [README](../README.md#optional-synthetic-mim-style-demo) aloud.
 
 ## Before the meeting
 
-0. Run the preflight check. It plays Script A against an isolated workspace, checks every screen, saves screenshots and prints the numbers to read aloud:
+1. Start the demo from the repository root:
 
    ```powershell
-   python frontend/scripts/founder_demo_check.py --screenshots "$env:TEMP\indoflow-demo-check"
+   .\.venv\Scripts\python.exe scripts\start_demo.py
    ```
 
-1. Start an isolated API and frontend. Use a new database file, and never a shared or real one.
+   It makes a new temporary database, loads the synthetic data and prints the address, `http://127.0.0.1:4173`. Press Ctrl+C in that window to stop it. Closing the window also stops it, but leaves the temporary folder. It never opens an existing database. Do not put real data into it: the database is deleted when you stop with Ctrl+C.
+2. Walk through the script below once, with a timer. Compare the numbers with [Numbers to expect](VIDEO_SCRIPT.md#numbers-to-expect).
+3. Stop and start the demo again, so your rehearsal decision is gone.
 
-   ```powershell
-   # Terminal 1, repository root
-   $env:DATABASE_URL = "sqlite+aiosqlite:///./indoflow-founder-demo.db"
-   $env:APP_ENV = "development"
-   .\.venv\Scripts\python.exe -m uvicorn main:app --host 127.0.0.1 --port 8000
+Optional: `python frontend/scripts/founder_demo_check.py --video --screenshots "$env:TEMP\indoflow-demo-check"` opens the main screens in a separate private copy and saves screenshots. With `--video` it uses the same settings as the demo and fails if a number would not repeat, so run it once on the computer you will record on.
 
-   # Terminal 2, frontend
-   cd frontend
-   $env:VITE_ENABLE_DEMO_SEED = "true"
-   npm.cmd run dev -- --host 127.0.0.1
-   ```
+## Script A
 
-2. Load the synthetic dataset from the empty Flow Board and confirm the prompt. The header should read "Synthetic demo data · compact profile".
-3. Run the comparison and the outage once. Write down:
-   - the solver method and gap;
-   - the late-order count;
-   - priority-weighted late hours;
-   - the outage resource.
+About five minutes, without questions.
 
-   These are the numbers you will read aloud. If they differ on the day, read the new ones.
-4. Rehearse with a timer. The target is under 5:30.
-
-For a recorded video, use the five-minute narration in [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md), recorded with deterministic search so every take shows the same numbers.
-
-## Script A — with the Decision Summary (current build)
-
-| Time | Screen | What to show and say |
+| Page | Do | Say |
 | --- | --- | --- |
-| 0:00–0:40 | Flow Board | "This is a synthetic MIM plant." Point at the synthetic badge. Read the open orders, which include quality holds, and where work is queued; the route map shows the same orders by plant. Queue depth shows where work waits. It is not proof of a bottleneck. |
-| 0:40–1:50 | Optimizer, Decision Summary | Run the comparison. Read the verdict line, which states both lateness measures. On the compact profile it is mixed: more late orders, fewer priority-weighted late hours. Press **Compare objectives** and point at the table: "The planner chooses the trade-off; here is what each objective gives." Read the method note: feasible, not proven optimal. Point to furnace batch fill (about 14% to 67%) as the MIM-specific gain, a modeled load ratio, not utilization. |
-| 1:50–3:00 | Scenario Lab, Quote a new order | "A customer asks for 20 parts at top priority by hour 72. Can we take it?" Quote it. Read the planned finish, whether it is on time, and the existing orders it pushes later, especially those that become late. "Nothing is saved. This is the conversation a planner and sales have today by gut feel." Read the search-noise note if it appears. |
-| 3:00–3:40 | Scenario Lab, outage | Take one furnace out (F-1) and read the orders that become late. "The model replans around the outage, and the source orders are untouched." |
-| 3:40–4:15 | Trust and approval | On the optimizer, expand "Independent checks passed" and read two rule families. Record a planner decision with a reason. "Every decision is kept with the plan and who made it. Release to the floor needs a named administrator." |
-| 4:15–5:00 | Ask | "Is this a decision your planners still struggle with? Could I spend thirty minutes with the person who makes it?" If asked what a review would need, hand over the [data request](DATA_REQUEST.md). |
+| Flow board | Point at the synthetic label, then at the stages. | "Which orders should share the next furnace load? This synthetic plant has 40 open orders, 21 at molding and 3 on quality hold." A long queue shows where work waits. It does not prove a bottleneck. |
+| Needs decision | Show the 3 holds. | "IndoFlow lists what needs a person. It does not decide." |
+| Schedule optimizer | **Run optimization**, goal **Balanced**. | "The reference is deliberately simple. Against it: late orders 6 to 0, furnace loads 29 to 15. The cost: the last order finishes 3 hours later, and orders are 6.2 hours older on average when they finish. Valid plan, not proven best." |
+| Production timeline | **FIFO reference**, bar **034** on **D-3**. Then **Proposed plan**, **Sintering F-3**, **1 of 2 lots in this load**. | "This order was 21.7 hours late. Now it is on time, and it shares a furnace load with order 31." |
+| Compare planning goals | **Compare goals**. | "The goal with the fewest loads needs 12, but 2 orders are late. The planner chooses." |
+| Planner decision | **Accept for release review**, a reason, **Record decision**. | "The reason is kept with the plan. This releases nothing." |
+| Scenario lab, **Check a delivery date** | `IF-AER-011`, `20`, priority `5`, hour `48`, **Check date**. | "Yes, at hour 22.75. But 1 open order would become late. Nothing is saved, and a planner confirms any promise." |
+| Scenario lab, **Plan for a disruption** | Machine **F-3**, **Run scenario**. | "1 more order is late, and the last order finishes 2.25 hours later." |
+| Order trace | Choose **WO-DEMO-034**. | "Real start and finish times appear here, under the plan, once your systems send them. IndoFlow never changes ERP records." |
+| Flow board | Stop. | "Can we compare one past week of your orders with the plan your team really used?" |
 
-## Script B — fallback if the Decision Summary is unavailable
+Then hand over the [data request](DATA_REQUEST.md).
 
-| Time | Screen | What to show and say |
-| --- | --- | --- |
-| 0:00–0:45 | Flow Board | Same as Script A. |
-| 0:45–2:15 | Optimizer | Run the comparison. Read the method aloud from Saved model versions. If it is "Heuristic", say: "For this size we use a fast dispatch method; it is feasible and checked, not proven optimal." Read both the late-order card and the priority-weighted late-hours card. Do not let "Worsened" stand unexplained. |
-| 2:15–3:30 | Scenario Lab | Same as Script A. If an outage *reduces* lateness, explain that two heuristic runs are being compared. Do not present it as a finding. |
-| 3:30–4:15 | Trust | Explain that every plan passes an independent feasibility check before it is saved, and that tests cover tampered schedules. Show pins and freezes through Data details → saved schedules. |
-| 4:15–5:00 | Ask | Same as Script A. |
+## If something goes wrong
+
+- **Another program uses the port.** The command says which port. Close that program, or add `--api-port 8010` or `--web-port 4180`.
+- **A search takes long.** Close other programs. On a very busy computer a search can reach its safety stop and show other numbers. Read what the screen shows.
+- **A number differs from the table.** Read the number on the screen. Find the reason after the meeting.
+- **The page shows an error.** Stop the command, start it again and reload the page.
 
 ## Hard questions
 
-See the red-team list in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md#11-red-team-and-kill-criteria). Short answers:
+Full answers are in [VIDEO_SCRIPT.md](VIDEO_SCRIPT.md#ten-hard-questions). See also the red-team list in [PRODUCT_STRATEGY.md](PRODUCT_STRATEGY.md#11-red-team-and-kill-criteria). Three more that come up in a live meeting:
 
 | Question | Answer |
 | --- | --- |
-| "Is the data real?" | No. It demonstrates the engine, not business impact. |
-| "Is it optimal?" | Only when the method says CP-SAT OPTIMAL. Otherwise it is feasible and checked, with the reported gap. |
-| "Continuous furnaces?" | Modeled, including feed spacing, residence time and recipe changes. The exact solver plans them where a line is the only option, checks every such plan independently, and never returns one worse than the dispatch method. Not validated against your equipment. |
-| "All plants together?" | With fleet and dock capacity configured, the exact solver plans cross-plant trips together with manufacturing, and an independent check verifies every plan. Lanes and handling times must be validated with your logistics team. |
-| "Can it tell sales what to promise?" | It quotes a planned finish and shows which orders a new one would delay. A planner confirms any promise; nothing is committed automatically. |
+| "Do you support continuous furnaces?" | They are in the model: feed spacing, time in the furnace and recipe changes. This demo does not show them, and they are not validated on your equipment. |
+| "Can it plan trucks between plants?" | Yes, once truck and dock capacity are entered. In this demo they are not, so the plan shows a warning and cannot be released. |
+| "Can sales use it to promise dates?" | It gives a planned finish and the orders that would become late. It does not check material, price or shipping. A planner confirms every promise. |
 
 ## Five-minute practice with public orders
 
-Download the textile archive and prepare the local environment using the [public data instructions](../frontend/docs/PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders). From the repository root, run:
+This practice uses real public orders from a textile plant, not MIM orders. Use it for timing only. Download the archive and prepare the local environment with the [public data instructions](../frontend/docs/PUBLIC_DATA_VALIDATION.md#populated-browser-check-with-public-orders). Then run, from the repository root:
 
 ```powershell
 $textileArchive = Join-Path $env:TEMP 'IndoFlow-public-data\textile-dataset.rar'
 python frontend/scripts/browser_real_api.py --public-textile-archive $textileArchive --public-rehearsal
 ```
 
-The runner opens Edge on an isolated workspace and removes the temporary database when you close the page. The fixture maps each of the 100 public textile orders to one Finishing operation, uses one modeled minute per source unit, and assumes ten interchangeable machines. Use it to practice timing, not to show MIM behaviour.
+It opens Edge on an isolated workspace and removes the temporary database when you close the page. Each of the 100 orders becomes one Finishing step, with one modeled minute per source unit and ten interchangeable machines.
 
-## With approved historical records (future)
+## Later: with approved historical records
 
-If Indo-MIM approves a sanitized historical snapshot:
+If the company approves a cleaned historical extract:
+
 1. The backend owner prepares an isolated database. See [BACKEND_REQUESTS.md](../frontend/docs/BACKEND_REQUESTS.md#permission-cleared-historical-mim-snapshot).
-2. Run `browser_real_api.py --historical-db` for the populated checks.
-3. Compare the proposed plan with the plant's published plan for the same period.
-4. Have a plant planner validate routes, calendars and furnace rules before discussing any result.
+2. Run `browser_real_api.py --historical-db FILE --outage-resource-id ID` for the checks with data.
+3. Compare the proposed plan with the plant's own plan for the same period.
+4. Have a plant planner check routes, calendars and furnace rules before anyone discusses a result.
