@@ -1,0 +1,33 @@
+.date-form {
+  display: grid;
+  grid-template-columns:
+    minmax(0, 1.7fr) minmax(0, 0.8fr) minmax(0, 1fr) minmax(0, 1.35fr) minmax(0, 1fr)
+    auto;
+  gap: var(--space-4);
+  align-items: start;
+  margin-top: var(--space-4);
+}
+/* The button lines up with the controls, below the row of labels. */
+.date-form > .primary-button {
+  min-width: 124px;
+  min-height: 46px;
+  margin-top: 26px;
+}
+@media (max-width: 1100px) {
+  .date-form {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 620px) {
+  .date-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .date-form > .lab-field:first-child,
+  .date-form > .primary-button {
+    grid-column: 1 / -1;
+  }
+  .date-form > .primary-button {
+    margin-top: 0;
+  }
+}

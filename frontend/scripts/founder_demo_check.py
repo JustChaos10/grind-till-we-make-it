@@ -122,19 +122,20 @@ def main():
 
                 page.get_by_role('button', name='Scenario lab').click()
                 sku = page.locator('#order-promise-skus option').first.get_attribute('value')
-                page.get_by_label('SKU', exact=True).fill(sku)
+                page.get_by_label('Part number', exact=True).fill(sku)
                 page.get_by_label('Quantity', exact=True).fill('20')
                 page.get_by_label('Priority', exact=True).select_option('5')
-                page.get_by_label('Requested due (model hours)').fill('72')
+                page.get_by_label('Needed by hour').fill('72')
                 with page.expect_response(lambda response: response.url.endswith('/api/schedule/promise')) as result:
-                    page.get_by_role('button', name='Quote order').click()
+                    page.get_by_role('button', name='Check date').click()
                 if result.value.status != 200:
-                    raise SystemExit(f'Order quote failed for {sku}: {result.value.text()}')
+                    raise SystemExit(f'Date check failed for {sku}: {result.value.text()}')
                 quote = result.value.json()
-                expect(page.get_by_text('Planned to finish at hour')).to_be_visible(timeout=60000)
-                page.screenshot(path=str(shots / '3a-order-quote.png'), full_page=True)
-                step(f'Order quote for 20 x {sku} at priority 5', started)
+                expect(page.get_by_role('heading', name=re.compile(r'would finish at hour'))).to_be_visible(timeout=60000)
+                page.screenshot(path=str(shots / '3a-date-check.png'), full_page=True)
+                step(f'Date check for 20 x {sku} at priority 5', started)
 
+                page.get_by_role('tab', name='Plan for a disruption').click()
                 machine = page.get_by_label('Machine unavailable', exact=True)
                 options = machine.locator('option').all_text_contents()
                 label = next((text for text in options if text.startswith(args.outage_resource)), None)
@@ -144,9 +145,9 @@ def main():
                 with page.expect_response(lambda response: response.url.endswith('/api/schedule/simulate')) as result:
                     page.get_by_role('button', name='Run scenario').click()
                 scenario = result.value.json()
-                scenario_summary = page.get_by_role('region', name='Decision summary')
-                expect(scenario_summary).to_contain_text('late order', timeout=60000)
-                noise = scenario_summary.get_by_text('This scenario only removes capacity').count() > 0
+                result_region = page.get_by_role('region', name=re.compile('^With .* down,'))
+                expect(result_region).to_contain_text('Affected orders', timeout=60000)
+                noise = result_region.get_by_text('Losing a machine cannot improve').count() > 0
                 page.screenshot(path=str(shots / '3-scenario.png'))
                 step(f'Scenario Lab replans around {args.outage_resource}', started)
 
@@ -170,7 +171,7 @@ def main():
             if noise:
                 print('  Note: the outage improved the model score; read the noise warning instead of a finding.')
             quoted = quote['existing_orders']
-            print(f"  Order quote: 20 x {quote['sku_code']} due hour 72 -> planned hour "
+            print(f"  Date check: 20 x {quote['sku_code']} due hour 72 -> planned hour "
                   f"{quote['planned_completion_hours']:.1f} ({'on time' if quote['on_time'] else 'late'}); "
                   f"existing late orders {quoted['late_before']} -> {quoted['late_after']}, "
                   f"{quoted['delayed_count']} orders finish later")

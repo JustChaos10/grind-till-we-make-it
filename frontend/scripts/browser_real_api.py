@@ -64,6 +64,14 @@ def capture_screen(page, screenshots, name):
         page.screenshot(path=str(screenshots / f'{name}.png'), full_page=True)
 
 
+def open_disruption(page):
+    page.get_by_role('button', name='Scenario lab').click()
+    page.get_by_role('tab', name='Plan for a disruption').click()
+    more = page.locator('details', has=page.locator('summary', has_text='More options'))
+    if more.get_attribute('open') is None:
+        more.locator('summary').click()
+
+
 def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outages=None,
                  rush_order_ids=None, order_overrides=None):
     with page.expect_response(
@@ -161,7 +169,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     )
     capture_screen(page, screenshots, 'real-api-optimizer')
 
-    page.get_by_role('button', name='Scenario lab').click()
+    open_disruption(page)
     machine = page.get_by_label('Machine unavailable')
     if outage_resource_id is None:
         machine.select_option(index=1)
@@ -171,14 +179,14 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     if select_objective:
         page.get_by_label('Planning goal').select_option('due_dates')
     outage = run_scenario(page, [outage_resource_id], objective='due_dates' if select_objective else 'balanced')
-    page.get_by_text('Scenario solver details', exact=True).click()
-    scenario_details = page.locator('details', has_text='Scenario solver details')
+    page.get_by_text('How these plans were made and checked', exact=True).click()
+    scenario_details = page.locator('details', has_text='How these plans were made and checked')
     expect(scenario_details.get_by_text(step_label, exact=True)).to_be_visible()
     if select_objective:
-        expect(page.locator('p', has_text='Scenario solver ·')).to_contain_text('Prioritize due dates')
+        expect(page.locator('p', has_text='Search with the change:')).to_contain_text('Prioritize due dates')
         check_planning_clock(scenario_details)
-    expect(page.get_by_text('Scenario inputs returned by the API')).to_be_visible(timeout=120000)
-    expect(page.get_by_text(f'({outage_resource_id})', exact=False).first).to_be_visible()
+    outage_name = machine.locator('option:checked').inner_text().split(' · ')[0]
+    expect(page.get_by_text(f'Inputs used: {outage_name} unavailable for the whole plan')).to_be_visible(timeout=120000)
     expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
     if select_objective:
         page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first.click()
@@ -196,8 +204,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         page, axe_script, 'populated scenario after input reset', private=True, timeline_list_verified=check_public_timeline,
     )
     reset = run_scenario(page, [])
-    expect(page.get_by_text('Resource outages: none · Priority orders: none · Demand increase: 0%', exact=True)).to_be_visible()
-    expect(page.get_by_text('Submitted inputs: Resource outage: none · Priority order: none · Demand increase: 0%')).to_be_visible()
+    expect(page.get_by_text('Inputs used: No changes entered. Inputs entered: No changes entered.')).to_be_visible()
     if check_public_timeline:
         assert_public_order_coverage(outage['gantt'], public_orders)
         assert_public_order_coverage(reset['gantt'], public_orders)
@@ -658,40 +665,40 @@ def check_timed_outage(page):
     machine = page.get_by_label('Machine unavailable')
     machine.select_option(index=1)
     resource_id = machine.input_value()
-    page.get_by_role('checkbox', name='Limit outage to a time window').check()
-    page.get_by_label(f'Outage start {unit}').fill('5' if fine_grid else '0.25')
+    page.get_by_role('radio', name='Set hours').check()
+    page.get_by_label(f'From {unit}').fill('5' if fine_grid else '0.25')
     expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
-    page.get_by_label(f'Outage end {unit}').fill('0')
-    expect(page.get_by_text(f'Enter a valid start and end {unit} using the limits above.')).to_be_visible()
-    page.get_by_label(f'Outage end {unit}').fill('275' if fine_grid else '4.5')
+    page.get_by_label(f'To {unit}').fill('0')
+    expect(page.get_by_text(f'Enter a valid start and end {unit} within the limits.')).to_be_visible()
+    page.get_by_label(f'To {unit}').fill('275' if fine_grid else '4.5')
     run_scenario(page, [], resource_outages=[{
         'resource_id': resource_id,
         'start_hour': 0.083333333 if fine_grid else 0.25,
         'end_hour': 4.583333333 if fine_grid else 4.5,
     }])
-    expect(page.get_by_text('minutes 5–275' if fine_grid else 'hours 0.25–4.5').first).to_be_visible()
+    expect(page.get_by_text('from minute 5 to 275' if fine_grid else 'from hour 0.25 to 4.5').first).to_be_visible()
 
 
 def check_order_override(page):
     fine_grid = os.environ.get('INDOFLOW_PLANNING_STEP_MINUTES') == '5'
-    due_label = 'Scenario due minute' if fine_grid else 'Scenario due hour'
+    due_label = 'New due minute' if fine_grid else 'New due hour'
     due_display = '-5' if fine_grid else '-0.25'
     due_hours = -0.083333333 if fine_grid else -0.25
     page.get_by_role('button', name='Reset inputs').click()
-    order = page.get_by_label('Priority rush order')
+    order = page.get_by_label('Rush order')
     order.select_option(index=1)
     order_id = order.input_value()
-    page.get_by_role('checkbox', name='Set work order values manually').check()
+    page.get_by_role('checkbox', name='Set my own values').check()
     expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
-    page.get_by_label('Scenario quantity').fill('1')
+    page.get_by_label('New quantity').fill('1')
     page.get_by_label(due_label).fill(due_display)
-    page.get_by_label('Scenario priority').fill('4')
+    page.get_by_label('New priority').fill('4')
     result = run_scenario(page, [], order_overrides=[
         {'work_order_id': order_id, 'quantity': 1, 'due_date_hours': due_hours, 'priority': 4},
     ])
     assert any(entry['work_order_id'] == order_id and entry['due_date_scenario_hours'] == due_hours
                for entry in result['due_date_impact'])
-    expect(page.get_by_text(f'Scenario quantity 1 · {due_label} {due_display} · Scenario priority 4').last).to_be_visible()
+    expect(page.get_by_text(f'new quantity 1, {due_label.lower()} {due_display}, new priority 4').first).to_be_visible()
 
 
 def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False):
@@ -707,7 +714,7 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
         machine = page.get_by_label('Machine unavailable', exact=True)
         machine.select_option(index=1)
         full_outage = machine.input_value()
-        add_outage = page.get_by_role('button', name='Add machine outage')
+        add_outage = page.get_by_role('button', name='Add another machine')
         add_outage.click()
         timed_machine = page.get_by_label('Machine unavailable 2', exact=True)
         expect(timed_machine).to_be_focused()
@@ -715,18 +722,18 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
         expect(page.get_by_role('button', name='Run scenario')).to_be_disabled()
         expect(timed_machine).to_have_attribute('aria-invalid', 'true')
         timed_machine.select_option(index=2)
-        page.get_by_role('checkbox', name='Limit outage to a time window 2').check()
-        page.get_by_label(f'Outage start {unit} 2').fill('0')
-        page.get_by_label(f'Outage end {unit} 2').fill('275' if fine_grid else '4.5')
-        first_order = page.get_by_label('Priority rush order', exact=True)
+        page.get_by_role('group', name='How long 2').get_by_role('radio', name='Set hours').check()
+        page.get_by_label(f'From {unit} 2').fill('0')
+        page.get_by_label(f'To {unit} 2').fill('275' if fine_grid else '4.5')
+        first_order = page.get_by_label('Rush order', exact=True)
         first_order.select_option(index=1)
-        add_order = page.get_by_role('button', name='Add work order change')
+        add_order = page.get_by_role('button', name='Add another order')
         add_order.click()
-        second_order = page.get_by_label('Priority rush order 2', exact=True)
+        second_order = page.get_by_label('Rush order 2', exact=True)
         expect(second_order).to_be_focused()
         second_order.select_option(index=2)
-        page.get_by_role('checkbox', name='Set work order values manually 2').check()
-        page.get_by_label(f'Scenario due {unit} 2').fill('-5' if fine_grid else '-0.25')
+        page.get_by_role('checkbox', name='Set my own values').nth(1).check()
+        page.get_by_label(f'New due {unit} 2').fill('-5' if fine_grid else '-0.25')
         scenario = run_scenario(
             page, [full_outage],
             resource_outages=[{
@@ -746,7 +753,7 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
                 page, axe_script, 'combined scenario changes', private=True, timeline_list_verified=True,
                 measure_flagged_contrast=measure_flagged_contrast,
             )
-        page.get_by_role('button', name='Remove work order 2').click()
+        page.get_by_role('button', name='Remove order 2').click()
         expect(add_order).to_be_focused()
         expect(page.get_by_role('status').filter(has_text='Inputs changed since this run')).to_be_visible()
         reset.click()
@@ -759,7 +766,7 @@ def check_combined_scenario(page, axe_script, *, measure_flagged_contrast=False)
 
 
 def check_named_scenario(page, allowed):
-    page.get_by_role('button', name='Scenario lab').click()
+    open_disruption(page)
     reset = page.get_by_role('button', name='Reset inputs')
     if reset.is_enabled():
         reset.click()
@@ -780,12 +787,12 @@ def check_named_scenario(page, allowed):
         ('GET', f'/api/schedules/{selected}/compare?reference_id={reference}&offset=0'),
         ('POST', '/api/schedule/replay'),
     })
-    page.get_by_role('link', name=f'Open saved scenario {name}').click()
+    page.get_by_role('link', name=name, exact=True).click()
     heading = page.get_by_role('heading', name=name)
     expect(heading).to_be_focused()
     expect(page.get_by_role('heading', name='Saved scenario inputs')).to_be_visible()
     expect(page.get_by_role('link', name='Shareable scenario link')).to_have_attribute(
-        'href', f'?schedule={selected}#board',
+        'href', f'?schedule={selected}#data',
     )
     page.reload()
     expect(heading).to_be_focused()
@@ -800,8 +807,8 @@ def check_named_scenario(page, allowed):
     assert response.json()['replayed_scenario'] == {
         'id': selected, 'name': name, 'source': 'saved', 'same_snapshot': True,
     }
-    expect(page.get_by_role('heading', name='Simulation results')).to_be_visible()
-    expect(page.get_by_text('on its original factory inputs.', exact=False)).to_be_visible()
+    expect(page.locator('#scenario-verdict')).to_be_visible()
+    expect(page.get_by_text('on its original factory data', exact=False)).to_be_visible()
     print('PASS: named scenario save, direct reopening after reload, paired comparison and replay')
 
 
@@ -1125,6 +1132,8 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
             if index:
                 nav_button.click()
                 expect(page.get_by_role('heading', name=title, exact=True)).to_be_focused()
+            if filename == 'scenario':
+                page.get_by_role('tab', name='Plan for a disruption').click()
             expect(nav_button).to_have_attribute('aria-current', 'page')
             expect(page.get_by_text(empty_message, exact=True)).to_be_visible()
             if index != 1:
