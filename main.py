@@ -2183,6 +2183,21 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
     orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
+
+    def order_choice(order: WorkOrder) -> dict:
+        return {
+            "id": order.id,
+            "wo_number": order.wo_number,
+            "source_order_number": order.source_order_number,
+            "stage_transfers": order.stage_transfers,
+            "sku_code": parts[order.part_id].sku_code,
+            "plant": order.plant,
+            "stage": order.current_stage,
+            "status": order.status,
+            "due_date_hours": order.due_date_hours,
+            "priority": order.priority,
+        }
+
     return {
         "planning_step_minutes": configured_planning_grid().step_minutes,
         "parts": [{
@@ -2197,18 +2212,10 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
             "stage": resource.stage,
             "status": resource.status,
         } for resource in resources],
-        "work_orders": [{
-            "id": order.id,
-            "wo_number": order.wo_number,
-            "source_order_number": order.source_order_number,
-            "stage_transfers": order.stage_transfers,
-            "sku_code": parts[order.part_id].sku_code,
-            "plant": order.plant,
-            "stage": order.current_stage,
-            "status": order.status,
-            "due_date_hours": order.due_date_hours,
-            "priority": order.priority,
-        } for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES],
+        "work_orders": [order_choice(order) for order in orders
+                        if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES],
+        # Not planning choices: these orders can only be looked up, for example in the order trace.
+        "held_work_orders": [order_choice(order) for order in orders if order.status.upper() == "QUALITY_HOLD"],
     }
 
 
@@ -2356,9 +2363,7 @@ async def work_order_traceability(
     part = await session.get(Part, order.part_id)
     if part is None:
         raise HTTPException(status_code=409, detail="Work order references a missing part master.")
-    route = tuple(part.process_route) if part.process_route else tuple(
-        stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
-    )
+    route = tuple(part.process_route or default_route(part.requires_machining))
     events = list((await session.scalars(
         select(ProductionEvent)
         .where(ProductionEvent.work_order_id == order.id)
@@ -3459,6 +3464,13 @@ async def _simulate_run(
         if request.save_name is not None and session is not None:
             # Keep the code behind this result so it stays verifiable after upgrades.
             await archive_current_runtime(session)
+    if (expected_replay or {}).get("reproducible") and not replay_verification["reproducible"]:
+        # The clock ended this search, not its work limit, so its result says nothing about the saved one.
+        raise HTTPException(
+            409,
+            "The check ran out of time before it finished, so it shows neither a match nor a difference. "
+            "Try again when the server is less busy.",
+        )
     if expected_replay is not None and replay_verification != expected_replay:
         raise HTTPException(409, "The solver returned a different result from the saved schedule")
     reference_validation = _validate_generated_schedule(

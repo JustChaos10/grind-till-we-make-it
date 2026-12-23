@@ -24,19 +24,19 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
 
     if not resources or not parts or not work_orders:
         add("blocker", "empty_factory", "Factory data is incomplete",
-            "Planning needs resources, part routes and work orders.",
-            "Import the factory master and an open work-order snapshot.")
+            "Planning needs machines, part routes and work orders.",
+            "Import the machines, the part routes and the open work orders.")
     else:
         try:
             validate_factory_data(resources, parts, work_orders)
         except (FactoryDataError, TypeError, ValueError) as exc:
             add("blocker", "factory_validation", "Factory data fails planning checks", str(exc),
-                "Correct the named factory or work-order record, then refresh the snapshot.")
+                "Correct the named factory or work-order record, then import it again.")
 
     if not active_resources and schedulable:
         add("blocker", "no_active_resources", "No active machines can be scheduled",
-            "Open work exists, but the resource master has no active machines.",
-            "Confirm machine status and import the approved resource list.", len(schedulable))
+            "There are open orders, but no machine in the list is active.",
+            "Confirm machine status and import the approved machine list.", len(schedulable))
 
     active_with_calendars = sum(bool(resource.calendar_coverage) for resource in active_resources)
     if active_resources and active_with_calendars < len(active_resources):
@@ -45,7 +45,7 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
             f"{missing} of {len(active_resources)} active resources {'has' if missing == 1 else 'have'} "
             "no imported calendar coverage. "
             "The schedule may treat off-shift time as available.",
-            "Import approved shifts, holidays and maintenance windows for each resource.", missing)
+            "Import approved shifts, holidays and maintenance windows for each machine.", missing)
 
     molding_parts = [
         part for part in parts
@@ -56,8 +56,8 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
         missing = len(molding_parts) - with_tool
         add("warning", "mold_identity", "Physical mold identity is missing",
             f"{missing} of {len(molding_parts)} molding SKUs {'does' if missing == 1 else 'do'} not identify a "
-            f"physical tool. Shared-mold contention cannot be modeled for {'that SKU' if missing == 1 else 'those SKUs'}.",
-            "Populate each molding SKU's approved tool_id before relying on mold-level sequencing.", missing)
+            f"physical tool. A plan cannot see that two jobs need the same mold for {'that SKU' if missing == 1 else 'those SKUs'}.",
+            "Add the approved tool number to each molding SKU before relying on the order of jobs on a mold.", missing)
 
     active_down = sum(resource.status == "DOWN" for resource in resources)
     if active_down:
@@ -69,11 +69,11 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
     if dataset_type in {"synthetic", "mixed"}:
         add("warning", "synthetic_records", "Synthetic records are present",
             "Some or all current factory records are illustrative demo data.",
-            "Do not use this snapshot for operating decisions or savings claims.")
+            "Do not use these records for operating decisions or savings claims.")
     elif dataset_type == "unknown":
         add("warning", "source_unverified", "Record source is not established",
-            "The application cannot identify a recorded ERP import or demo-seed marker.",
-            "Verify the source and timestamp of the loaded records before using results.")
+            "There is no recorded ERP import or demo label that says where these records came from.",
+            "Check where the records came from, and when, before using results.")
 
     status = "blocked" if any(item["level"] == "blocker" for item in issues) else (
         "review" if any(item["level"] == "warning" for item in issues) else "ready"

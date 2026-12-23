@@ -85,19 +85,19 @@ async def load_replay_snapshot(session, snapshot_id, version):
 async def metric_definitions():
     return {
         'metric_definition_version': 'schedule-metrics-v1',
-        'time_origin': 'Model planning origin, hour 0. Runs with recurring resource calendars record its UTC timestamp.',
-        'population': 'Orders with at least one modeled operation; completion is the last operation end.',
+        'time_origin': 'All hours count from the start of the plan, hour 0. Plans that use recurring machine calendars also record that start as a UTC time.',
+        'population': 'Orders with at least one planned step. An order is complete when its last planned step ends.',
         'definitions': {
-            'late_orders': 'Count of modeled orders whose last operation ends after their due hour.',
-            'avg_wip_age_hours': 'Mean of recorded WIP age plus modeled completion hour, in hours; zero for no modeled orders.',
-            'throughput': 'Count of modeled orders whose last operation ends by hour 168.',
-            'furnace_batch_efficiency_pct': '100 times the quantity in batch sintering runs divided by their total rated capacity. Zero when there are no batch runs.',
-            'furnace_runs': 'Count of batch sintering runs. Lots that share a run count once.',
-            'weighted_tardiness_hours': 'Sum over late orders of hours past due times order priority (1 to 5).',
-            'makespan_hours': 'Hour at which the last modeled operation ends.',
-            'resource_busy_hours': 'Sum of modeled operation durations per resource; each sintering batch is counted once. This is not utilization.',
+            'late_orders': 'Number of planned orders whose last step ends after the order is due.',
+            'avg_wip_age_hours': 'Average over planned orders of the recorded work-in-progress age plus the planned completion hour, in hours. Zero when no orders are planned.',
+            'throughput': 'Number of planned orders whose last step ends by hour 168 (seven days).',
+            'furnace_batch_efficiency_pct': 'Quantity in batch sintering runs as a percentage of the total rated capacity of those runs. Zero when there are no batch runs.',
+            'furnace_runs': 'Number of batch sintering runs. Lots that share a run count once.',
+            'weighted_tardiness_hours': 'For each late order, the hours past due multiplied by its priority (1 to 5), then added up.',
+            'makespan_hours': 'Hour at which the last planned step ends.',
+            'resource_busy_hours': 'Total planned running time for each machine, in hours. A shared sintering run counts once. This is not utilization.',
         },
-        'comparison': 'Optimization compares a modeled baseline with a modeled optimized schedule using the same loaded factory inputs; scenario comparison uses a newly modeled reference and scenario.',
+        'comparison': 'The optimizer compares a calculated starting plan with an optimized plan built from the same factory records. A scenario is compared with a reference plan calculated at the same time.',
     }
 
 
@@ -190,9 +190,19 @@ async def schedule_history(
 async def schedule_detail(schedule_id: str, session: AsyncSession = Depends(get_session)):
     version = await _get_schedule(session, schedule_id)
     rows = (await session.scalars(_schedule_operations(schedule_id))).all()
+    numbers = await _order_numbers(session, select(ScheduledOperation.work_order_id).where(
+        ScheduledOperation.schedule_version_id == schedule_id,
+    ))
     previous = {}
-    return {**_version(version), 'operations': [_operation(op, previous) for op in rows],
+    return {**_version(version),
+            'operations': [{**_operation(op, previous), 'wo_number': numbers.get(op.work_order_id)} for op in rows],
             'time_origin': 'Model planning origin, hour 0; waits are modeled gaps from hour 0 or the previous operation, not observed queue times.'}
+
+
+async def _order_numbers(session, order_ids):
+    """Name the orders of a saved plan, including those that have since closed. A removed order has no name."""
+    rows = await session.execute(select(WorkOrder.id, WorkOrder.wo_number).where(WorkOrder.id.in_(order_ids)))
+    return {order_id: number for order_id, number in rows}
 
 
 async def _get_schedule(session, schedule_id):
@@ -250,6 +260,7 @@ async def compare_saved_schedules(
     selected_orders, reference_orders = stages[schedule_id], stages[reference_id]
     counts = dict(selected_only=0, reference_only=0, stages_differ=0, matched_stages=0)
     orders = sorted(selected_orders.keys() | reference_orders.keys())
+    numbers = await _order_numbers(session, orders[offset:offset + limit])
     items = []
     for index, order_id in enumerate(orders):
         selected_stages = selected_orders.get(order_id, {})
@@ -267,7 +278,7 @@ async def compare_saved_schedules(
         if offset <= index < offset + limit:
             selected_end = max((end for _, end in selected_stages.values()), default=None)
             reference_end = max((end for _, end in reference_stages.values()), default=None)
-            items.append({'work_order_id': order_id, 'coverage': coverage,
+            items.append({'work_order_id': order_id, 'wo_number': numbers.get(order_id), 'coverage': coverage,
                           'selected_end_hour': selected_end, 'reference_end_hour': reference_end,
                           'completion_delta_hours': round(selected_end - reference_end, 4)
                           if comparable and coverage == 'matched_stages' else None})
