@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Gantt } from './Gantt'
 import type { ScheduledOperation } from './types'
 
@@ -28,6 +28,8 @@ const second: ScheduledOperation = {
 }
 
 afterEach(cleanup)
+
+const openFilters = () => fireEvent.click(screen.getByRole('button', { name: 'Filter' }))
 
 describe('Gantt controls', () => {
   it('shows separate offsets for repeated resource-local hours and skips unknown zones', () => {
@@ -62,13 +64,13 @@ describe('Gantt controls', () => {
     expect(detail.querySelector('time')).toBeNull()
   })
 
-  it('shows the stage on bars and in details for narrow operations', () => {
+  it('shows the order number on bars and the stage in details for narrow operations', () => {
     const narrow = { ...first, end_hour: 0.1 }
     render(<Gantt operations={[narrow]} maxHour={24} />)
     const bar = screen.getByRole('button', { name: /^Sintering · WO-1, A,/ })
-    expect(bar).toHaveTextContent('Sintering · WO-1')
+    expect(bar.textContent).toBe('1')
     fireEvent.mouseEnter(bar)
-    expect(document.querySelector('.gantt-detail')).toHaveTextContent('Sintering')
+    expect(document.querySelector('.gantt-hover')).toHaveTextContent('Sintering on Furnace')
     fireEvent.click(bar)
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
       'Sintering',
@@ -79,22 +81,27 @@ describe('Gantt controls', () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
     const firstBar = screen.getByRole('button', { name: /· WO-1, A,/ })
     const secondBar = screen.getByRole('button', { name: /· WO-2, B,/ })
+    openFilters()
     const status = screen.getByLabelText('Status')
     status.focus()
     fireEvent.mouseEnter(firstBar)
     expect(status).toHaveFocus()
-    expect(screen.getByText('Batch B1')).toBeInTheDocument()
-    expect(screen.getByText('Batch B1').closest('.gantt-detail')).toHaveStyle({ position: 'fixed' })
+    const card = document.querySelector('.gantt-hover')
+    expect(card).toHaveTextContent('WO-1Sintering on FurnaceHour 0 to 10Order finishes on time')
+    expect(card).toHaveAttribute('aria-hidden', 'true')
+    expect(firstBar).not.toHaveAttribute('title')
     fireEvent.keyDown(window, { key: 'Escape' })
-    expect(screen.queryByText('Batch B1')).not.toBeInTheDocument()
+    expect(document.querySelector('.gantt-hover')).toBeNull()
     expect(status).toHaveFocus()
 
     fireEvent.click(firstBar)
     const detail = screen.getByRole('region', { name: 'Selected operation details' })
     expect(detail).toHaveTextContent('WO-1')
+    expect(detail).toHaveTextContent('Furnace load code: B1')
+    expect(detail).toHaveTextContent('A step in this model, not a committed production order.')
     expect(detail).toHaveFocus()
     expect(detail).toHaveAccessibleDescription(
-      'WO-1 A Sintering Batch B1 Furnace · Plant A 0–10h Duration: 10 hours On time at scheduled completion Modeled operation · not a committed production order',
+      'Order WO-1 A Step Sintering on Furnace Plant A Time Hour 0 to 10 Day 1, 10 h Order finishes On time Hour 10, day 1',
     )
     fireEvent.mouseEnter(secondBar)
     fireEvent.mouseLeave(secondBar.closest('.gantt')!.parentElement!)
@@ -109,32 +116,35 @@ describe('Gantt controls', () => {
     await waitFor(() => expect(secondBar).toHaveFocus())
   })
 
-  it('describes an operation without a batch and its duration', () => {
+  it('describes a furnace step without a recorded load and its duration', () => {
     render(<Gantt operations={[{ ...second, batch_id: null }]} maxHour={24} />)
     fireEvent.click(screen.getByRole('button', { name: /· WO-2, B,/ }))
     const detail = screen.getByRole('region', { name: 'Selected operation details' })
-    expect(detail).toHaveTextContent('No batch')
-    expect(detail).toHaveTextContent('Duration: 6 hours')
+    expect(detail).toHaveTextContent('Furnace load code: not recorded')
+    expect(detail).toHaveTextContent('Day 1, 6 h')
     expect(detail).toHaveAccessibleDescription(
-      'WO-2 B Sintering No batch Furnace · Plant A 2–8h Duration: 6 hours Late Modeled operation · not a committed production order',
+      'Order WO-2 B Step Sintering on Furnace Plant A Time Hour 2 to 8 Day 1, 6 h Order finishes Late Hour 8, day 1',
     )
   })
 
   it('filters, reports empty matches, and clears filters without changing the timeline scale', () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
+    openFilters()
     const filters = within(screen.getByRole('group', { name: 'Timeline filters' }))
     fireEvent.change(filters.getByLabelText('Status'), { target: { value: 'late' } })
-    expect(screen.getByText(/1 operation across 1 resource/)).toBeTruthy()
-    expect(screen.getByRole('button', { name: /WO-2, B/ })).toBeTruthy()
+    expect(screen.getByText(/1 operation on 1 machine until hour 8\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /WO-2, B/ })).toHaveStyle({ width: '25%' })
     fireEvent.change(filters.getByLabelText('Work order'), { target: { value: 'WO-1' } })
     expect(screen.getByText(/No operations match/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Clear filters (2)' }))
-    expect(screen.getByText(/2 operations across 1 resource · Timeline: 0–24h/)).toBeTruthy()
+    expect(screen.getByText(/2 operations on 1 machine until hour 10\./)).toBeTruthy()
+    expect(screen.getByRole('button', { name: /WO-2, B/ })).toHaveStyle({ width: '25%' })
   })
 
   it('does not restore a hidden selection or lose focus when filters are cleared', () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
     fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
+    openFilters()
     const status = screen.getByLabelText('Status')
     status.focus()
     fireEvent.change(status, { target: { value: 'late' } })
@@ -158,26 +168,27 @@ describe('Gantt controls', () => {
       }
     })
     const { rerender } = render(<Gantt operations={operations} maxHour={24} />)
+    openFilters()
     const filters = within(screen.getByRole('group', { name: 'Timeline filters' }))
-    const resource = filters.getByRole('combobox', { name: 'Resource' })
+    const resource = filters.getByRole('combobox', { name: 'Machine' })
     const workOrder = filters.getByRole('combobox', { name: 'Work order' })
-    const resourceQuery = filters.getByRole('searchbox', { name: 'Find resource' })
+    const resourceQuery = filters.getByRole('searchbox', { name: 'Find machine' })
     const orderQuery = filters.getByRole('searchbox', { name: 'Find work order' })
     expect(within(resource).getAllByRole('option')).toHaveLength(51)
     expect(within(workOrder).getAllByRole('option')).toHaveLength(51)
     expect(orderQuery).toHaveAccessibleDescription('50 of 120 work orders shown')
 
     fireEvent.change(resourceQuery, { target: { value: ' RESOURCE-120 ' } })
-    expect(resourceQuery).toHaveAccessibleDescription('1 of 1 resources shown')
+    expect(resourceQuery).toHaveAccessibleDescription('1 of 1 machines shown')
     expect(within(resource).getByRole('option', { name: 'Furnace 120' })).toBeInTheDocument()
-    expect(screen.getByText(/120 operations across 120 resources/)).toBeInTheDocument()
+    expect(screen.getByText(/120 operations on 120 machines/)).toBeInTheDocument()
     fireEvent.change(resource, { target: { value: 'resource-120' } })
     fireEvent.change(resourceQuery, { target: { value: 'unavailable' } })
     expect(resourceQuery).toHaveAccessibleDescription(
-      'No matching resources. Current selection is also shown.',
+      'No matching machines. Current selection is also shown.',
     )
     expect(resource).toHaveValue('resource-120')
-    expect(screen.getByText(/1 operation across 1 resource/)).toBeInTheDocument()
+    expect(screen.getByText(/1 operation on 1 machine/)).toBeInTheDocument()
 
     fireEvent.click(filters.getByRole('button', { name: 'Clear filters (1)' }))
     expect(resourceQuery).toHaveValue('')
@@ -197,7 +208,7 @@ describe('Gantt controls', () => {
     expect(workOrder).toHaveFocus()
     expect(workOrder).toHaveValue('WO-120')
     expect(within(workOrder).getAllByRole('option')).toHaveLength(52)
-    expect(screen.getByText(/1 operation across 1 resource/)).toBeInTheDocument()
+    expect(screen.getByText(/1 operation on 1 machine/)).toBeInTheDocument()
   })
 
   it('retains selected details and focus when refreshed with equivalent operation objects', async () => {
@@ -213,6 +224,7 @@ describe('Gantt controls', () => {
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
       'WO-1',
     )
+    openFilters()
     const status = screen.getByLabelText('Status')
     status.focus()
     rerender(<Gantt operations={[{ ...first }]} maxHour={24} />)
@@ -226,7 +238,7 @@ describe('Gantt controls', () => {
 
     rerender(<Gantt operations={[]} maxHour={24} />)
 
-    await waitFor(() => expect(screen.getByLabelText('Stage')).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Filter' })).toHaveFocus())
     expect(screen.getByRole('status')).toHaveTextContent(
       'selected operation is no longer available',
     )
@@ -237,12 +249,13 @@ describe('Gantt controls', () => {
   it('updates a rescheduled operation without moving focus from the status filter', () => {
     const { rerender } = render(<Gantt operations={[first]} maxHour={24} />)
     fireEvent.click(screen.getByRole('button', { name: /· WO-1, A,/ }))
+    openFilters()
     const status = screen.getByLabelText('Status')
     status.focus()
     rerender(<Gantt operations={[{ ...first, end_hour: 12 }]} maxHour={24} />)
 
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
-      'Duration: 12 hours',
+      '12 h',
     )
     expect(status).toHaveFocus()
   })
@@ -262,7 +275,7 @@ describe('Gantt controls', () => {
     const details = screen.getByRole('region', { name: 'Selected operation details' })
     expect(details).toHaveFocus()
     expect(details).toHaveTextContent('Backup furnace')
-    expect(details).toHaveTextContent('Duration: 11 hours')
+    expect(details).toHaveTextContent('11 h')
     fireEvent.keyDown(details, { key: 'Escape' })
     await waitFor(() =>
       expect(screen.getByRole('button', { name: /· WO-1, A,.*Backup furnace/ })).toHaveFocus(),
@@ -342,12 +355,11 @@ describe('Gantt controls', () => {
       end_hour: index + 1,
     }))
     const { container } = render(<Gantt operations={operations} maxHour={1200} />)
-    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(100)
-    expect(screen.getByText(/Timeline showing 1 to 100 of 1200 operations/)).toBeInTheDocument()
-    for (let page = 1; page < 12; page++) {
-      fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
-    }
-    expect(screen.getByText(/Timeline showing 1101 to 1200 of 1200 operations/)).toBeInTheDocument()
+    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(600)
+    expect(screen.getByText(/Timeline showing 1 to 600 of 1200 operations/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
+    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(600)
+    expect(screen.getByText(/Timeline showing 601 to 1200 of 1200 operations/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Previous timeline operations' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Skip timeline operations' }))
     expect(screen.getByText('End of timeline')).toHaveFocus()
@@ -355,6 +367,7 @@ describe('Gantt controls', () => {
     expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
       'WO-1199',
     )
+    openFilters()
     fireEvent.change(screen.getByRole('searchbox', { name: 'Find work order' }), {
       target: { value: 'WO-1199' },
     })
@@ -364,48 +377,51 @@ describe('Gantt controls', () => {
   })
 
   it('resets timeline pages on filters and clears selection and hover during navigation', () => {
-    const operations = Array.from({ length: 201 }, (_, index) => ({
+    const operations = Array.from({ length: 1201 }, (_, index) => ({
       ...first,
       work_order_id: String(index),
       wo_number: `WO-${index}`,
       start_hour: index,
       end_hour: index + 1,
-      is_late: index >= 100,
+      is_late: index >= 600,
     }))
-    const { container, rerender } = render(<Gantt operations={operations} maxHour={500} />)
-    expect(screen.getByText(/Other pages may contain operations/)).toBeInTheDocument()
+    const { container, rerender } = render(<Gantt operations={operations} maxHour={1500} />)
+    expect(
+      screen.getByText(/Other pages can hold more work on the same machines/),
+    ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /· WO-0, A,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
     expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
-    fireEvent.mouseEnter(screen.getByRole('button', { name: /· WO-100, A,/ }))
+    fireEvent.mouseEnter(screen.getByRole('button', { name: /· WO-600, A,/ }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
-    expect(screen.queryByText('Batch B1')).toBeNull()
+    expect(document.querySelector('.gantt-hover')).toBeNull()
     expect(screen.getByRole('button', { name: 'Previous timeline operations' })).toHaveFocus()
+    openFilters()
     fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'late' } })
-    expect(screen.getByText(/Timeline showing 1 to 100 of 101 operations/)).toBeInTheDocument()
-    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(100)
-    expect(screen.getByText('500h')).toBeInTheDocument()
-    rerender(<Gantt operations={operations.slice(100, 150)} maxHour={500} />)
+    expect(screen.getByText(/Timeline showing 1 to 600 of 601 operations/)).toBeInTheDocument()
+    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(600)
+    expect(screen.getByRole('button', { name: /· WO-750, A,/ })).toHaveStyle({ left: '50%' })
+    rerender(<Gantt operations={operations.slice(600, 650)} maxHour={1500} />)
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(50)
   })
 
   it('clamps the timeline page when schedule data shrinks', () => {
-    const operations = Array.from({ length: 201 }, (_, index) => ({
+    const operations = Array.from({ length: 1201 }, (_, index) => ({
       ...first,
       work_order_id: String(index),
       wo_number: `WO-${index}`,
       start_hour: index,
       end_hour: index + 1,
     }))
-    const { container, rerender } = render(<Gantt operations={operations} maxHour={500} />)
+    const { container, rerender } = render(<Gantt operations={operations} maxHour={1500} />)
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
     fireEvent.click(screen.getByRole('button', { name: 'Next timeline operations' }))
-    fireEvent.click(screen.getByRole('button', { name: /· WO-200, A,/ }))
-    rerender(<Gantt operations={operations.slice(0, 150)} maxHour={500} />)
-    expect(screen.getByText(/Timeline showing 101 to 150 of 150 operations/)).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /· WO-1200, A,/ }))
+    rerender(<Gantt operations={operations.slice(0, 650)} maxHour={1500} />)
+    expect(screen.getByText(/Timeline showing 601 to 650 of 650 operations/)).toBeInTheDocument()
     expect(container.querySelectorAll('.gantt-bar')).toHaveLength(50)
     expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
-    expect(screen.getByLabelText('Stage')).toHaveFocus()
+    expect(screen.getByRole('button', { name: 'Filter' })).toHaveFocus()
   })
 
   it('offers paged, text-labelled controls for short operations and respects timeline filters', async () => {
@@ -463,5 +479,239 @@ describe('Gantt controls', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Next operations' }))
     fireEvent.keyDown(window, { key: 'Escape' })
     await waitFor(() => expect(summary).toHaveFocus())
+  })
+
+  it('keeps the filters closed behind one button that shows how many are active', () => {
+    render(<Gantt operations={[first, second]} maxHour={24} />)
+    const button = screen.getByRole('button', { name: 'Filter' })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByRole('group', { name: 'Timeline filters' })).toBeNull()
+    fireEvent.click(button)
+    const group = screen.getByRole('group', { name: 'Timeline filters' })
+    fireEvent.change(within(group).getByLabelText('Status'), { target: { value: 'late' } })
+    expect(button).toHaveTextContent('Filter (1)')
+    expect(screen.getByText(/Filtered from 2: 1 operation/)).toBeInTheDocument()
+  })
+})
+
+describe('Gantt routes, loads and plans', () => {
+  const step = (
+    order: string,
+    stage: string,
+    machine: string,
+    start: number,
+    end: number,
+    extra: Partial<ScheduledOperation> = {},
+  ): ScheduledOperation => ({
+    ...first,
+    operation_key: `${order}-${stage}`,
+    work_order_id: order,
+    wo_number: `WO-X-${order}`,
+    stage,
+    resource_id: machine,
+    resource_name: machine,
+    batch_id: null,
+    start_hour: start,
+    end_hour: end,
+    ...extra,
+  })
+  const shared = [
+    step('001', 'Finishing', 'FIN-1', 30, 32, { is_late: true }),
+    step('001', 'Sintering', 'F-1', 10, 20, { batch_id: 'L1', is_late: true }),
+    step('002', 'Sintering', 'F-1', 10, 20, { batch_id: 'L1' }),
+    step('002', 'Finishing', 'FIN-1', 34, 36),
+    step('001', 'Molding', 'M-10', 0, 4, { is_late: true }),
+    step('002', 'Molding', 'M-2', 0, 5),
+  ]
+  const separate = shared.map((item) =>
+    item.operation_key === '002-Sintering'
+      ? { ...item, resource_id: 'F-2', resource_name: 'F-2', batch_id: 'L2' }
+      : item,
+  )
+  const bars = (container: HTMLElement, state: string) =>
+    [...container.querySelectorAll(`.gantt-bar.${state}`)].map((bar) => bar.textContent)
+  const detail = () => screen.getByRole('region', { name: 'Selected operation details' })
+
+  it('orders machines by route stage, then plant, then number, and names every bar once', () => {
+    const { container } = render(
+      <Gantt
+        operations={[...shared, step('003', 'Molding', 'A-1', 0, 1, { plant: 'Plant B' })]}
+        maxHour={48}
+      />,
+    )
+    expect(screen.getAllByRole('heading', { level: 3 }).map((item) => item.textContent)).toEqual([
+      'Molding',
+      'Sintering',
+      'Finishing',
+    ])
+    expect(
+      [...container.querySelectorAll('.gantt-resource')].map((item) => item.textContent),
+    ).toEqual(['M-2Plant A', 'M-10Plant A', 'A-1Plant B', 'F-1Plant A', 'FIN-1Plant A'])
+    expect(screen.getByText('Day 1')).toBeInTheDocument()
+    expect(screen.getByText('Day 2')).toBeInTheDocument()
+    expect(screen.queryByText('Day 3')).toBeNull()
+  })
+
+  it('draws one bar per furnace load and reaches each of its orders', async () => {
+    const { container } = render(<Gantt operations={shared} maxHour={48} />)
+    expect(container.querySelectorAll('.gantt-bar')).toHaveLength(5)
+    expect(screen.getByText(/2 lots in 1 furnace load\./)).toBeInTheDocument()
+    const load = screen.getByRole('button', {
+      name: '2 lots in one furnace load, Sintering, F-1, 10 to 20 hours. Orders: WO-X-001 (late), WO-X-002',
+    })
+    expect(load).toHaveTextContent('2 lots')
+    fireEvent.click(load)
+    expect(detail()).toHaveTextContent('One furnace load on F-1')
+    expect(detail()).toHaveTextContent('1 of 2 late')
+    fireEvent.click(within(detail()).getByRole('button', { name: 'WO-X-002, on time' }))
+    expect(detail()).toHaveTextContent('WO-X-002')
+    expect(detail()).toHaveFocus()
+    fireEvent.click(within(detail()).getByRole('button', { name: '1 of 2 lots in this load' }))
+    expect(detail()).toHaveTextContent('Follow one order')
+    fireEvent.keyDown(window, { key: 'Escape' })
+    await waitFor(() => expect(load).toHaveFocus())
+  })
+
+  it('highlights the whole route, dims the rest and marks the due hour', () => {
+    const { container } = render(
+      <Gantt operations={shared} maxHour={48} dueHours={new Map([['001', 24]])} />,
+    )
+    expect(bars(container, 'is-late')).toEqual(['001'])
+    expect(container.querySelector('.gantt-late-label')).toHaveTextContent('8 h late')
+    expect(
+      screen.getByRole('button', { name: /^Molding · WO-X-001,.*order finishes 8 h late/ }),
+    ).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001,.*, 8 h late/ }))
+    expect(bars(container, 'is-on')).toEqual(['001', '2 lots', '001'])
+    expect(bars(container, 'is-dim')).toEqual(['002', '002'])
+    expect(container.querySelectorAll('.gantt-route path')).toHaveLength(2)
+    expect(container.querySelector('.gantt-due-label')).toHaveTextContent('Due hour 24')
+    expect(detail()).toHaveTextContent('Order dueHour 24')
+    const route = within(screen.getByRole('list', { name: 'Route of WO-X-001' }))
+    expect(route.getAllByRole('button').map((item) => item.textContent)).toEqual([
+      'Molding M-10',
+      'Sintering F-1',
+      'Finishing FIN-1',
+    ])
+    fireEvent.click(route.getByRole('button', { name: 'Molding M-10' }))
+    expect(detail()).toHaveTextContent('Molding on M-10')
+    fireEvent.click(container.querySelector('.gantt-lane')!)
+    expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
+    expect(bars(container, 'is-dim')).toEqual([])
+  })
+
+  it('does not draw a due hour that is unknown or outside the chart', () => {
+    const { container, rerender } = render(<Gantt operations={shared} maxHour={48} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
+    expect(container.querySelector('.gantt-due')).toBeNull()
+    expect(detail()).not.toHaveTextContent('Order due')
+    rerender(<Gantt operations={shared} maxHour={48} dueHours={new Map([['002', 90]])} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-002/ }))
+    expect(container.querySelector('.gantt-due')).toBeNull()
+    expect(detail()).toHaveTextContent('Order dueHour 90')
+  })
+
+  it('leaves out a due hour that contradicts the late status of the plan', () => {
+    const dueHours = new Map([
+      ['001', 40],
+      ['002', 30],
+    ])
+    const { container } = render(<Gantt operations={shared} maxHour={48} dueHours={dueHours} />)
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001,.*, late$/ }))
+    expect(detail()).not.toHaveTextContent('Order due')
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-002,.*, on time$/ }))
+    expect(detail()).toHaveTextContent('On time')
+    expect(detail()).not.toHaveTextContent('Order due')
+    expect(container.querySelector('.gantt-due')).toBeNull()
+  })
+
+  it('puts the late hours in the due label when both start at the left edge', () => {
+    const { container } = render(
+      <Gantt operations={shared} maxHour={48} dueHours={new Map([['001', 2]])} />,
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
+    expect(container.querySelector('.gantt-due-label')?.textContent).toBe('Due hour 2, 30 h late')
+    expect(container.querySelector('.gantt-late-span')?.textContent).toBe('')
+  })
+
+  it('says when a filter hides part of a furnace load', () => {
+    const third = step('003', 'Sintering', 'F-1', 10, 20, { batch_id: 'L1', is_late: true })
+    render(<Gantt operations={[...shared, third]} maxHour={48} />)
+    expect(screen.getByRole('button', { name: /^3 lots in one furnace load/ })).toBeInTheDocument()
+    openFilters()
+    fireEvent.change(screen.getByLabelText('Status'), { target: { value: 'late' } })
+    fireEvent.click(screen.getByRole('button', { name: /^2 of 3 lots in one furnace load/ }))
+    expect(detail()).toHaveTextContent('Plant A, with 1 other lot')
+  })
+
+  it('ignores Escape while its page is hidden behind another one', () => {
+    const view = (hidden: boolean) => (
+      <div hidden={hidden}>
+        <Gantt operations={shared} maxHour={48} />
+      </div>
+    )
+    const { rerender } = render(view(false))
+    fireEvent.click(screen.getByRole('button', { name: /^Finishing · WO-X-001/ }))
+    rerender(view(true))
+    expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(true)
+    rerender(view(false))
+    expect(detail()).toHaveTextContent('WO-X-001')
+    expect(fireEvent.keyDown(window, { key: 'Escape' })).toBe(false)
+  })
+
+  it('switches plans and keeps the selected order and the orders of a selected load', () => {
+    const onPlanChange = vi.fn()
+    const view = (plan: 'optimized' | 'baseline') => (
+      <Gantt
+        operations={plan === 'optimized' ? shared : separate}
+        maxHour={48}
+        plan={plan}
+        onPlanChange={onPlanChange}
+      />
+    )
+    const { container, rerender } = render(view('optimized'))
+    expect(screen.getByRole('button', { name: 'Proposed plan' })).toHaveAttribute(
+      'aria-pressed',
+      'true',
+    )
+    fireEvent.click(screen.getByRole('button', { name: /^2 lots/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'FIFO reference' }))
+    expect(onPlanChange).toHaveBeenCalledWith('baseline')
+    rerender(view('baseline'))
+    expect(detail()).toHaveTextContent('2 different furnace loads')
+    expect(bars(container, 'is-dim')).toEqual([])
+    fireEvent.click(within(detail()).getByRole('button', { name: 'WO-X-002, on time' }))
+    expect(detail()).toHaveTextContent('Sintering on F-2')
+    rerender(view('optimized'))
+    expect(detail()).toHaveTextContent('WO-X-002')
+    expect(detail()).toHaveTextContent('Sintering on F-1')
+  })
+
+  it('shows outages and idle machines on their own rows', () => {
+    const { container } = render(
+      <Gantt
+        operations={shared}
+        maxHour={48}
+        outages={[
+          { resource_id: 'F-1', start_hour: 24, end_hour: 60 },
+          { resource_id: 'F-2' },
+          { resource_id: 'GONE' },
+        ]}
+        machines={[
+          { id: 'F-2', name: 'F-2', plant: 'Plant A', stage: 'Sintering' },
+          { id: 'M-3', name: 'M-3', plant: 'Plant A', stage: 'Molding' },
+        ]}
+      />,
+    )
+    const timed = screen.getByRole('img', { name: 'F-1 is unavailable from hour 24 to hour 60' })
+    expect(timed).toHaveStyle({ left: '50%', width: '50%' })
+    expect(screen.getByRole('img', { name: 'F-2 is unavailable for the whole plan' })).toHaveStyle({
+      width: '100%',
+    })
+    expect(screen.getByRole('img', { name: /^GONE is unavailable/ })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'M-3, Plant A' })).toHaveTextContent('No work planned')
+    openFilters()
+    fireEvent.change(screen.getByLabelText('Work order'), { target: { value: 'WO-X-002' } })
+    expect(container.querySelectorAll('.gantt-row')).toHaveLength(3)
   })
 })
