@@ -3,6 +3,8 @@ import importlib.util
 import os
 from pathlib import Path
 import socket
+import subprocess
+import sys
 
 import pytest
 
@@ -36,3 +38,29 @@ def test_a_busy_port_stops_the_demo_before_anything_starts(monkeypatch):
         monkeypatch.setattr("sys.argv", ["start_demo.py", "--api-port", str(port), "--web-port", "1"])
         with pytest.raises(SystemExit, match=f"Port {port} is already in use"):
             start_demo.main()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows ends the servers through a job object")
+def test_ending_the_start_script_by_force_ends_its_servers():
+    code = (
+        "import runpy, subprocess, sys, time\n"
+        f"runpy.run_path({str(SCRIPT)!r})['end_children_with_this_process']()\n"
+        "server = subprocess.Popen([sys.executable, '-c', 'import time; print(1, flush=True); time.sleep(60)'])\n"
+        "server.wait()\n"
+    )
+    # The server shares this pipe, so the pipe closes only when the server has ended too.
+    script = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    assert script.stdout.readline().strip() == b"1"
+    script.kill()
+    rest, _ = script.communicate(timeout=20)
+    assert rest == b""
+
+
+def test_an_existing_folder_of_the_demo_is_deleted_or_reported(monkeypatch, tmp_path):
+    folder = tmp_path / "demo"
+    folder.mkdir()
+    (folder / "demo.db").write_text("synthetic")
+    monkeypatch.setattr(start_demo.shutil, "rmtree", lambda *_args, **_kwargs: None)
+    assert start_demo.delete(folder, seconds=0.2) is False
+    monkeypatch.undo()
+    assert start_demo.delete(folder) is True

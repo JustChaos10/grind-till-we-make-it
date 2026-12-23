@@ -8,9 +8,11 @@ SQLite database, loads the compact synthetic profile, serves the built frontend 
 the temporary database. Run it again for a fresh demo; it never opens an existing
 database and stops only the processes it started.
 
-Every solve uses the repeatable search, so each run shows the same plans.
+Every solve uses the repeatable search, so each run shows the same plans unless a very busy
+computer reaches the search's safety stop. The app says so when that happens.
 """
 import argparse
+import ctypes
 import json
 import os
 from pathlib import Path
@@ -84,7 +86,8 @@ def build(env: dict[str, str]) -> None:
     npm = shutil.which("npm.cmd" if os.name == "nt" else "npm")
     if npm is None:
         raise SystemExit("npm was not found. Install Node.js 20.19+ or 22.12+.")
-    if subprocess.run([npm, "run", "build"], cwd=FRONTEND, env=env).returncode:
+    # Without input, Ctrl+C ends npm at once instead of asking "Terminate batch job (Y/N)?".
+    if subprocess.run([npm, "run", "build"], cwd=FRONTEND, env=env, stdin=subprocess.DEVNULL).returncode:
         raise SystemExit("The frontend build failed. The messages above say why.")
 
 
@@ -118,6 +121,32 @@ def stop(process: subprocess.Popen) -> None:
             process.wait(timeout=15)
 
 
+def delete(folder: Path, seconds: float = 10) -> bool:
+    """Windows can keep the database open for a moment after the API stops, so try again before giving up."""
+    deadline = time.monotonic() + seconds
+    while folder.exists() and time.monotonic() < deadline:
+        shutil.rmtree(folder, ignore_errors=True)
+        time.sleep(0.1)
+    return not folder.exists()
+
+
+def end_children_with_this_process() -> None:
+    """Windows: if this window is closed or this process is ended by force, the servers end with it."""
+    if os.name != "nt":
+        return
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.restype = kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    kernel.SetInformationJobObject.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint32]
+    kernel.AssignProcessToJobObject.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    # JOBOBJECT_EXTENDED_LIMIT_INFORMATION is 144 bytes (112 on 32-bit); LimitFlags is at byte 16.
+    limits = ctypes.create_string_buffer(144 if ctypes.sizeof(ctypes.c_void_p) == 8 else 112)
+    ctypes.c_uint32.from_buffer(limits, 16).value = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    job = kernel.CreateJobObjectW(None, None)  # Left open on purpose: Windows closes it when this process ends.
+    if not (job and kernel.SetInformationJobObject(job, 9, limits, len(limits))
+            and kernel.AssignProcessToJobObject(job, kernel.GetCurrentProcess())):
+        print("Note: stop the demo with Ctrl+C. Ending this process by force can leave its servers running.", flush=True)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--api-port", type=int, default=8000)
@@ -136,8 +165,9 @@ def main() -> None:
     api_url, web_url = f"http://{HOST}:{args.api_port}", f"http://{HOST}:{args.web_port}"
     if shutil.which("node") is None:
         raise SystemExit("Node.js was not found. Install Node.js 20.19+ or 22.12+.")
+    end_children_with_this_process()
     processes: list[subprocess.Popen] = []
-    # Scanners can hold the SQLite file open for a moment after the API stops; that must not fail the exit.
+    # delete() below removes the folder and says so when it cannot; this setting only prevents an error on exit.
     with tempfile.TemporaryDirectory(prefix="indoflow-demo-", ignore_cleanup_errors=True) as temporary:
         folder = Path(temporary)
         env = demo_environment(folder / "demo.db", api_url)
@@ -174,8 +204,13 @@ def main() -> None:
         finally:
             for process in reversed(processes):
                 stop(process)
-    print("The demo is stopped and its database is deleted.")
+            deleted = delete(folder)
+    print("The demo is stopped and its database is deleted." if deleted else
+          f"The demo is stopped, but another program still uses its files. Delete this folder yourself: {folder}")
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        raise SystemExit("\nStopped before the demo was ready. Nothing is running.") from None
