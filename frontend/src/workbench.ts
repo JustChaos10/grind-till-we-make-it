@@ -12,6 +12,7 @@ import { compareSchedules, scheduleFingerprint } from './decisionSummaryData'
 import {
   firstOrder,
   firstOutage,
+  noPlanReason,
   orderProblems,
   outageProblems,
   scenarioHour,
@@ -118,6 +119,11 @@ export function useWorkbench() {
   const [refreshFailed, setRefreshFailed] = useState(false)
   const [optimizationFailed, setOptimizationFailed] = useState(false)
   const [scenarioFailed, setScenarioFailed] = useState(false)
+  /** No plan exists with the last scenario's changes. The page shows this as its answer. */
+  const [scenarioRefusal, setScenarioRefusal] = useState<{
+    message: string
+    inputs?: ScenarioRequest
+  } | null>(null)
   const [outageRows, setOutageRows] = useState<OutageDraft[]>([firstOutage])
   const [orderRows, setOrderRows] = useState<OrderDraft[]>([firstOrder])
   const nextScenarioRow = useRef(1)
@@ -485,6 +491,7 @@ export function useWorkbench() {
       setOptimizationProfile('balanced')
       setOptimizationFailed(false)
       setScenarioFailed(false)
+      setScenarioRefusal(null)
       setOptimizationAnnouncement('')
       setScenarioAnnouncement('')
       setScenarioName('')
@@ -616,6 +623,7 @@ export function useWorkbench() {
       setScenarioRun({ inputs: replayId ? undefined : submittedInputs, result })
       setScenarioSnapshotStale(snapshotRevision.current !== submittedSnapshot)
       setScenarioFailed(false)
+      setScenarioRefusal(null)
       setScenarioAnnouncement(
         result.saved_scenario
           ? 'Simulation complete and saved. Results are available below.'
@@ -624,6 +632,7 @@ export function useWorkbench() {
     } catch (e) {
       setScenarioAnnouncement('')
       setScenarioFailed(true)
+      setScenarioRefusal(null)
       if (e instanceof ApiError && Array.isArray(e.detail)) {
         const errors: Record<string, string> = {}
         const otherMessages: string[] = []
@@ -677,6 +686,9 @@ export function useWorkbench() {
             .filter(Boolean)
             .join(' ') || 'Scenario validation failed.',
         )
+      } else if (e instanceof ApiError && noPlanReason(e.message)) {
+        setScenarioRefusal({ message: e.message, inputs: replayId ? undefined : submittedInputs })
+        setScenarioAnnouncement('No complete plan is possible. The reason is shown below.')
       } else {
         setError(e instanceof Error ? e.message : 'Scenario simulation failed.')
       }
@@ -747,6 +759,7 @@ export function useWorkbench() {
     refreshFailed,
     optimizationFailed,
     scenarioFailed,
+    scenarioRefusal,
     outageRows,
     setOutageRows,
     orderRows,

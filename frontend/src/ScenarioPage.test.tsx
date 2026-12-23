@@ -11,22 +11,28 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+function openDisruption() {
+  fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+  fireEvent.click(screen.getByRole('tab', { name: 'Plan for a disruption' }))
+}
+
 describe('scenario lab page', () => {
   it('keeps the demand control within the documented API range', async () => {
     mockApi()
     render(<App />)
     await screen.findByRole('heading', { name: 'No open work orders' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
 
     const demand = screen.getByRole('slider', {
-      name: 'Increase quantities in this model',
+      name: 'More demand',
     }) as HTMLInputElement
     expect(demand.min).toBe('0')
     expect(demand.max).toBe('300')
     expect(demand.value).toBe('0')
     fireEvent.change(demand, { target: { value: '150' } })
     expect(demand.value).toBe('150')
-    expect(screen.getAllByText('150%')).toHaveLength(2)
+    expect(screen.getByText('150%')).toBeVisible()
+    expect(demand).toHaveAttribute('aria-valuetext', '150% more demand')
   })
 
   it('does not offer scenario simulation when the API has no work orders', async () => {
@@ -34,7 +40,7 @@ describe('scenario lab page', () => {
     const fetchMock = mockApi()
     render(<App />)
     await screen.findByRole('heading', { name: 'No open work orders' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
 
     expect(
       screen.getByText('No schedulable work orders are available.').closest('[role="status"]'),
@@ -43,7 +49,7 @@ describe('scenario lab page', () => {
     expect(
       screen.getByText(/ask your factory data administrator to add schedulable work orders/i),
     ).toBeVisible()
-    expect(screen.queryByText(/load the synthetic example/i)).toBeNull()
+    expect(screen.queryByText(/load the synthetic demo data/i)).toBeNull()
     expect(
       fetchMock.mock.calls.some(([input]) => String(input).endsWith('/api/schedule/simulate')),
     ).toBe(false)
@@ -69,9 +75,9 @@ describe('scenario lab page', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     const machine = screen.getByRole('combobox', { name: 'Machine unavailable' })
-    const rush = screen.getByRole('combobox', { name: 'Priority rush order' })
+    const rush = screen.getByRole('combobox', { name: 'Rush order' })
     fireEvent.change(machine, { target: { value: 'res-1' } })
     fireEvent.change(rush, { target: { value: 'wo-1' } })
     refreshed = true
@@ -122,12 +128,12 @@ describe('scenario lab page', () => {
     )
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     const run = screen.getByRole('button', { name: 'Run scenario' })
-    const firstOrder = screen.getByRole('combobox', { name: 'Priority rush order' })
+    const firstOrder = screen.getByRole('combobox', { name: 'Rush order' })
     fireEvent.change(firstOrder, { target: { value: 'wo-1' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Add work order change' }))
-    const secondOrder = screen.getByRole('combobox', { name: 'Priority rush order 2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Add another order' }))
+    const secondOrder = screen.getByRole('combobox', { name: 'Rush order 2' })
     fireEvent.change(secondOrder, { target: { value: 'wo-1' } })
     expect(run).toBeDisabled()
     expect(secondOrder).toHaveAccessibleDescription(/Choose each work order once/)
@@ -136,16 +142,20 @@ describe('scenario lab page', () => {
     fireEvent.change(screen.getByRole('combobox', { name: 'Machine unavailable' }), {
       target: { value: 'res-1' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Add machine outage' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Add another machine' }))
     fireEvent.change(screen.getByRole('combobox', { name: 'Machine unavailable 2' }), {
       target: { value: 'res-2' },
     })
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Limit outage to a time window 2' }))
-    const start = screen.getByRole('spinbutton', { name: 'Outage start hour 2' })
+    fireEvent.click(
+      within(screen.getByRole('group', { name: 'How long 2' })).getByRole('radio', {
+        name: 'Set hours',
+      }),
+    )
+    const start = screen.getByRole('spinbutton', { name: 'From hour 2' })
     fireEvent.change(start, { target: { value: '0' } })
     expect(start).toHaveAccessibleDescription(/Enter a valid start and end hour/)
     expect(run).toBeDisabled()
-    fireEvent.change(screen.getByRole('spinbutton', { name: 'Outage end hour 2' }), {
+    fireEvent.change(screen.getByRole('spinbutton', { name: 'To hour 2' }), {
       target: { value: '4.5' },
     })
     fireEvent.click(run)
@@ -195,16 +205,16 @@ describe('scenario lab page', () => {
     )
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
-    const slider = screen.getByRole('slider', { name: 'Increase quantities in this model' })
+    const slider = screen.getByRole('slider', { name: 'More demand' })
     await waitFor(() => expect(slider).toHaveAttribute('aria-invalid', 'true'))
     expect(slider).toHaveAccessibleDescription(/Invalid demand/)
     const alert = screen.getByRole('alert')
     expect(alert).toHaveTextContent('Check the highlighted scenario inputs. Other problem')
     expect(alert).not.toHaveTextContent(/Invalid demand|Invalid machine|Invalid order|body|other →/)
     const machine = screen.getByRole('combobox', { name: 'Machine unavailable' })
-    const rush = screen.getByRole('combobox', { name: 'Priority rush order' })
+    const rush = screen.getByRole('combobox', { name: 'Rush order' })
     expect(machine).toHaveAccessibleDescription(/Invalid machine/)
     expect(rush).toHaveAccessibleDescription(/Invalid order/)
     fireEvent.change(machine, { target: { value: 'res-1' } })
@@ -236,9 +246,9 @@ describe('scenario lab page', () => {
     )
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
-    const slider = screen.getByRole('slider', { name: 'Increase quantities in this model' })
+    const slider = screen.getByRole('slider', { name: 'More demand' })
     fireEvent.change(slider, { target: { value: '25' } })
     reply(
       Response.json(
@@ -270,15 +280,15 @@ describe('scenario lab page', () => {
     )
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Check the highlighted scenario inputs.',
     )
     expect(screen.getByRole('alert')).not.toHaveTextContent(/Invalid demand|demand_spike_pct|body/)
-    expect(
-      screen.getByRole('slider', { name: 'Increase quantities in this model' }),
-    ).toHaveAccessibleDescription(/Invalid demand/)
+    expect(screen.getByRole('slider', { name: 'More demand' })).toHaveAccessibleDescription(
+      /Invalid demand/,
+    )
   })
 
   it('distinguishes returned scenario inputs from the submitted request', async () => {
@@ -316,30 +326,33 @@ describe('scenario lab page', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     fireEvent.change(screen.getByLabelText('Machine unavailable'), { target: { value: 'res-1' } })
-    fireEvent.change(screen.getByLabelText('Priority rush order'), { target: { value: 'wo-1' } })
-    fireEvent.change(screen.getByRole('slider', { name: 'Increase quantities in this model' }), {
+    fireEvent.change(screen.getByLabelText('Rush order'), { target: { value: 'wo-1' } })
+    fireEvent.change(screen.getByRole('slider', { name: 'More demand' }), {
       target: { value: '25' },
     })
     fireEvent.click(screen.getByRole('button', { name: /run scenario/i }))
 
     expect(
-      await screen.findByText(
-        /Resource outages: Furnace 1 \(res-1\), unknown-resource · Priority orders: unknown-order · Demand increase: 10%/,
-      ),
+      await screen.findByRole('heading', {
+        name: /^With these 4 changes, the number of late orders stays at 1\./,
+      }),
     ).toBeTruthy()
-    expect(
-      screen.getByText(
-        /Submitted inputs: Resource outage: Furnace 1 \(res-1\) · Priority order: WO-001 \(wo-1\) · Demand increase: 25%/,
-      ),
-    ).toBeTruthy()
+    const inputs = screen.getByText(/^Inputs used:/)
+    expect(inputs).toHaveTextContent(
+      /Inputs used: Furnace 1 unavailable for the whole plan · unknown-resource unavailable for the whole plan · unknown-order rushed.* · Order quantities raised by 10%\./,
+    )
+    expect(inputs).toHaveTextContent(
+      /Inputs entered: Furnace 1 unavailable for the whole plan · WO-001 rushed.* · Order quantities raised by 25%\./,
+    )
+    expect(inputs).not.toHaveTextContent(/res-1|wo-1/)
     expect(
       screen.getByText(/reference 168 hours; scenario 72 hours.*cannot be compared/),
     ).toBeTruthy()
-    const throughputCard = screen.getByText('Throughput').closest('article')!
-    expect(within(throughputCard).getByText('Unavailable:')).toBeTruthy()
-    expect(screen.getByText('Projected effect under the modeled scenario quantities')).toBeTruthy()
+    const completed = screen.getByRole('row', { name: /^Orders completed/ })
+    expect(within(completed).getAllByRole('cell').at(-1)).toHaveTextContent('—')
+    expect(screen.getByText(/contain different amounts of work/)).toBeTruthy()
     expect(screen.getByRole('heading', { name: 'Scenario schedule' })).toBeTruthy()
     expect(screen.getByRole('button', { name: /WO-001.*late.*BATCH-1/i })).toBeTruthy()
     const request = fetchMock.mock.calls.find(([input]) =>
@@ -353,10 +366,8 @@ describe('scenario lab page', () => {
     })
     fireEvent.click(screen.getByRole('button', { name: 'Reset inputs' }))
     expect(screen.getByLabelText('Machine unavailable')).toHaveValue('')
-    expect(screen.getByLabelText('Priority rush order')).toHaveValue('')
-    expect(screen.getByRole('slider', { name: 'Increase quantities in this model' })).toHaveValue(
-      '0',
-    )
+    expect(screen.getByLabelText('Rush order')).toHaveValue('')
+    expect(screen.getByRole('slider', { name: 'More demand' })).toHaveValue('0')
     expect(
       screen.getByText(/Inputs changed since this run/).closest('[role="status"]'),
     ).toBeTruthy()
@@ -384,7 +395,7 @@ describe('scenario lab page', () => {
     )
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     const status = screen.getByRole('status', { name: 'Scenario run status' })
     expect(status).toBeEmptyDOMElement()
 
@@ -402,12 +413,12 @@ describe('scenario lab page', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Simulation failed')
     fireEvent.click(screen.getByRole('button', { name: 'Dismiss' }))
     expect(
-      screen.getByText('The latest simulation failed. Showing the last successful result.'),
+      screen.getByText('The latest run failed. Showing the last successful result.'),
     ).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
     await act(async () => finish?.(Response.json(makeSimulation())))
     expect(
-      screen.queryByText('The latest simulation failed. Showing the last successful result.'),
+      screen.queryByText('The latest run failed. Showing the last successful result.'),
     ).not.toBeInTheDocument()
   })
 
@@ -430,7 +441,7 @@ describe('scenario lab page', () => {
     vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    openDisruption()
     const run = screen.getByRole('button', { name: /run scenario/i })
 
     fireEvent.click(run)
@@ -493,12 +504,136 @@ describe('scenario lab page', () => {
     expect(impact).toHaveAttribute('tabindex', '0')
     expect(impact.querySelector('table')).toBeTruthy()
     const rows = Array.from(impact.querySelectorAll('tbody tr')).map((row) =>
-      Array.from(row.querySelectorAll('th, td')).map((cell) => cell.textContent),
+      Array.from(row.querySelectorAll('th, td')).map(
+        (cell) =>
+          (cell.firstChild?.nodeType === 3 && cell.tagName === 'TH' ? cell.firstChild : cell)
+            .textContent,
+      ),
     )
+    // Newly late orders come first; a missing plant or priority is unknown, not zero.
     expect(rows).toEqual([
-      ['WO-EARLIER', '24h', '24h', '30h', '28h', 'Late', 'Late', '-2h', '-2h'],
-      ['WO-LATER', '24h', '24h', '22h', '25h', 'On track', 'Late', '+3h', '+1h'],
-      ['WO-DUE-CHANGE', '24h', '20h', '22h', '22h', 'On track', 'Late', '0h', '+2h'],
+      ['WO-LATER', '—', '—', '24', '22 → 25', '3 h later', 'Newly late'],
+      ['WO-DUE-CHANGE', '—', '—', '24 → 20', '22 → 22', 'No change', 'Newly late'],
+      ['WO-EARLIER', '—', '—', '24', '30 → 28', '2 h earlier', 'Still late'],
     ])
+    expect(screen.getByText('2 newly late, 0 no longer late, 1 more moved.')).toBeVisible()
+  })
+
+  it('offers two questions as tabs, keeps both mounted and moves between them by keyboard', async () => {
+    mockApi()
+    render(<App />)
+    await screen.findByRole('heading', { name: 'No open work orders' })
+    fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    const date = screen.getByRole('tab', { name: 'Check a delivery date' })
+    const disruption = screen.getByRole('tab', { name: 'Plan for a disruption' })
+    expect(date).toHaveAttribute('aria-selected', 'true')
+    expect(screen.getByRole('tabpanel', { name: 'Check a delivery date' })).toBeVisible()
+    fireEvent.change(screen.getByLabelText('Part number'), { target: { value: 'SKU-9' } })
+    fireEvent.keyDown(date, { key: 'ArrowRight' })
+    expect(disruption).toHaveFocus()
+    expect(disruption).toHaveAttribute('aria-selected', 'true')
+    expect(date).toHaveAttribute('tabindex', '-1')
+    expect(screen.getByLabelText('Part number')).not.toBeVisible()
+    fireEvent.keyDown(disruption, { key: 'ArrowRight' })
+    expect(date).toHaveFocus()
+    expect(screen.getByLabelText('Part number')).toHaveValue('SKU-9')
+  })
+
+  function stubSimulation(reply: () => Response) {
+    const catalog = makeCatalog()
+    catalog.resources[0] = { ...catalog.resources[0], id: 'F-3', name: 'F-3', plant: 'Plant-B' }
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        const path = String(input)
+        if (path.endsWith('/api/schedule/simulate')) return reply()
+        return Response.json(
+          path.endsWith('/api/catalog') ? catalog : { ...emptyBoard, total_wip_orders: 1 },
+        )
+      }),
+    )
+  }
+
+  it('states what an outage costs and that moves elsewhere can come from the search', async () => {
+    const row = {
+      due_date_before_hours: 100,
+      due_date_scenario_hours: 100,
+      completion_before_hours: 90,
+      delay_delta_hours: 0,
+      late_before: false,
+      late_scenario: false,
+    }
+    const impact = [
+      {
+        ...row,
+        work_order_id: 'a',
+        wo_number: 'WO-A',
+        plant: 'Plant-A',
+        priority: 3,
+        completion_scenario_hours: 80,
+        completion_delta_hours: -10,
+      },
+      {
+        ...row,
+        work_order_id: 'b',
+        wo_number: 'WO-B',
+        plant: 'Plant-B',
+        priority: 5,
+        completion_scenario_hours: 104,
+        completion_delta_hours: 14,
+        late_scenario: true,
+        delay_delta_hours: 4,
+      },
+    ]
+    stubSimulation(() =>
+      Response.json({
+        ...makeSimulation(impact),
+        scenario_inputs: { down_resource_ids: ['F-3'], rush_order_ids: [], demand_spike_pct: 0 },
+        reference_metrics: { late_orders: 0, makespan_hours: 127.5 },
+        scenario_metrics: { late_orders: 1, makespan_hours: 129.75 },
+      }),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    openDisruption()
+    fireEvent.change(screen.getByLabelText('Machine unavailable'), { target: { value: 'F-3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
+    expect(screen.getByText('With F-3 down: planning again')).toBeVisible()
+    expect(
+      await screen.findByRole('heading', {
+        name: 'With F-3 down, 1 more order is late. The last order finishes 2.25 h later.',
+      }),
+    ).toBeVisible()
+    expect(screen.getByText('1 newly late, 0 no longer late, 1 more moved.')).toBeVisible()
+    expect(screen.getByText(/^1 of these is at Plant-A, where nothing was changed/)).toBeVisible()
+    // Not reported by this response: unknown, not zero.
+    expect(
+      screen.getByText('Priority-weighted late hours', { selector: '.tile-label' }).parentElement,
+    ).toHaveTextContent('Not available')
+  })
+
+  it('answers plainly when no other machine can do the work', async () => {
+    stubSimulation(() =>
+      Response.json(
+        { detail: 'No active compatible resource for WO-001 at Sintering' },
+        { status: 422 },
+      ),
+    )
+    render(<App />)
+    await screen.findByRole('heading', { name: 'Production flow overview' })
+    openDisruption()
+    fireEvent.change(screen.getByLabelText('Machine unavailable'), { target: { value: 'F-3' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
+    expect(
+      await screen.findByRole('heading', {
+        name: 'With F-3 down, the open orders cannot all be finished.',
+      }),
+    ).toBeVisible()
+    expect(screen.getByText('No other machine can do this work.')).toBeVisible()
+    expect(screen.getByText(/No active compatible resource for WO-001 at Sintering/)).toBeVisible()
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(screen.getByRole('status', { name: 'Scenario run status' })).toHaveTextContent(
+      'No complete plan is possible',
+    )
   })
 })

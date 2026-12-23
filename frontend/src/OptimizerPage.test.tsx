@@ -87,13 +87,14 @@ describe('schedule optimizer page', () => {
       expect(screen.queryByText(/Run optimization again after refreshing/)).toBeNull(),
     )
     fireEvent.click(screen.getAllByRole('button', { name: /scenario lab/i })[0])
+    fireEvent.click(screen.getByRole('tab', { name: 'Plan for a disruption' }))
     fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
-    await screen.findByRole('heading', { name: 'Simulation results' })
+    await screen.findByRole('heading', { name: /^With nothing changed,/ })
     fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-    expect(await screen.findByText(/Run the scenario again after refreshing/)).toBeTruthy()
+    expect(await screen.findByText(/refreshed since this run. Run the scenario again/)).toBeTruthy()
     fireEvent.click(screen.getByRole('button', { name: 'Run scenario' }))
     await waitFor(() =>
-      expect(screen.queryByText(/Run the scenario again after refreshing/)).toBeNull(),
+      expect(screen.queryByText(/refreshed since this run. Run the scenario again/)).toBeNull(),
     )
   })
 

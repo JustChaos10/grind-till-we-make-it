@@ -1,340 +1,522 @@
-import { Activity, AlertTriangle, Check, GitBranch } from 'lucide-react'
-import { fmt, solverSummary } from './api'
+import { useMemo } from 'react'
+import { ChevronRight, Info } from 'lucide-react'
+import { objectiveLabels, solverSummary } from './api'
 import { comparableHorizons, throughputCaption } from './appHelpers'
-import { DecisionSummary } from './DecisionSummary'
-import { capacityOnlyImprovement, crossPlantOrders, scenarioChanges } from './decisionSummaryData'
+import { crossPlantOrders } from './decisionSummaryData'
+import { atHour, hourNumber, hours, measureNames, plural, solverStatusLabel } from './format'
 import { Gantt } from './Gantt'
-import { ImpactCard } from './MetricCards'
+import { OrderImpactTable, type OrderImpact } from './OrderImpact'
 import { PlanningClock } from './PlanningClock'
-import { scenarioOrderSummary, scenarioOutageTime } from './scenarioDrafts'
+import { describeScenario } from './scenarioDrafts'
 import { scheduleEndHour } from './scheduleRange'
-import type { PlanningStep, Resource, ScenarioRequest, ScenarioResponse } from './types'
+import { Tile } from './ui'
+import type { Metrics, PlanningStep, Resource, ScenarioResponse, WorkOrder } from './types'
+import type { Workbench } from './workbench'
 
-/** Scenario Lab result view: status notices, returned inputs, summary, impact and timeline. */
+const EPSILON = 1e-6
+
+/** The change in one measure. Null when either plan did not report it. */
+function change(before: number | null | undefined, after: number | null | undefined) {
+  return before == null || after == null ? null : after - before
+}
+
+function changeTile(
+  value: number | null,
+  more: string,
+  fewer: string,
+  unit: string,
+  /** False when a lower value comes from the search and must not read as a gain. */
+  gain: boolean,
+) {
+  if (value == null) return { note: 'Not available' }
+  if (Math.abs(value) < EPSILON) return { note: 'No change' }
+  return {
+    note: `${hourNumber(Math.abs(value))}${unit} ${value > 0 ? more : fewer}`,
+    tone: value > 0 ? ('worse' as const) : gain ? ('better' as const) : undefined,
+  }
+}
+
+function verdict(lead: string, before: Metrics, after: Metrics) {
+  const late = change(before.late_orders, after.late_orders)
+  const finish = change(before.makespan_hours, after.makespan_hours)
+  const lateText =
+    late == null
+      ? 'the number of late orders is not available'
+      : late > 0
+        ? `${late} more ${late === 1 ? 'order is' : 'orders are'} late`
+        : late < 0
+          ? `${-late} fewer ${late === -1 ? 'order is' : 'orders are'} late`
+          : after.late_orders === 0
+            ? 'no order is late'
+            : `the number of late orders stays at ${after.late_orders}`
+  const finishText =
+    finish == null
+      ? ''
+      : Math.abs(finish) < EPSILON
+        ? ' The last order finishes at the same hour.'
+        : ` The last order finishes ${hours(Math.abs(finish))} ${finish > 0 ? 'later' : 'earlier'}.`
+  return `${lead}, ${lateText}.${finishText}`
+}
+
+/** No plan exists with these changes: say so, and why. */
+export function ScenarioRefusal({
+  refusal,
+  resources,
+  orders,
+  planningStep,
+  reason,
+}: {
+  refusal: NonNullable<Workbench['scenarioRefusal']>
+  resources: Resource[]
+  orders: WorkOrder[]
+  planningStep: PlanningStep
+  reason: 'no-machine' | 'too-small'
+}) {
+  const asked = refusal.inputs && describeScenario(refusal.inputs, resources, orders, planningStep)
+  return (
+    <section className="lab-result" aria-labelledby="scenario-refusal">
+      {asked && (
+        <div className="lab-asked">
+          <span>{asked.line}</span>
+        </div>
+      )}
+      <h2 className="lab-verdict" id="scenario-refusal">
+        {asked ? `${asked.lead}, the` : 'The'} open orders cannot all be finished.
+      </h2>
+      <p className="lab-cost">
+        {reason === 'no-machine'
+          ? 'No other machine can do this work.'
+          : 'No available machine is large enough for this work.'}
+      </p>
+      <div className="panel lab-reason">
+        <p>
+          <b>Reason from the planner:</b> {refusal.message}.
+        </p>
+        <p>
+          Planning stops at the first order that has no machine, so other orders can be affected
+          too.
+          {Boolean(refusal.inputs?.down_resource_ids.length) &&
+            ' To see how long the plan can go without this machine, choose “Set hours” and run again.'}
+        </p>
+      </div>
+    </section>
+  )
+}
+
+/** What one scenario does to the plan: verdict, measures, affected orders and timeline. */
 export function ScenarioResults({
   simulation,
-  submittedScenarioInputs,
+  submittedInputs,
   resources,
-  resultPlanningStep,
-  describeResources,
-  describeOrders,
-  scenarioFailed,
-  scenarioSnapshotStale,
-  scenarioIsStale,
+  orders,
+  planningStep,
+  dimmed,
+  failed,
+  snapshotStale,
+  inputsStale,
 }: {
   simulation: ScenarioResponse
-  submittedScenarioInputs: ScenarioRequest | undefined
+  submittedInputs: Workbench['submittedScenarioInputs']
   resources: Resource[]
-  resultPlanningStep: PlanningStep
-  describeResources: (ids: string[]) => string
-  describeOrders: (ids: string[]) => string
-  scenarioFailed: boolean
-  scenarioSnapshotStale: boolean
-  scenarioIsStale: boolean
+  orders: WorkOrder[]
+  planningStep: PlanningStep
+  dimmed: boolean
+  failed: boolean
+  snapshotStale: boolean
+  inputsStale: boolean
 }) {
+  const {
+    scenario_inputs: inputs,
+    reference_metrics: before,
+    scenario_metrics: after,
+    due_date_impact: impact,
+    provenance,
+    replayed_scenario: replayed,
+    saved_scenario: saved,
+  } = simulation
+  const asked = describeScenario(inputs, resources, orders, planningStep)
+  const goal = provenance?.scenario.objective_profile
+  const newlyLate = impact.filter((row) => row.late_scenario && !row.late_before).length
+  const recovered = impact.filter((row) => row.late_before && !row.late_scenario).length
+  const others = impact.filter((row) => row.late_before === row.late_scenario)
+  const moved = others.filter((row) => Math.abs(row.completion_delta_hours) > EPSILON).length
+  const lateChange = change(before.late_orders, after.late_orders)
+  const outageOnly =
+    inputs.down_resource_ids.length + (inputs.resource_outages?.length ?? 0) > 0 &&
+    inputs.rush_order_ids.length + (inputs.order_overrides?.length ?? 0) === 0 &&
+    inputs.demand_spike_pct === 0
+  const proven =
+    provenance?.reference.solver_status === 'OPTIMAL' &&
+    provenance.scenario.solver_status === 'OPTIMAL'
+  const gain = !outageOnly || proven
+  const looksBetter = [
+    lateChange,
+    change(before.weighted_tardiness_hours, after.weighted_tardiness_hours),
+    change(before.makespan_hours, after.makespan_hours),
+    change(provenance?.reference.objective_value, provenance?.scenario.objective_value),
+  ].some((value) => value != null && value < -EPSILON)
+
+  // Orders at a plant where nothing was changed still move, because each plan is its own search.
+  const changedOrders = new Set([
+    ...inputs.rush_order_ids,
+    ...(inputs.order_overrides ?? []).map((row) => row.work_order_id),
+  ])
+  const changedPlants = new Set([
+    ...[...inputs.down_resource_ids, ...(inputs.resource_outages ?? []).map((o) => o.resource_id)]
+      .map((id) => resources.find((item) => item.id === id)?.plant)
+      .filter(Boolean),
+    ...orders.filter((order) => changedOrders.has(order.id)).map((order) => order.plant),
+  ])
+  const elsewhere =
+    inputs.demand_spike_pct > 0 || changedPlants.size === 0
+      ? []
+      : impact.filter(
+          (row) =>
+            row.plant &&
+            !changedPlants.has(row.plant) &&
+            Math.abs(row.completion_delta_hours) > EPSILON,
+        )
+  const elsewherePlants = [...new Set(elsewhere.map((row) => row.plant))].sort().join(' and ')
+
+  const crossPlant = crossPlantOrders(simulation.gantt)
+  const reproducible = [provenance?.reference.reproducible, provenance?.scenario.reproducible]
+  const receipt = provenance?.scenario.validation
+  const machine = (id: string | null) =>
+    id == null ? '—' : (resources.find((item) => item.id === id)?.name ?? id)
+  const rows = impact.map((row): OrderImpact => ({
+    id: row.work_order_id,
+    order: row.wo_number,
+    plant: row.plant,
+    priority: row.priority,
+    due: row.due_date_scenario_hours,
+    dueBefore: row.due_date_before_hours,
+    before: row.completion_before_hours,
+    after: row.completion_scenario_hours,
+    lateBefore: row.late_before,
+    lateAfter: row.late_scenario,
+  }))
+  const outages = [
+    ...inputs.down_resource_ids.map((resource_id) => ({ resource_id })),
+    ...(inputs.resource_outages ?? []),
+  ]
+  const dueHours = useMemo(
+    () =>
+      new Map([
+        ...orders.map((order) => [order.id, order.due_date_hours] as const),
+        ...impact.map((row) => [row.work_order_id, row.due_date_scenario_hours] as const),
+      ]),
+    [orders, impact],
+  )
+  const measures: { key: keyof typeof measureNames; unit: string }[] = [
+    { key: 'late_orders', unit: '' },
+    { key: 'weighted_tardiness_hours', unit: ' h' },
+    { key: 'makespan_hours', unit: ' h' },
+    { key: 'throughput', unit: '' },
+    { key: 'furnace_runs', unit: '' },
+    { key: 'furnace_batch_efficiency_pct', unit: '%' },
+    { key: 'avg_wip_age_hours', unit: ' h' },
+  ]
+  const horizonsMatch = comparableHorizons(
+    before.throughput_horizon_hours,
+    after.throughput_horizon_hours,
+  )
+  const warnings = dimmed
+    ? []
+    : [
+        failed && 'The latest run failed. Showing the last successful result.',
+        snapshotStale && 'Factory data was refreshed since this run. Run the scenario again.',
+        inputsStale && 'Inputs changed since this run',
+      ].filter((text): text is string => Boolean(text))
+
   return (
-    <>
-      {scenarioFailed && (
-        <p className="optimizer-progress" role="status">
-          The latest simulation failed. Showing the last successful result.
-        </p>
-      )}
-      {scenarioSnapshotStale && (
-        <p className="optimizer-progress" role="status">
-          Data was refreshed since this model run. Run the scenario again after refreshing.
-        </p>
-      )}
-      {scenarioIsStale && (
-        <div className="result-banner" role="status">
-          <span className="result-icon">
-            <AlertTriangle size={18} />
+    <section
+      className={dimmed ? 'lab-result dimmed' : 'lab-result'}
+      aria-labelledby="scenario-verdict"
+    >
+      <div className="lab-asked">
+        <span>
+          {dimmed && 'Previous run: '}
+          {asked.line}
+          {goal && goal !== 'balanced' && ` · Planning goal: ${objectiveLabels[goal]}`}
+          {replayed && (
+            <>
+              {' · '}Replay of{' '}
+              <a href={`?schedule=${encodeURIComponent(replayed.id)}#data`}>{replayed.name}</a>
+              {replayed.verified_result
+                ? ', verified: both plans match the saved run'
+                : replayed.source === 'saved'
+                  ? ', on its original factory data'
+                  : replayed.same_snapshot
+                    ? ', on matching current factory data'
+                    : ', on changed current factory data'}
+            </>
+          )}
+          {saved && (
+            <>
+              {' · '}Saved as{' '}
+              <a href={`?schedule=${encodeURIComponent(saved.id)}#data`}>{saved.name}</a>
+            </>
+          )}
+        </span>
+        {warnings.map((text) => (
+          <span key={text} className="lab-stale" role="status">
+            {text}
           </span>
-          <div>
-            <b>Inputs changed since this run</b>
-            <small>
-              The result still reflects the submitted inputs below. Run again to update it.
-            </small>
-          </div>
-          <span className="result-time">STALE INPUTS</span>
-        </div>
-      )}
-      <div className="scenario-result-top">
-        <div>
-          <h2>Simulation results</h2>
-          {simulation.replayed_scenario && (
-            <p>
-              Replayed{' '}
-              <a href={`?schedule=${encodeURIComponent(simulation.replayed_scenario.id)}#board`}>
-                {simulation.replayed_scenario.name}
-              </a>
-              {simulation.replayed_scenario.verified_result
-                ? ' and verified that both plans match the saved run.'
-                : simulation.replayed_scenario.source === 'saved'
-                  ? ' on its original factory inputs.'
-                  : simulation.replayed_scenario.same_snapshot
-                    ? ' on matching current factory inputs.'
-                    : ' on changed current factory inputs.'}
+        ))}
+      </div>
+      <h2 className="lab-verdict" id="scenario-verdict">
+        {verdict(asked.lead, before, after)}
+      </h2>
+      {impact
+        .filter((row) => changedOrders.has(row.work_order_id))
+        .slice(0, 3)
+        .map((row) => {
+          const margin = row.due_date_scenario_hours - row.completion_scenario_hours
+          return (
+            <p className="lab-cost" key={row.work_order_id}>
+              {row.wo_number} would finish at {atHour(row.completion_scenario_hours)},{' '}
+              {Math.abs(margin) < EPSILON
+                ? 'exactly at'
+                : `${hours(Math.abs(margin))} ${margin > 0 ? 'before' : 'after'}`}{' '}
+              its{row.due_date_before_hours === row.due_date_scenario_hours ? '' : ' new'} due hour,{' '}
+              {hourNumber(row.due_date_scenario_hours)}.
             </p>
-          )}
-          {simulation.saved_scenario && (
-            <a href={`?schedule=${encodeURIComponent(simulation.saved_scenario.id)}#board`}>
-              Open saved scenario {simulation.saved_scenario.name}
-            </a>
-          )}
-        </div>
-      </div>
-      <div className="scenario-insight">
-        <span>
-          <Activity size={16} />
-        </span>
-        <div>
-          <b>Scenario inputs returned by the API</b>
-          <small>
-            Resource outages:{' '}
-            {[
-              ...(simulation.scenario_inputs.down_resource_ids.length
-                ? [describeResources(simulation.scenario_inputs.down_resource_ids)]
-                : []),
-              ...(simulation.scenario_inputs.resource_outages ?? []).map(
-                (window) =>
-                  `${describeResources([window.resource_id])}, ${scenarioOutageTime(window, resultPlanningStep)}`,
-              ),
-            ].join(', ') || describeResources([])}{' '}
-            · Priority orders: {describeOrders(simulation.scenario_inputs.rush_order_ids)} · Demand
-            increase: {simulation.scenario_inputs.demand_spike_pct}%
-          </small>
-          {submittedScenarioInputs && (
-            <small>
-              Submitted inputs: Resource outage:{' '}
-              {[
-                ...submittedScenarioInputs.down_resource_ids.map((id) => describeResources([id])),
-                ...(submittedScenarioInputs.resource_outages ?? []).map(
-                  (outage) =>
-                    `${describeResources([outage.resource_id])}, ${scenarioOutageTime(outage, resultPlanningStep)}`,
-                ),
-              ].join(', ') || 'none'}{' '}
-              · Priority order: {describeOrders(submittedScenarioInputs.rush_order_ids)} · Demand
-              increase: {submittedScenarioInputs.demand_spike_pct}%
-              {submittedScenarioInputs.order_overrides?.map((change) => (
-                <span key={change.work_order_id}>
-                  {' '}
-                  · {describeOrders([change.work_order_id])} ·{' '}
-                  {scenarioOrderSummary(change, resultPlanningStep)}
-                </span>
-              ))}
-            </small>
-          )}
-          {simulation.scenario_inputs.order_overrides?.map((change) => (
-            <small key={change.work_order_id}>
-              {describeOrders([change.work_order_id])} ·{' '}
-              {scenarioOrderSummary(change, resultPlanningStep)}
-            </small>
-          ))}
-        </div>
-      </div>
-      <DecisionSummary
-        kind="scenario"
-        stacked
-        before={simulation.reference_metrics}
-        after={simulation.scenario_metrics}
-        beforeLabel="Reference"
-        afterLabel="Scenario"
-        provenance={simulation.provenance?.scenario}
-        scenario={scenarioChanges(simulation.due_date_impact)}
-        crossPlant={crossPlantOrders(simulation.gantt)}
-        capacityNoise={capacityOnlyImprovement(
-          simulation.scenario_inputs,
-          simulation.provenance?.reference,
-          simulation.provenance?.scenario,
-        )}
-      />
-      {simulation.provenance && (
-        <details className="optimizer-metadata">
-          <summary>Scenario solver details</summary>
-          <p>Reference solver · {solverSummary(simulation.provenance.reference)}</p>
-          <p>Scenario solver · {solverSummary(simulation.provenance.scenario)}</p>
-          <PlanningClock provenance={simulation.provenance} />
-        </details>
+          )
+        })}
+      {!gain && looksBetter && (
+        <p className="lab-note">
+          <Info size={16} aria-hidden="true" />
+          <span>
+            Losing a machine cannot improve the best possible plan. Treat any measure that looks
+            better here as a side effect of the search, not a benefit.
+          </span>
+        </p>
       )}
-      <div className="scenario-kpis">
-        <ImpactCard
-          label="Late orders"
-          baseline={simulation.reference_metrics.late_orders}
-          scenario={simulation.scenario_metrics.late_orders}
-          delta={simulation.delta.late_orders}
-          unit="orders"
+      <div className="tile-row">
+        <Tile
+          label={measureNames.late_orders}
+          from={before.late_orders ?? '—'}
+          value={after.late_orders ?? '—'}
+          {...changeTile(lateChange, 'more', 'fewer', '', gain)}
         />
-        <ImpactCard
-          label="Average WIP age"
-          baseline={simulation.reference_metrics.avg_wip_age_hours}
-          scenario={simulation.scenario_metrics.avg_wip_age_hours}
-          delta={simulation.delta.avg_wip_age_hours}
+        <Tile
+          label={measureNames.weighted_tardiness_hours}
+          from={hourNumber(before.weighted_tardiness_hours)}
+          value={hourNumber(after.weighted_tardiness_hours)}
           unit="h"
+          {...changeTile(
+            change(before.weighted_tardiness_hours, after.weighted_tardiness_hours),
+            'more',
+            'fewer',
+            ' h',
+            gain,
+          )}
         />
-        <ImpactCard
-          label="Throughput"
-          baseline={simulation.reference_metrics.throughput}
-          scenario={simulation.scenario_metrics.throughput}
-          delta={
-            comparableHorizons(
-              simulation.reference_metrics.throughput_horizon_hours,
-              simulation.scenario_metrics.throughput_horizon_hours,
-            )
-              ? simulation.delta.throughput
-              : null
-          }
-          unit="orders"
+        <Tile
+          label={measureNames.makespan_hours}
+          from={hourNumber(before.makespan_hours)}
+          value={hourNumber(after.makespan_hours)}
+          unit="h"
+          {...changeTile(
+            change(before.makespan_hours, after.makespan_hours),
+            'later',
+            'earlier',
+            ' h',
+            gain,
+          )}
         />
       </div>
-      <p className="metric-caption">
-        {throughputCaption(
-          simulation.reference_metrics.throughput_horizon_hours,
-          simulation.scenario_metrics.throughput_horizon_hours,
-          'scenario',
-        )}{' '}
-        WIP age here is model-derived through completion, not the current age shown on the Flow
-        Board. When quantities change, the two schedules contain different amounts of work; compare
-        these measures in that context.
-      </p>
-      <section className="scenario-insight">
-        <div>
-          <b>Resource with most modeled busy hours</b>
-          <small>
-            Reference:{' '}
-            {resources.find((r) => r.id === simulation.delta.bottleneck_before)?.name ??
-              simulation.delta.bottleneck_before ??
-              'None reported'}{' '}
-            · Scenario:{' '}
-            {resources.find((r) => r.id === simulation.delta.bottleneck_after)?.name ??
-              simulation.delta.bottleneck_after ??
-              'None reported'}
-            . This is a busy-hours signal, not proof of a bottleneck or utilization.
-          </small>
-        </div>
-      </section>
-      <section className="panel impact-panel">
+      <section className="panel" aria-labelledby="scenario-orders">
         <div className="panel-heading">
           <div>
-            <h2>What changes</h2>
-            <p>Projected effect under the modeled scenario quantities</p>
+            <h3 id="scenario-orders">Affected orders</h3>
+            <p>
+              {impact.length === 0
+                ? 'No order moves by 15 minutes or more.'
+                : `${newlyLate} newly late, ${recovered} no longer late, ${moved} more moved` +
+                  (others.length > moved
+                    ? `, ${others.length - moved} changed without moving.`
+                    : '.')}
+              {planningStep < 15 && ' Moves shorter than 15 minutes are not counted or listed.'}
+            </p>
           </div>
         </div>
-        {simulation.due_date_impact.length ? (
-          <div
-            className="impact-list"
-            role="region"
-            aria-label="Due-date impact by work order"
-            tabIndex={0}
-          >
-            <table>
-              <caption>
-                Modeled due-date impact by work order (hours relative to planning origin)
-              </caption>
-              <thead>
-                <tr>
-                  <th scope="col">Work order</th>
-                  <th scope="col">Due before</th>
-                  <th scope="col">Due scenario</th>
-                  <th scope="col">Completion before</th>
-                  <th scope="col">Completion scenario</th>
-                  <th scope="col">Status before</th>
-                  <th scope="col">Status scenario</th>
-                  <th scope="col">Completion change</th>
-                  <th scope="col">Delay change</th>
-                </tr>
-              </thead>
-              <tbody>
-                {simulation.due_date_impact.map((row) => (
-                  <tr key={row.work_order_id}>
-                    <th scope="row">{row.wo_number}</th>
-                    <td>{fmt(row.due_date_before_hours)}h</td>
-                    <td>{fmt(row.due_date_scenario_hours)}h</td>
-                    <td>{fmt(row.completion_before_hours)}h</td>
-                    <td>{fmt(row.completion_scenario_hours)}h</td>
-                    <td>{row.late_before ? 'Late' : 'On track'}</td>
-                    <td>{row.late_scenario ? 'Late' : 'On track'}</td>
-                    <td>
-                      {row.completion_delta_hours > 0 ? '+' : ''}
-                      {fmt(row.completion_delta_hours)}h
-                    </td>
-                    <td>
-                      {row.delay_delta_hours > 0 ? '+' : ''}
-                      {fmt(row.delay_delta_hours)}h
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : (
-          <div className="empty-alert">
+        {elsewhere.length > 0 && (
+          <p className="lab-note">
+            <Info size={16} aria-hidden="true" />
             <span>
-              <Check size={18} />
+              {elsewhere.length} of these {elsewhere.length === 1 ? 'is' : 'are'} at{' '}
+              {elsewherePlants}, where nothing was changed. Each plan is searched separately, so
+              some moves can come from the search.
             </span>
-            <div>
-              <b>No due-date changes met the API reporting threshold</b>
-              <small>
-                The API reports work orders when modeled completion or delay changes by at least
-                0.25 hours. Smaller changes may not appear here.
-              </small>
-            </div>
-          </div>
+          </p>
+        )}
+        {rows.length > 0 && (
+          <OrderImpactTable
+            rows={rows}
+            label="Due-date impact by work order"
+            caption="Orders affected by this scenario, most serious first"
+          />
         )}
       </section>
-      <section className="panel late-panel">
+      <section className="panel" aria-labelledby="scenario-schedule">
         <div className="panel-heading">
           <div>
-            <h2>Scenario late-order explanations</h2>
-            <p>Model-generated reasons for projected late orders</p>
-          </div>
-        </div>
-        {simulation.why_late.length ? (
-          <div
-            className="scenario-late-list"
-            role="region"
-            aria-label="Scenario late-order explanations"
-            tabIndex={0}
-          >
-            <ul>
-              {simulation.why_late.map((order) => (
-                <li key={order.work_order_id}>
-                  <b>{order.wo_number}</b> · {fmt(order.delay_hours)}h late · {order.explanation}
-                </li>
-              ))}
-            </ul>
-          </div>
-        ) : (
-          <p>No late-order explanations were returned for this scenario.</p>
-        )}
-      </section>
-      <section className="scenario-insight">
-        <span>
-          <GitBranch size={16} />
-        </span>
-        <div>
-          <b>How to read this</b>
-          <small>
-            {simulation.scenario_inputs.down_resource_ids.length ||
-            simulation.scenario_inputs.resource_outages?.length
-              ? 'The API reports resource outages for this scenario. '
-              : 'The API reports no resource outage for this scenario. '}
-            The simulation does not update source work orders.
-          </small>
-        </div>
-      </section>
-      <section className="panel scenario-gantt-panel">
-        <div className="panel-heading">
-          <div>
-            <h2>Scenario schedule</h2>
-            <p>Operations returned for the submitted scenario</p>
+            <h3 id="scenario-schedule">Scenario schedule</h3>
+            <p>Every step of the plan with this change, by machine.</p>
           </div>
         </div>
         <Gantt
           operations={simulation.gantt}
           maxHour={scheduleEndHour(simulation.gantt)}
-          provenance={simulation.provenance}
+          provenance={provenance}
+          dueHours={dueHours}
+          outages={outages}
         />
       </section>
-    </>
+      <div className="lab-disclosures">
+        <details className="disclosure">
+          <summary>
+            <ChevronRight size={16} aria-hidden="true" /> All measures
+          </summary>
+          <div className="data-table-wrap">
+            <table className="data-table lab-details-table">
+              <caption className="sr-only">Every measure without and with this change</caption>
+              <thead>
+                <tr>
+                  <th scope="col">Measure</th>
+                  <th scope="col" className="numeric">
+                    Without the change
+                  </th>
+                  <th scope="col" className="numeric">
+                    With the change
+                  </th>
+                  <th scope="col" className="numeric">
+                    Difference
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {measures.map(({ key, unit }) => {
+                  const difference =
+                    key === 'throughput' && !horizonsMatch ? null : change(before[key], after[key])
+                  const show = (value: number | null | undefined) =>
+                    value == null ? '—' : `${hourNumber(value)}${unit}`
+                  return (
+                    <tr key={key}>
+                      <th scope="row">{measureNames[key]}</th>
+                      <td className="numeric">{show(before[key])}</td>
+                      <td className="numeric">{show(after[key])}</td>
+                      <td className="numeric">
+                        {difference != null && difference > EPSILON ? '+' : ''}
+                        {key === 'furnace_batch_efficiency_pct' && difference != null
+                          ? `${hourNumber(difference)} points`
+                          : show(difference)}
+                      </td>
+                    </tr>
+                  )
+                })}
+                <tr>
+                  <th scope="row">Machine with the most busy hours</th>
+                  <td className="numeric">{machine(simulation.delta.bottleneck_before)}</td>
+                  <td className="numeric">{machine(simulation.delta.bottleneck_after)}</td>
+                  <td className="numeric">
+                    {simulation.delta.bottleneck_before === simulation.delta.bottleneck_after
+                      ? 'Same'
+                      : 'Different'}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+          <p className="lab-note">
+            {throughputCaption(
+              before.throughput_horizon_hours,
+              after.throughput_horizon_hours,
+              'scenario',
+            )}{' '}
+            Order age is counted through completion, so it differs from the current age on the Flow
+            board. Most busy hours is not proof of a bottleneck.
+            {(inputs.demand_spike_pct > 0 ||
+              inputs.order_overrides?.some((row) => row.quantity != null)) &&
+              ' Quantities differ between the two plans, so they contain different amounts of work.'}
+          </p>
+        </details>
+        <details className="disclosure">
+          <summary>
+            <ChevronRight size={16} aria-hidden="true" /> Late orders and what they wait for (
+            {simulation.why_late.length})
+          </summary>
+          {simulation.why_late.length ? (
+            <div
+              className="scenario-late-list"
+              role="region"
+              aria-label="Scenario late-order explanations"
+              tabIndex={0}
+            >
+              <ul className="lab-facts">
+                {simulation.why_late.map((order) => (
+                  <li key={order.work_order_id}>
+                    <b>{order.wo_number}</b> · {hours(order.delay_hours)} late · {order.explanation}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : (
+            <p className="lab-note">No late orders were reported for this scenario.</p>
+          )}
+        </details>
+        <details className="disclosure">
+          <summary>
+            <ChevronRight size={16} aria-hidden="true" /> How these plans were made and checked
+          </summary>
+          <ul className="lab-facts">
+            <li>
+              IndoFlow planned the same open orders twice, without and with this change. Source work
+              orders were not changed.
+            </li>
+            {provenance && (
+              <>
+                <li>
+                  Without the change:{' '}
+                  {solverStatusLabel(provenance.reference.solver_status).toLowerCase()}. With it:{' '}
+                  {solverStatusLabel(provenance.scenario.solver_status).toLowerCase()}.
+                </li>
+                <li>
+                  {receipt
+                    ? `A separate check of the scenario plan passed: ${receipt.operations_checked.toLocaleString()} steps across ${plural(receipt.orders_checked, 'order')}.`
+                    : 'No separate check of the scenario plan was recorded.'}
+                </li>
+              </>
+            )}
+            {reproducible.every((value) => value === true) && (
+              <li>The same inputs and factory data give the same two plans again.</li>
+            )}
+            {reproducible.includes(false) && (
+              <li>Running the same scenario again can give slightly different plans.</li>
+            )}
+            {crossPlant > 0 && (
+              <li>
+                {plural(crossPlant, 'order')} {crossPlant === 1 ? 'moves' : 'move'} between plants
+                in this plan. Transfer time is planned. Truck and dock capacity are checked only
+                when an administrator releases a plan.
+              </li>
+            )}
+            <li>
+              Inputs used: {asked.line}.
+              {submittedInputs &&
+                ` Inputs entered: ${describeScenario(submittedInputs, resources, orders, planningStep).line}.`}
+            </li>
+          </ul>
+          {provenance && (
+            <div className="lab-technical">
+              <p>Search without the change: {solverSummary(provenance.reference)}</p>
+              <p>Search with the change: {solverSummary(provenance.scenario)}</p>
+              <PlanningClock provenance={provenance} />
+            </div>
+          )}
+        </details>
+      </div>
+    </section>
   )
 }

@@ -1,9 +1,10 @@
-import type { OrderOverride, PlanningStep, Resource, WorkOrder } from './types'
+import { hourNumber } from './format'
+import type { OrderOverride, PlanningStep, Resource, ScenarioModifiers, WorkOrder } from './types'
 
 export const orderChangeFields = [
-  { key: 'quantity', label: 'Scenario quantity', min: 1, max: 2_147_483_647, step: 1 },
-  { key: 'due_date_hours', label: 'Scenario due hour', min: -1000, max: 1000, step: 0.25 },
-  { key: 'priority', label: 'Scenario priority', min: 1, max: 5, step: 1 },
+  { key: 'quantity', label: 'New quantity', min: 1, max: 2_147_483_647, step: 1 },
+  { key: 'due_date_hours', label: 'New due hour', min: -1000, max: 1000, step: 0.25 },
+  { key: 'priority', label: 'New priority', min: 1, max: 5, step: 1 },
 ] as const
 
 type OrderChange = Record<(typeof orderChangeFields)[number]['key'], string>
@@ -26,7 +27,7 @@ export const scenarioHour = (value: string, planningStep: PlanningStep) =>
 export const scenarioOrderFields = (planningStep: PlanningStep) =>
   orderChangeFields.map((field) =>
     field.key === 'due_date_hours' && planningStep < 15
-      ? { ...field, label: 'Scenario due minute', min: -60000, ...scenarioTimeField(planningStep) }
+      ? { ...field, label: 'New due minute', min: -60000, ...scenarioTimeField(planningStep) }
       : field,
   )
 
@@ -35,8 +36,8 @@ export function scenarioOutageTime(
   planningStep: PlanningStep,
 ) {
   return planningStep < 15
-    ? `minutes ${Math.round(start_hour * 60)}–${Math.round(end_hour * 60)}`
-    : `hours ${start_hour}–${end_hour}`
+    ? `from minute ${Math.round(start_hour * 60)} to ${Math.round(end_hour * 60)}`
+    : `from hour ${hourNumber(start_hour)} to ${hourNumber(end_hour)}`
 }
 
 export function scenarioOrderSummary(change: OrderOverride, planningStep: PlanningStep) {
@@ -46,9 +47,70 @@ export function scenarioOrderSummary(change: OrderOverride, planningStep: Planni
       if (value === undefined) return []
       const displayValue =
         key === 'due_date_hours' && planningStep < 15 ? Math.round(value * 60) : value
-      return [`${label} ${displayValue}`]
+      return [`${label.toLowerCase()} ${displayValue}`]
     })
-    .join(' · ')
+    .join(', ')
+}
+
+const listed = (items: string[]) =>
+  items.length < 2 ? items.join('') : `${items.slice(0, -1).join(', ')} and ${items.at(-1)}`
+
+/** What a scenario changes, as a lead-in for its verdict and as one full line. */
+export function describeScenario(
+  inputs: ScenarioModifiers,
+  resources: Pick<Resource, 'id' | 'name'>[],
+  orders: Pick<WorkOrder, 'id' | 'wo_number'>[],
+  planningStep: PlanningStep,
+) {
+  const machine = (id: string) => resources.find((item) => item.id === id)?.name ?? id
+  const order = (id: string) => orders.find((item) => item.id === id)?.wo_number ?? id
+  const changes = [
+    ...inputs.down_resource_ids.map((id) => ({
+      short: `${machine(id)} down`,
+      full: `${machine(id)} unavailable for the whole plan`,
+    })),
+    ...(inputs.resource_outages ?? []).map((outage) => {
+      const time = scenarioOutageTime(outage, planningStep)
+      return {
+        short: `${machine(outage.resource_id)} down ${time}`,
+        full: `${machine(outage.resource_id)} unavailable ${time}`,
+      }
+    }),
+    ...inputs.rush_order_ids.map((id) => ({
+      short: `${order(id)} rushed`,
+      full: `${order(id)} rushed: priority 5, due by hour 24`,
+    })),
+    ...(inputs.order_overrides ?? []).map((change) => ({
+      short: `${order(change.work_order_id)} changed`,
+      full: `${order(change.work_order_id)}: ${scenarioOrderSummary(change, planningStep)}`,
+    })),
+    ...(inputs.demand_spike_pct
+      ? [
+          {
+            short: `${inputs.demand_spike_pct}% more demand`,
+            full: `Order quantities raised by ${inputs.demand_spike_pct}%`,
+          },
+        ]
+      : []),
+  ]
+  return {
+    lead:
+      changes.length === 0
+        ? 'With nothing changed'
+        : changes.length > 3
+          ? `With these ${changes.length} changes`
+          : `With ${listed(changes.map((change) => change.short))}`,
+    line: changes.map((change) => change.full).join(' · ') || 'No changes entered',
+  }
+}
+
+/** The planner found no way to make the plan at all. This is an answer, not a fault. */
+export function noPlanReason(message: string): 'no-machine' | 'too-small' | null {
+  if (/^No active compatible resource for |^locked resource .+ is unavailable for /.test(message))
+    return 'no-machine'
+  if (/^No compatible (debinding vessel can hold|furnace has capacity) /.test(message))
+    return 'too-small'
+  return null
 }
 
 export function outageProblems(

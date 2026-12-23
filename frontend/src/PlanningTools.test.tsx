@@ -1,10 +1,10 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
-import { api } from './api'
+import { api, ApiError } from './api'
 import { ObjectiveCompare } from './ObjectiveCompare'
 import { OrderPromise } from './OrderPromise'
 import { PlanDecisions } from './PlanDecisions'
-import type { ObjectiveComparisonResponse, OrderPromiseResponse } from './types'
+import type { ObjectiveComparisonResponse, OrderPromiseResponse, WorkOrder } from './types'
 
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
@@ -28,8 +28,8 @@ const quote: OrderPromiseResponse = {
   late_by_hours: 4.5,
   existing_orders: {
     late_before: 12,
-    late_after: 14,
-    newly_late: 2,
+    late_after: 13,
+    newly_late: 1,
     weighted_lateness_before: 1224,
     weighted_lateness_after: 1310,
     delayed_count: 1,
@@ -52,21 +52,43 @@ const quote: OrderPromiseResponse = {
   dataset_type: 'synthetic',
 }
 
-it('quotes a prospective order and lists the orders it delays', async () => {
+const openOrders: WorkOrder[] = [
+  {
+    id: 'w7',
+    wo_number: 'WO-7',
+    sku_code: 'SKU-1',
+    stage: 'Molding',
+    status: 'QUEUED',
+    due_date_hours: 40,
+    priority: 3,
+    plant: 'Plant-B',
+  },
+]
+
+it('checks a delivery date and lists the orders it delays', async () => {
   vi.mocked(api).mockResolvedValue(quote)
-  render(<OrderPromise skus={['SKU-1', 'SKU-2']} plants={['Plant-A', 'Plant-B']} />)
-  const button = screen.getByRole('button', { name: 'Quote order' })
-  expect(button).toBeDisabled()
-  fireEvent.change(screen.getByLabelText('SKU'), { target: { value: 'SKU-1' } })
+  const onSolving = vi.fn()
+  render(<OrderPromise orders={openOrders} plants={['Plant-A', 'Plant-B']} onSolving={onSolving} />)
+  const button = screen.getByRole('button', { name: 'Check date' })
+  // An incomplete form names what is missing and sends nothing.
+  fireEvent.click(button)
+  expect(screen.getByLabelText('Part number')).toHaveFocus()
+  expect(screen.getByLabelText('Part number')).toHaveAccessibleDescription('Enter a part number.')
+  expect(screen.getByLabelText('Quantity')).toHaveAccessibleDescription(/whole number/)
+  expect(screen.getByLabelText('Needed by hour')).toHaveAccessibleDescription(/above 0/)
+  expect(api).not.toHaveBeenCalled()
+  fireEvent.change(screen.getByLabelText('Part number'), { target: { value: 'SKU-1' } })
   fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '20' } })
   fireEvent.change(screen.getByLabelText('Priority'), { target: { value: '5' } })
-  fireEvent.change(screen.getByLabelText('Requested due (model hours)'), {
+  fireEvent.change(screen.getByLabelText('Needed by hour'), {
     target: { value: '48' },
   })
   fireEvent.change(screen.getByLabelText('Starting plant'), { target: { value: 'Plant-A' } })
   fireEvent.click(button)
   expect(
-    await screen.findByText('Planned to finish at hour 52.5, 4.5 h after the requested hour 48.'),
+    await screen.findByRole('heading', {
+      name: 'No. 20 of SKU-1 would finish at hour 52.5, 4.5 h after it is needed.',
+    }),
   ).toBeInTheDocument()
   expect(vi.mocked(api).mock.calls[0]?.[1]?.body).toBe(
     JSON.stringify({
@@ -77,31 +99,117 @@ it('quotes a prospective order and lists the orders it delays', async () => {
       plant: 'Plant-A',
     }),
   )
-  expect(screen.getByText('12 → 14 (2 newly late)')).toBeInTheDocument()
-  expect(screen.getByText(/planned as 2 lots of 12, 8 parts/)).toBeInTheDocument()
+  expect(onSolving.mock.calls).toEqual([[true], [false]])
+  expect(
+    screen.getByText('20 of SKU-1 · Priority 5 · Needed by hour 48 · Plant-A'),
+  ).toBeInTheDocument()
+  expect(screen.getByText('The cost: 1 open order would become late.')).toBeInTheDocument()
+  expect(screen.getByText('Late orders').parentElement).toHaveTextContent('12 to 13')
+  expect(screen.getByText('1 newly late, 0 no longer late')).toBeInTheDocument()
+  expect(screen.getByText('1 newly late, 0 still late, 0 still on time.')).toBeInTheDocument()
+  expect(screen.getByText(/planned as 2 lots: 1 of 12 and 1 of 8 parts/)).toBeInTheDocument()
   const delayed = screen.getByRole('table', {
-    name: 'Existing orders that finish later with the quoted order',
+    name: 'Open orders that finish later if this order is added',
   })
-  expect(within(delayed).getByRole('row', { name: /WO-7/ })).toHaveTextContent('6 h · becomes late')
-  expect(screen.getByText(/not proven optimal/)).toBeInTheDocument()
+  const row = within(delayed).getByRole('row', { name: /WO-7/ })
+  expect(within(row).getByText('Newly late')).toBeInTheDocument()
+  expect(within(row).getByText('6 h')).toBeInTheDocument()
+  expect(within(row).getByRole('cell', { name: 'Plant-B' })).toBeInTheDocument()
+  expect(screen.getByText(/stopped before proving a best plan/)).toBeInTheDocument()
+  expect(screen.getByText(/not a price quote or a promise/)).toBeInTheDocument()
   expect(screen.getByText(/synthetic demo data/)).toBeInTheDocument()
-  expect(screen.getByRole('button', { name: 'Quote order' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Check date' })).toBeEnabled()
 })
 
-it('reports a quote the factory cannot plan', async () => {
+it('reports an order the factory cannot plan', async () => {
   vi.mocked(api).mockRejectedValue(new Error('IndoFlow cannot plan this order: no furnace'))
-  render(<OrderPromise skus={['SKU-1']} plants={['Plant-A']} />)
-  fireEvent.change(screen.getByLabelText('SKU'), { target: { value: 'SKU-1' } })
+  render(<OrderPromise orders={openOrders} plants={['Plant-A']} />)
+  fireEvent.change(screen.getByLabelText('Part number'), { target: { value: 'SKU-1' } })
   fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '5' } })
-  fireEvent.change(screen.getByLabelText('Requested due (model hours)'), {
+  fireEvent.change(screen.getByLabelText('Needed by hour'), {
     target: { value: '10' },
   })
-  fireEvent.click(screen.getByRole('button', { name: 'Quote order' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Check date' }))
   expect(await screen.findByRole('alert')).toHaveTextContent('no furnace')
   // With the automatic plant, the request leaves the choice to the API.
   expect(vi.mocked(api).mock.calls[0]?.[1]?.body).toBe(
     JSON.stringify({ sku_code: 'SKU-1', quantity: 5, priority: 3, requested_due_hours: 10 }),
   )
+})
+
+function fillDateForm() {
+  fireEvent.change(screen.getByLabelText('Part number'), { target: { value: 'SKU-1' } })
+  fireEvent.change(screen.getByLabelText('Quantity'), { target: { value: '20' } })
+  fireEvent.change(screen.getByLabelText('Needed by hour'), { target: { value: '48' } })
+}
+
+it('keeps the last date check, says when it is out of date and derives recovered orders', async () => {
+  const onTime = {
+    ...quote,
+    lots: [20],
+    on_time: true,
+    planned_completion_hours: 33,
+    late_by_hours: 0,
+    reproducible: true,
+    existing_orders: { ...quote.existing_orders, late_before: 16, late_after: 19, newly_late: 4 },
+  }
+  let finish!: (value: OrderPromiseResponse) => void
+  vi.mocked(api)
+    .mockResolvedValueOnce(onTime)
+    .mockReturnValueOnce(new Promise((resolve) => (finish = resolve)))
+  const { rerender } = render(<OrderPromise orders={openOrders} plants={[]} dataRevision={1} />)
+  fillDateForm()
+  fireEvent.click(screen.getByRole('button', { name: 'Check date' }))
+  const first = 'Yes. 20 of SKU-1 would finish at hour 33, 15 h before it is needed.'
+  expect(await screen.findByRole('heading', { name: first })).toBeInTheDocument()
+  // 16 + 4 is not 19: the order that stops being late is named too.
+  expect(screen.getByText('4 newly late, 1 no longer late')).toBeInTheDocument()
+  expect(screen.getByText(/give the same answer again/)).toBeInTheDocument()
+  expect(screen.queryByText('Inputs changed since this check')).toBeNull()
+  fireEvent.change(screen.getByLabelText('Needed by hour'), { target: { value: '30' } })
+  expect(screen.getByText('Inputs changed since this check')).toHaveAttribute('role', 'status')
+  rerender(<OrderPromise orders={openOrders} plants={[]} dataRevision={2} />)
+  expect(screen.getByText(/Factory data was refreshed since this check/)).toBeInTheDocument()
+  fireEvent.click(screen.getByRole('button', { name: 'Check date' }))
+  expect(screen.getByText('Checking 20 of SKU-1 by hour 30')).toBeInTheDocument()
+  expect(screen.getByText(/^Previous check:/)).toHaveTextContent('Needed by hour 48')
+  expect(screen.getByRole('heading', { name: first })).toBeInTheDocument()
+  finish({ ...onTime, requested_due_hours: 30, on_time: false, late_by_hours: 3 })
+  expect(
+    await screen.findByRole('heading', { name: /^No\. .* 3 h after it is needed\.$/ }),
+  ).toBeInTheDocument()
+  expect(screen.queryByText(/refreshed since this check/)).toBeNull()
+})
+
+it('puts a rejected part, plant or value next to its field', async () => {
+  vi.mocked(api)
+    .mockRejectedValueOnce(
+      new ApiError("Unknown sku_code 'SKU-1'. Use a registered part from GET /api/catalog.", ''),
+    )
+    .mockRejectedValueOnce(
+      new ApiError('SKU-1 cannot run its whole route at Plant-A. Plants that can: Plant-B', ''),
+    )
+    .mockRejectedValueOnce(
+      new ApiError('x', [{ loc: ['body', 'quantity'], msg: 'Input should be at least 1' }]),
+    )
+  render(<OrderPromise orders={openOrders} plants={['Plant-A', 'Plant-B']} />)
+  fillDateForm()
+  const button = screen.getByRole('button', { name: 'Check date' })
+  fireEvent.click(button)
+  const part = screen.getByLabelText('Part number')
+  await vi.waitFor(() => expect(part).toHaveAccessibleDescription(/has no part number SKU-1/))
+  expect(part).not.toHaveAccessibleDescription(/API/)
+  fireEvent.change(part, { target: { value: 'SKU-1 ' } })
+  expect(part).toHaveAttribute('aria-invalid', 'false')
+  fireEvent.click(button)
+  await vi.waitFor(() =>
+    expect(screen.getByLabelText('Starting plant')).toHaveAccessibleDescription(/run at Plant-B/),
+  )
+  fireEvent.click(button)
+  await vi.waitFor(() =>
+    expect(screen.getByLabelText('Quantity')).toHaveAccessibleDescription(/at least 1/),
+  )
+  expect(screen.queryByRole('alert')).toBeNull()
 })
 
 const objectives: ObjectiveComparisonResponse = {

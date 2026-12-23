@@ -48,7 +48,7 @@ describe('frontend data states', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
     expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
-    expect(screen.getByText(/open a saved scenario in data details/i)).toBeVisible()
+    expect(screen.getByText(/open a saved scenario in factory data/i)).toBeVisible()
     expect(screen.queryByRole('button', { name: 'Run scenario' })).toBeNull()
     expect(fetchMock.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
   })
