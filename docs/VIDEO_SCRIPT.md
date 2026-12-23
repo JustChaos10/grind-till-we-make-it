@@ -1,6 +1,6 @@
 # Recorded demo: script and guide
 
-A narrated screen recording for the CEO of a metal injection molding company. The limit is 5:00. This script is planned for about 4:26 with 460 spoken words.
+A narrated screen recording for the CEO of a metal injection molding company. The limit is 5:00. This script takes about 4:31 with 466 spoken words.
 
 All data is synthetic, and the label **Synthetic demo data · assumed values** must be visible in every shot. The viewer cannot ask questions, so the narration says the important limits out loud.
 
@@ -12,11 +12,11 @@ From the repository root:
 .\.venv\Scripts\python.exe scripts\start_demo.py
 ```
 
-Wait for "The demo is ready", then open `http://127.0.0.1:4173`. The command starts a private copy with a new temporary database, loads the synthetic data and turns on repeatable search, so every take shows the same numbers. Keep its window open. For a clean retake, press Ctrl+C there, run the command again and reload the page.
+Wait for "The demo is ready", then open `http://127.0.0.1:4173`. The command starts a private copy with a new temporary database, loads the synthetic data and turns on repeatable search, so takes show the same numbers unless the computer is [very busy](#numbers-to-expect). Keep its window open. For a clean retake, press Ctrl+C there, run the command again and reload the page. Always stop with Ctrl+C: closing the window also stops the demo, but leaves its temporary folder on the computer.
 
 ## Before you record
 
-- [ ] Close heavy programs: games, 3D and video editors, other browsers, cloud sync. A busy computer can make a search take longer.
+- [ ] Close heavy programs: games, 3D and video editors, other browsers, cloud sync. On a very busy computer the numbers can change.
 - [ ] Turn notifications off (Windows: Do not disturb). Put your phone away.
 - [ ] Set the screen to 1920 × 1080 with Windows display scale at 100%.
 - [ ] Set browser zoom to 100% (Ctrl+0) and press F11 for full screen. No other tabs, no bookmarks bar.
@@ -32,20 +32,20 @@ Wait for "The demo is ready", then open `http://127.0.0.1:4173`. The command sta
 
 | Scene | Page | Words | Time |
 | --- | --- | --- | --- |
-| 1. The question | Flow board | 42 | 0:00–0:21 |
-| 2. Where the work is | Flow board | 15 | 0:21–0:30 |
-| 3. What needs a person | Needs decision | 25 | 0:30–0:44 |
-| 4. A plan, with its gains and costs | Schedule optimizer | 78 | 0:44–1:25 |
-| 5. One order, one shared furnace load | Production timeline | 66 | 1:25–2:03 |
-| 6. Another goal has another price | Compare planning goals | 37 | 2:03–2:28 |
-| 7. A person decides | Planner decision | 21 | 2:28–2:44 |
-| 8. Can we promise this date? | Scenario lab | 48 | 2:44–3:14 |
-| 9. A furnace goes down | Scenario lab | 49 | 3:14–3:43 |
-| 10. Above ERP and MES | Order trace | 37 | 3:43–4:04 |
-| 11. The ask | Flow board | 42 | 4:04–4:26 |
-| **Total** | | **460** | **4:26** |
+| 1. The question | Flow board | 42 | 0:00–0:20 |
+| 2. Where the work is | Flow board | 15 | 0:20–0:29 |
+| 3. What needs a person | Needs decision | 25 | 0:29–0:41 |
+| 4. A plan, with its gains and costs | Schedule optimizer | 84 | 0:41–1:26 |
+| 5. One order, one shared furnace load | Production timeline | 66 | 1:26–2:07 |
+| 6. Another goal has another price | Compare planning goals | 37 | 2:07–2:28 |
+| 7. A person decides | Planner decision | 21 | 2:28–2:41 |
+| 8. Can we promise this date? | Scenario lab | 48 | 2:41–3:16 |
+| 9. A furnace goes down | Scenario lab | 49 | 3:16–3:45 |
+| 10. Above ERP and MES | Order trace | 37 | 3:45–4:08 |
+| 11. The ask | Flow board | 42 | 4:08–4:31 |
+| **Total** | | **466** | **4:31** |
 
-The times assume 130 words a minute plus the pauses for clicks and searches. An automated run of exactly these clicks at that pace, with very short pauses, took 3:51, so there is room for a slower voice. Nobody has read it aloud with a timer yet: do that first. "Say" is the exact text. Everything in **bold** under "Do" is a label on the screen.
+The times come from an automated run of exactly these clicks: 140 words a minute, one second of silence after each action, and no search time cut. At 130 words a minute the same run takes about 4:47. Slower than about 125 goes over 5:00. Nobody has read it aloud with a timer yet: do that first. "Say" is the exact text. Everything in **bold** under "Do" is a label on the screen.
 
 ### Scene 1. The question (Flow board)
 
@@ -72,7 +72,7 @@ The times assume 130 words a minute plus the pauses for clicks and searches. An 
 | --- | --- | --- |
 | Click **Schedule optimizer**. Leave the goal on **Balanced**. Click **Run optimization**. | IndoFlow first builds a reference. It is deliberately simple: first come, first served. It is a yardstick, not how your plant works today. Then it searches for a better plan, and a separate check tests both against the same rules. | The search running, then the result. |
 | Point at **Late orders**, then **Furnace loads**. | Against that reference, late orders go from six to zero. Furnace loads go from twenty-nine to fifteen. | 6 → 0 and 29 → 15. |
-| Point at **Last order finishes**, then the line below the figures. | There is a cost: the last order finishes three hours later. And the screen is honest: valid plan, not proven best. | "Worse: 3 h later" and "Valid plan, not proven best". |
+| Point at **Last order finishes**, then the line of checks below the figures. | There is a cost: the last order finishes three hours later, and orders take longer on average. And the screen is honest: valid plan, not proven best. | "Worse: 3 h later", "orders are 6.2 h older on average when they finish" and "Valid plan, not proven best". |
 
 ### Scene 5. One order, one shared furnace load (Production timeline)
 
@@ -115,7 +115,7 @@ The times assume 130 words a minute plus the pauses for clicks and searches. An 
 | Do | Say | Must be on screen |
 | --- | --- | --- |
 | Click **Order trace**. Under **Work order**, choose **WO-DEMO-034**. | Back to order thirty-four, with its planned route. | The five planned steps. Molding is marked "order is here". |
-| Point at **Shop-floor events**. | When your shop floor sends real times, they appear next to the plan. IndoFlow sits above your ERP and MES. It reads from them, and never changes their records. | The **Shop-floor events** panel. It is empty in the demo. |
+| Point at **Shop-floor events**. | When your shop floor sends real times, they appear here, under the plan. IndoFlow sits above your ERP and MES. It reads from them, and never changes their records. | The **Shop-floor events** panel. It is empty in the demo. |
 
 ### Scene 11. The ask (Flow board)
 
@@ -127,7 +127,7 @@ If you run long, cut scene 2 first, then the last sentence pair of scene 9, abou
 
 ## Numbers to expect
 
-Measured on 2026-12-22 in Microsoft Edge at 1920 × 1080, through `scripts/start_demo.py`. Three full runs gave the same numbers, on two newly created databases.
+Measured on 2026-12-22 in Microsoft Edge at 1920 × 1080, through `scripts/start_demo.py`. Every full run gave the same numbers, on several newly created databases.
 
 | Screen | What it shows |
 | --- | --- |
@@ -150,7 +150,9 @@ Measured on 2026-12-22 in Microsoft Edge at 1920 × 1080, through `scripts/start
 | Maximize on-time orders | 0 | 29 | 16.2% | 127.5 h | Proven best for this goal |
 | Use fewer furnace loads | 2 | 12 | 39.8% | 127.5 h | Not proven best |
 
-Search times on the development computer: optimization 2 to 4 seconds, goal comparison 8 to 9, date check 4 to 6, furnace outage 5 to 6. A slower computer takes longer but shows the same plans. If a screen says "Another run on the same data may give a different plan", the computer was too busy to finish the repeatable search: close programs and start again.
+Search times on the development computer: optimization 2 to 4 seconds, goal comparison 8 to 12, date check 4 to 12, furnace outage 5 to 6. A busy computer takes longer and still shows the same plans, but only up to a limit: each plan search has a safety stop of about 11 seconds. On a very busy computer one test reached it. The goal comparison took more than 40 seconds, and the date check then said hour 24.75 and 2 late orders.
+
+So do not use a take when a number differs from the tables, when a search takes four times longer than above, or when the screen says that another run can give a different plan or answer. That line is under the goal table and at the end of the scenario pages. Close programs, start the demo again and record that scene and every later scene again.
 
 ## Ten hard questions
 
@@ -158,7 +160,7 @@ Search times on the development computer: optimization 2 to 4 seconds, goal comp
 No, and the screen says so: "Valid plan, not proven best". The search stopped before it could prove that nothing better exists. Under **Details behind this plan → Method and solver figures** you can see how far away a better plan could be: its planning score could be at most 37.8% lower, and lower is better. What is confirmed is that the plan follows every rule in the model.
 
 **2. Why does "Prioritize due dates" finish earlier than "Balanced"?**
-Because neither search finished. Here the due-dates plan is as good as the Balanced plan or better on every measure in the table. So the Balanced search missed a better plan. That is exactly what "not proven best" means, and why the planner compares goals before choosing.
+Because neither search finished. Here the due-dates plan is as good as the Balanced plan or better on every measure in the table. So the Balanced search missed a plan that is better on those measures. That is exactly what "not proven best" means, and why the planner compares goals before choosing.
 
 **3. Is this our data? Is the reference how we work?**
 No to both. The orders, times, machines and due dates are made up. The reference is a simple first come, first served plan. Your planners surely do more than that, so do not read the difference as your gain.
@@ -184,10 +186,11 @@ In this plan, 20 of 37 orders finish later than in the reference, one of them by
 **10. Does it work with thousands of orders?**
 This demo has 40 orders. For larger cases IndoFlow switches to faster planning rules. Those plans pass the same checks but are not proven best. We tested up to 1,000 synthetic orders on 45 machines. We have not tested your volume with your data.
 
-Two details a careful viewer may notice:
+Three details a careful viewer may notice:
 
 - **Furnace fill is only 32%.** It is the parts loaded, as a share of the rated capacity of all planned loads. It is a planning figure, not measured furnace use. The made-up lots are small, and only lots with the same recipe can share a load.
-- **Order trace may list a step as "Not in this plan".** The synthetic plant has no machine for Quality Inspection, so no plan includes that step.
+- **"… the plan cannot be released until they are."** This yellow note is above the timeline. One order moves between the plants, and the demo has no truck and dock capacity. So a planner can accept this plan, but nobody can release it yet.
+- **"Not signed in (local demo)" under the recorded decision.** The demo has no sign-in. With sign-in set up, the planner's name is there.
 
 ## Do not say
 

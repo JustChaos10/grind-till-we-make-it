@@ -31,7 +31,7 @@ Start the whole demo with one command from the repository root:
 .\.venv\Scripts\python.exe scripts\start_demo.py
 ```
 
-It checks that ports 8000 and 4173 are free, builds the frontend when its sources changed, starts the API on a new temporary database, loads the `compact` synthetic data and serves the app at `http://127.0.0.1:4173`. Every solve is repeatable, so each run shows the same plans. Press Ctrl+C to stop both servers and delete the database. It needs the `.venv` above, Node.js 20.19+ or 22.12+, and one `npm ci` in `frontend`.
+It checks that ports 8000 and 4173 are free, builds the frontend when its sources changed, starts the API on a new temporary database, loads the `compact` synthetic data and serves the app at `http://127.0.0.1:4173`. Every solve uses the repeatable search, so each run shows the same plans unless a very busy computer reaches the search's safety stop; the app then says that another run may differ. Press Ctrl+C to stop both servers and delete the database. It needs the `.venv` above, Node.js 20.19+ or 22.12+, and one `npm ci` in `frontend`.
 
 The pages are **Flow board**, **Needs decision**, **Schedule optimizer**, **Scenario lab** (tabs **Check a delivery date** and **Plan for a disruption**), **Order trace** and **Factory data**. The label **Synthetic demo data · assumed values** stays at the top of every page. The [CEO runbook](docs/CEO_DEMO.md) says what to show, and the [video script](docs/VIDEO_SCRIPT.md) has the narration and the expected numbers.
 
