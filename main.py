@@ -26,7 +26,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
-    AwareDatetime, BaseModel, ConfigDict, Field, StringConstraints, ValidationError, field_validator, model_validator,
+    BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator,
 )
 from sqlalchemy import func, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,7 +57,7 @@ from models import (
     ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
 )
 from plant_transfers import erp_transfers
-from observed_time import in_utc
+from observed_time import ObservedTime, in_utc
 from published_schedules import PublishedScheduleInput, router as published_schedule_router, save_published_schedule
 from quality_release import configured_release_codes, pending_hold, release_evidence
 from replay_verification import REPLAY_VERIFICATION_VERSION, schedule_result_fingerprint, solver_runtime
@@ -366,27 +366,15 @@ class ProductionEventInput(StrictModel):
     wo_number: str = Field(min_length=1, max_length=40)
     stage: str = Field(min_length=1, max_length=32)
     event_type: Literal["STARTED", "COMPLETED", "BLOCKED", "QUALITY_HOLD", "QUALITY_RELEASED", "INSPECTION_RECORDED"]
-    event_at: datetime
+    event_at: ObservedTime
     resource_id: str | None = Field(default=None, max_length=80)
     lot_id: str | None = Field(default=None, max_length=100)
     batch_id: str | None = Field(default=None, max_length=100)
     quantity: int | None = Field(default=None, ge=1, le=1_000_000)
     readings: list[InspectionReading] = Field(default_factory=list, max_length=50)
 
-    @field_validator("event_at", mode="before")
-    @classmethod
-    def parse_rfc3339_event_time(cls, value):
-        if isinstance(value, str):
-            try:
-                return datetime.fromisoformat(value.replace("Z", "+00:00"))
-            except ValueError as exc:
-                raise ValueError("event_at must be an ISO 8601 timestamp") from exc
-        return value
-
     @model_validator(mode="after")
-    def require_timezone_and_inspection_readings(self):
-        if self.event_at.tzinfo is None or self.event_at.utcoffset() is None:
-            raise ValueError("event_at must include a timezone offset, for example 2026-12-07T10:30:00Z")
+    def require_inspection_readings(self):
         if self.event_type == "INSPECTION_RECORDED" and not self.readings:
             raise ValueError("INSPECTION_RECORDED requires at least one measurement reading")
         return self
@@ -566,7 +554,9 @@ class DispatchApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     schedule_version_id: str = Field(min_length=1, max_length=80)
-    planning_origin: AwareDatetime
+    planning_origin: ObservedTime
+    # Required to release a plan whose latest planner decision is against it.
+    override_reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=500)] | None = None
 
 
 class DispatchExecution(BaseModel):
@@ -576,7 +566,7 @@ class DispatchExecution(BaseModel):
     event_id: str = Field(min_length=1, max_length=120)
     operation_id: str = Field(min_length=1, max_length=80)
     status: Literal["IN_PROGRESS", "COMPLETED", "CANCELED"]
-    occurred_at: AwareDatetime
+    occurred_at: ObservedTime
 
 
 async def require_dispatch_feed(
@@ -614,6 +604,35 @@ def dispatch_event(row: ScheduleExecutionEvent) -> dict:
     }
 
 
+async def _latest_decision(session: AsyncSession, schedule_id: str) -> PlanDecision | None:
+    return await session.scalar(select(PlanDecision).where(
+        PlanDecision.schedule_version_id == schedule_id,
+    ).order_by(PlanDecision.id.desc()).limit(1))
+
+
+def _needs_override(decision: PlanDecision | None) -> bool:
+    return decision is not None and decision.decision in ("rejected", "needs_changes")
+
+
+@app.get("/api/admin/schedule-dispatch/preview")
+async def preview_schedule_dispatch(
+    schedule_version_id: Annotated[str, Query(min_length=1, max_length=80)],
+    session: AsyncSession = Depends(get_session),
+    actor_id: str | None = Depends(require_admin),
+) -> dict:
+    """What the administrator should know before releasing: the planner's latest decision."""
+    if actor_id is None:
+        raise HTTPException(403, "Named administrator required")
+    if await session.get(ScheduleVersion, schedule_version_id) is None:
+        raise HTTPException(404, "Saved schedule not found")
+    latest = await _latest_decision(session, schedule_version_id)
+    return {
+        "schedule_version_id": schedule_version_id,
+        "latest_decision": _decision_view(latest) if latest else None,
+        "override_reason_required": _needs_override(latest),
+    }
+
+
 @app.post("/api/admin/schedule-dispatch")
 async def approve_schedule_dispatch(
     request: DispatchApproval,
@@ -641,6 +660,12 @@ async def approve_schedule_dispatch(
     provenance = version.provenance or {}
     if version.archived_at or version.mode != "INDOFLOW_OPTIMIZED" or not provenance.get("feasible"):
         raise HTTPException(409, "Only active, feasible optimizer schedules can be released")
+    decision = await _latest_decision(session, version.id)
+    if _needs_override(decision) and request.override_reason is None:
+        verdict = "rejected this plan" if decision.decision == "rejected" else "asked for changes to this plan"
+        raise HTTPException(
+            409, f"{decision.actor} {verdict}: {decision.reason}. Give an override reason to release it anyway.",
+        )
     calendar_origin = provenance.get("model_hour_zero")
     if calendar_origin and utc_timestamp(factory_import.parse_timestamp(calendar_origin, "model_hour_zero")) != origin:
         raise HTTPException(409, "Planning origin must match the saved factory calendar")
@@ -694,6 +719,10 @@ async def approve_schedule_dispatch(
     manifest = {"schema_version": 1, "input_snapshot_id": provenance["input_snapshot_id"], "operations": operations}
     if transport_trips:
         manifest["transport_trips"] = transport_trips
+    if _needs_override(decision):
+        manifest["decision_override"] = {
+            "decision_id": decision.id, "decision": decision.decision, "reason": request.override_reason,
+        }
     release = ScheduleDispatch(
         schedule_version_id=version.id, source=source, actor_id=actor_id,
         released_at=datetime.now(timezone.utc), planning_origin=planning_origin, manifest=manifest,
@@ -723,6 +752,7 @@ async def schedule_dispatch_status(
     page = events[:100]
     return {
         **dispatch_summary(release),
+        "decision_override": release.manifest.get("decision_override"),
         "events": [dispatch_event(event) for event in page],
         "next_after_id": page[-1].id if page else after_id,
         "has_more": len(events) > len(page),
@@ -741,7 +771,9 @@ async def dispatch_feed(
         release = await session.scalar(statement.where(ScheduleDispatch.id == dispatch_id))
         if release is None:
             raise HTTPException(404, "Released schedule not found")
-        return {**dispatch_summary(release), **release.manifest}
+        # The override records an internal discussion; the receiving system gets only the release.
+        manifest = {key: value for key, value in release.manifest.items() if key != "decision_override"}
+        return {**dispatch_summary(release), **manifest}
     releases = (await session.scalars(
         statement.where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
     )).all()
@@ -2256,7 +2288,8 @@ async def import_production_events(
                 raise HTTPException(status_code=422, detail=f"Event {index}: unknown resource_id '{event.resource_id}'.")
             if resource.stage != event.stage:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' is not a {event.stage} resource.")
-            if order.plant and resource.plant != order.plant:
+            plant = stage_plants(order.plant, route_by_order[order.id], order.stage_transfers)[event.stage]
+            if plant and resource.plant != plant:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' belongs to another plant.")
         if event.quantity is not None and event.quantity > order.quantity:
             raise HTTPException(
@@ -2837,10 +2870,11 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
 
 
 def _origin_offset_hours(calendar_coverage, release_origin) -> float:
-    """Hours from a release's planning origin to the current model hour zero (0 without a calendar)."""
+    """Hours from a release's planning origin to the current model hour zero (now, without a calendar)."""
     if not calendar_coverage or not calendar_coverage.get("model_hour_zero"):
-        return 0.0
-    current = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
+        current = datetime.now(timezone.utc)
+    else:
+        current = factory_import.parse_timestamp(calendar_coverage["model_hour_zero"], "model_hour_zero")
     return (current - in_utc(release_origin)).total_seconds() / 3600
 
 

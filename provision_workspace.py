@@ -124,6 +124,33 @@ def _write_private(path: Path, text: str) -> None:
         handle.write(text)
 
 
+def _keep_access(staged: Path, live: Path) -> str | None:
+    """Give the replacement the live file's owner, group and mode, with nothing for other users.
+
+    Returns what the operator still has to check. Windows has no owner or mode to copy.
+    """
+    if not hasattr(os, "chown"):
+        return None
+    current = live.stat()
+    wanted = current.st_mode & 0o770
+    mode = wanted
+    notes = []
+    try:
+        os.chown(staged, current.st_uid, current.st_gid)
+    except OSError:
+        try:
+            os.chown(staged, -1, current.st_gid)
+        except OSError:
+            mode &= 0o700  # The group bits would now open the file to a different group.
+        notes.append(f"{live} could not keep its ownership. Before restarting the gateway, restore owner "
+                     f"{current.st_uid}, group {current.st_gid} and mode {wanted:o}.")
+    os.chmod(staged, mode)
+    if current.st_mode & 0o007:
+        notes.append(f"Access for other users was removed from {live}. Before restarting the gateway, check "
+                     "that its account owns the file or is in the file's group.")
+    return " ".join(notes) or None
+
+
 def provision(tenants_file: Path, out_dir: Path, origin: str, user_specs: list[str], database_url: str, *,
               port: int | None = None, iap_audience: str | None = None) -> dict:
     tenants_file = _outside_repository(tenants_file, "tenants file")
@@ -164,7 +191,9 @@ def provision(tenants_file: Path, out_dir: Path, origin: str, user_specs: list[s
     _write_private(paths["credentials.json"], json.dumps(credentials, indent=2) + "\n")
 
     staged = tenants_file.with_name(tenants_file.name + ".new")
-    staged.write_text(json.dumps(candidate, indent=2) + "\n", encoding="utf-8")
+    staged.unlink(missing_ok=True)  # From an interrupted run; _write_private never reuses a file.
+    _write_private(staged, json.dumps(candidate, indent=2) + "\n")
+    warning = _keep_access(staged, tenants_file) if tenants_file.exists() else None
     os.replace(staged, tenants_file)
     return {
         "origin": origin,
@@ -172,6 +201,7 @@ def provision(tenants_file: Path, out_dir: Path, origin: str, user_specs: list[s
         "env_file": str(paths["env"]),
         "admins_file": str(paths["admins.json"]) if admins else None,
         "credentials_file": str(paths["credentials.json"]),
+        "warning": warning,
     }
 
 
@@ -197,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"Start its API with the settings in {summary['env_file']}, bound to 127.0.0.1:{summary['api_port']}.")
     print(f"Hand over the one-time credentials in {summary['credentials_file']} through a secure channel, "
           "then delete that file.")
+    if summary["warning"]:
+        print(f"Warning: {summary['warning']}", file=sys.stderr)
     print("Restart the planner gateway to load the new workspace.")
     return 0
 

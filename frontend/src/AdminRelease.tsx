@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { api } from './api'
 import { pageSize, jsonRequest, useAction, Feedback } from './AdminShared'
+import type { PlanDecision } from './types'
 
 export type DispatchSummary = {
   id: number
@@ -15,12 +16,34 @@ export type DispatchStatus = DispatchSummary & {
   has_more: boolean
 }
 
+export type ReleasePreview = {
+  schedule_version_id: string
+  latest_decision: PlanDecision | null
+  override_reason_required: boolean
+}
+
+const verdicts: Record<PlanDecision['decision'], string> = {
+  accepted: 'accepted this plan',
+  rejected: 'rejected this plan',
+  needs_changes: 'asked for changes to this plan',
+}
+
 export function ScheduleDispatch() {
   const action = useAction<DispatchSummary | DispatchStatus>()
   const [schedule, setSchedule] = useState('')
   const [origin, setOrigin] = useState('')
   const [confirmed, setConfirmed] = useState(false)
+  const [overrideReason, setOverrideReason] = useState('')
+  const preview = useAction<ReleasePreview>()
   const path = '/api/admin/schedule-dispatch'
+  const review = preview.result?.schedule_version_id === schedule.trim() ? preview.result : null
+  const overrideRequired = review?.override_reason_required ?? false
+
+  function loadDecision() {
+    if (!schedule.trim()) return
+    const params = new URLSearchParams({ schedule_version_id: schedule.trim() })
+    void preview.run(() => api<ReleasePreview>(`${path}/preview?${params}`))
+  }
 
   function loadStatus(after = 0) {
     const params = new URLSearchParams({
@@ -44,15 +67,19 @@ export function ScheduleDispatch() {
           event.preventDefault()
           if (!confirmed) return
           setConfirmed(false)
-          void action.run(() =>
-            api<DispatchSummary>(
-              path,
-              jsonRequest('POST', {
-                schedule_version_id: schedule.trim(),
-                planning_origin: origin.trim(),
-              }),
-            ),
-          )
+          void action
+            .run(() =>
+              api<DispatchSummary>(
+                path,
+                jsonRequest('POST', {
+                  schedule_version_id: schedule.trim(),
+                  planning_origin: origin.trim(),
+                  ...(overrideRequired && { override_reason: overrideReason.trim() }),
+                }),
+              ),
+            )
+            // A decision recorded since the schedule ID was entered can be why it was refused.
+            .then((released) => released || loadDecision())
         }}
       >
         <fieldset disabled={action.busy}>
@@ -64,8 +91,10 @@ export function ScheduleDispatch() {
               required
               onChange={(event) => {
                 setSchedule(event.target.value)
+                setOverrideReason('')
                 clearConfirmation()
               }}
+              onBlur={loadDecision}
             />
           </label>
           <button type="button" disabled={!schedule.trim()} onClick={() => loadStatus()}>
@@ -83,6 +112,26 @@ export function ScheduleDispatch() {
               }}
             />
           </label>
+          {review?.latest_decision && (
+            <p>
+              {review.latest_decision.actor} {verdicts[review.latest_decision.decision]}:{' '}
+              {review.latest_decision.reason}
+            </p>
+          )}
+          {overrideRequired && (
+            <label>
+              Override reason
+              <textarea
+                value={overrideReason}
+                maxLength={500}
+                required
+                onChange={(event) => {
+                  setOverrideReason(event.target.value)
+                  setConfirmed(false)
+                }}
+              />
+            </label>
+          )}
           <label className="admin-confirm">
             <input
               type="checkbox"
@@ -92,7 +141,10 @@ export function ScheduleDispatch() {
             />
             Confirm release to the configured dispatch feed
           </label>
-          <button type="submit" disabled={!confirmed}>
+          <button
+            type="submit"
+            disabled={!confirmed || (overrideRequired && overrideReason.trim().length < 3)}
+          >
             Release schedule
           </button>
         </fieldset>

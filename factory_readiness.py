@@ -42,7 +42,8 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
     if active_resources and active_with_calendars < len(active_resources):
         missing = len(active_resources) - active_with_calendars
         add("warning", "calendar_coverage", "Shift and maintenance coverage is incomplete",
-            f"{missing} of {len(active_resources)} active resources have no imported calendar coverage. "
+            f"{missing} of {len(active_resources)} active resources {'has' if missing == 1 else 'have'} "
+            "no imported calendar coverage. "
             "The schedule may treat off-shift time as available.",
             "Import approved shifts, holidays and maintenance windows for each resource.", missing)
 
@@ -54,14 +55,15 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
     if molding_parts and with_tool < len(molding_parts):
         missing = len(molding_parts) - with_tool
         add("warning", "mold_identity", "Physical mold identity is missing",
-            f"{missing} of {len(molding_parts)} molding SKUs do not identify a physical tool. "
-            "Shared-mold contention cannot be modeled for those SKUs.",
+            f"{missing} of {len(molding_parts)} molding SKUs {'does' if missing == 1 else 'do'} not identify a "
+            f"physical tool. Shared-mold contention cannot be modeled for {'that SKU' if missing == 1 else 'those SKUs'}.",
             "Populate each molding SKU's approved tool_id before relying on mold-level sequencing.", missing)
 
     active_down = sum(resource.status == "DOWN" for resource in resources)
     if active_down:
         add("info", "resources_down", "Known machine outages are included",
-            f"{active_down} resources are marked down and excluded from new schedules.",
+            f"{active_down} {'resource is' if active_down == 1 else 'resources are'} marked down and excluded "
+            "from new schedules.",
             "Confirm the status reflects the current floor state.", active_down)
 
     if dataset_type in {"synthetic", "mixed"}:
@@ -87,6 +89,7 @@ def factory_readiness(resources, parts, work_orders, dataset_type: str) -> dict:
             "excluded_work_orders": len(work_orders) - len(schedulable),
             "orders_by_current_stage": dict(sorted(by_stage.items())),
             "resources_with_calendar_coverage": active_with_calendars,
+            "molding_parts": len(molding_parts),
             "molding_parts_with_tool_id": with_tool,
         },
         "checks": issues,

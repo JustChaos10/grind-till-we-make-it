@@ -27,11 +27,16 @@ from admin_accounts import HEX_TOKEN, configured_accounts, named_actor
 from erp_feed import MAX_ERP_CSV_BYTES
 from main import app as api_app
 from managed_identity import IAP_HEADER, IAPKeys, iap_subject
+from solve_controls import solve_deadline_seconds
 
 logger = logging.getLogger("indoflow.planner_web")
 
+# The names main.py records on a planner decision as given; it records any other as "api-client".
+ACCOUNT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}")
+
 PLANNER_ROUTES = {
     ("GET", "/api/factory/metadata"),
+    ("GET", "/api/factory/readiness"),
     ("GET", "/api/catalog"),
     ("GET", "/api/work-orders"),
     ("GET", "/api/stage-queue-history"),
@@ -53,6 +58,7 @@ ADMIN_ROUTES = {
     ("GET", "/api/admin/schedule-dispatch"),
     ("GET", "/api/admin/schedule-replay-bundle"),
     ("POST", "/api/admin/schedule-dispatch"),
+    ("GET", "/api/admin/schedule-dispatch/preview"),
     ("POST", "/api/admin/transport-preview"),
     ("POST", "/api/admin/work-order-lot-split"),
     ("GET", "/api/admin/work-order-transfers"),
@@ -162,8 +168,11 @@ class PlannerWeb:
         roles = {}
         subjects = {}
         for name, account in self.users.items():
-            if not isinstance(name, str) or not name or ":" in name:
-                raise RuntimeError("Invalid planner account name")
+            if not isinstance(name, str) or not ACCOUNT_NAME.fullmatch(name):
+                raise RuntimeError(
+                    f"Invalid planner account name {name!r}: start with a letter or digit and use up to 64 "
+                    "letters, digits, dots, hyphens, underscores or @"
+                )
             if self.iap_audience is not None:
                 if (not isinstance(account, dict) or account.keys() != {"subject", "role"}
                         or account["role"] not in ("planner", "reviewer", "admin")):
@@ -395,8 +404,10 @@ class TenantPlannerWeb:
         records = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(records, list) or not 1 <= len(records) <= 64:
             raise RuntimeError("Configure between 1 and 64 planner tenants")
+        # A solve may use its whole deadline before answering, so wait longer than that.
+        timeout = max(30.0, solve_deadline_seconds() + 10)
         async with httpx.AsyncClient(
-            trust_env=False, follow_redirects=False, timeout=30,
+            trust_env=False, follow_redirects=False, timeout=timeout,
             limits=httpx.Limits(max_connections=64, max_keepalive_connections=32),
             transport=self.transport,
         ) as client:
@@ -496,7 +507,7 @@ class TenantAPI:
                 return
         headers = {
             key: value for key, value in request.headers.items()
-            if key in {"authorization", "idempotency-key", "content-type", "x-source-timestamp"}
+            if key in {"authorization", "idempotency-key", "content-type", "x-source-timestamp", "x-indoflow-user"}
         }
         url = httpx.URL(self.base_url + scope["path"]).copy_with(query=scope["query_string"])
         forwarded = httpx.Request(request.method, url, content=bytes(body), headers=headers)

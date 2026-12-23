@@ -242,6 +242,7 @@ def test_route_allowlist_and_csrf(web):
     assert web.get("/api/catalog").headers["x-request-id"] == "backend-request-1"
     for path in ["/api/work-orders?offset=0&limit=50", "/api/schedules", "/api/schedules/test-id",
                  "/api/provenance/metrics", "/api/factory/metadata", "/api/import/freshness", "/api/exceptions",
+                 "/api/factory/readiness",
                  "/api/work-orders/WO-1~a-001/traceability",
                  "/api/stage-queue-history?work_order_id=test-id", "/api/resource-utilization?resource_id=test-id"]:
         assert web.get(path).status_code == 200
@@ -548,3 +549,58 @@ def test_reviewers_without_a_reviewer_token_log_a_warning(tmp_path, caplog):
                    admin_tokens={}, static_dir=tmp_path, backend=backend, reviewer_token="r" * 40).configure()
     assert "set a reviewer token" not in caplog.text
 
+
+
+def one_workspace(tmp_path, backend, name="sam"):
+    (tmp_path / "index.html").write_text("<html></html>")
+    config = tmp_path / "tenants.json"
+    config.write_text(json.dumps([{
+        "origin": "https://north.test", "api_port": 8101, "api_token": "n" * 32,
+        "users": {name: password_hash("north-secret")},
+    }]))
+    return TenantPlannerWeb(config_path=config, static_dir=tmp_path, transport=httpx.MockTransport(backend))
+
+
+def test_workspace_gateway_forwards_the_signed_in_name_and_no_other(tmp_path):
+    names = []
+
+    def backend(request):
+        names.append(request.headers.get_list("x-indoflow-user"))
+        return httpx.Response(201, json={})
+
+    app = one_workspace(tmp_path, backend, name="sam.lee@north")
+    with TestClient(app, base_url="https://north.test") as web:
+        response = web.post(
+            "/api/schedules/plan-1/decisions", auth=("sam.lee@north", "north-secret"),
+            json={"decision": "accepted", "reason": "fine"},
+            headers={"Origin": "https://north.test", "X-IndoFlow-User": "mallory"},
+        )
+        assert response.status_code == 201, response.text
+    assert names == [["sam.lee@north"]]
+
+
+@pytest.mark.parametrize("name", ["Priya Nair", "-sam", "a" * 65, "zo\u00eb", "sam\n"])
+def test_gateway_refuses_account_names_the_api_would_not_record(tmp_path, name):
+    (tmp_path / "index.html").write_text("<html></html>")
+    web = PlannerWeb(origin="https://planner.test", users={name: password_hash("secret")}, token="t" * 40,
+                     static_dir=tmp_path, backend=object())
+    with pytest.raises(RuntimeError, match="account name"):
+        web.configure()
+
+
+@pytest.mark.parametrize("deadline", [None, "5", "90"])
+def test_workspace_gateway_never_gives_up_before_the_solve_deadline(tmp_path, monkeypatch, deadline):
+    if deadline is None:
+        monkeypatch.delenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", raising=False)
+    else:
+        monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", deadline)
+    waits = []
+
+    def backend(request):
+        waits.append(request.extensions["timeout"]["read"])
+        return httpx.Response(200, json={})
+
+    with TestClient(one_workspace(tmp_path, backend), base_url="https://north.test") as web:
+        assert web.get("/api/catalog", auth=("sam", "north-secret")).status_code == 200
+    # Other requests, such as large imports, keep at least the previous 30 seconds.
+    assert waits[0] > float(deadline or 30) and waits[0] >= 30

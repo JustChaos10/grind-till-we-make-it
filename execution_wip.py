@@ -7,7 +7,7 @@ confirms it:
 
 - An order whose furthest receipted operation is IN_PROGRESS becomes IN_PROGRESS at
   that stage, locked to the operation's resource until its planned end, converted to
-  the current model clock.
+  the current model clock. Without a calendar, the current time is model hour zero.
 - An order whose furthest receipted operation is COMPLETED moves to the next stage on
   its registered route as QUEUED, with the receipt time as its queue entry, or becomes
   COMPLETED after its last stage.
@@ -20,11 +20,12 @@ stay as recorded, so a pending cross-plant move still counts its travel time.
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import math
 
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from domain import default_route
+from domain import DEFAULT_PLANNING_GRID, default_route
 from factory_import import parse_timestamp
 from models import FactoryMasterChange, Part, Resource, ScheduleDispatch, ScheduleExecutionEvent, WorkOrder
 from observed_time import in_utc
@@ -51,7 +52,10 @@ async def _model_offset_hours(session, release: ScheduleDispatch) -> float:
     resources = (await session.scalars(select(Resource))).all()
     coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
     if not coverage or not coverage.get("model_hour_zero"):
-        return 0.0
+        # Model hour zero is now. Count whole planning steps, so a preview stays the same until
+        # it is confirmed (within a step) and a lock is never shorter than the time left.
+        elapsed = (datetime.now(timezone.utc) - in_utc(release.planning_origin)).total_seconds() / 3600
+        return DEFAULT_PLANNING_GRID.ticks_to_hours(math.floor(elapsed * DEFAULT_PLANNING_GRID.ticks_per_hour))
     current = parse_timestamp(coverage["model_hour_zero"], "model_hour_zero")
     return (current - in_utc(release.planning_origin)).total_seconds() / 3600
 
@@ -150,7 +154,7 @@ async def apply_execution_wip(session, dispatch_id: int, token: str, actor: str)
             return {**entry.change, "applied": True, "actor_id": entry.actor_id}
     plan = await preview_execution_wip(session, dispatch_id)
     if plan["preview_token"] != token:
-        raise HTTPException(409, "Receipts or work orders changed. Preview the update again.")
+        raise HTTPException(409, "Receipts, work orders or the planning clock changed. Preview the update again.")
     if not plan["changes"]:
         raise HTTPException(409, "The receipts imply no work order changes")
     orders = {order.id: order for order in (await session.scalars(select(WorkOrder).where(

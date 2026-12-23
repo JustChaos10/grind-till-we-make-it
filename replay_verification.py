@@ -38,8 +38,9 @@ def _code_structure(source: str) -> str:
 def solver_runtime() -> str:
     root = Path(__file__).parent
     files = (
-        "baseline.py", "domain.py", "factory_validation.py", "main.py", "models.py",
-        "provenance.py", "replay_verification.py", "schedule_utils.py", "solver.py", "validator.py",
+        "baseline.py", "domain.py", "factory_validation.py", "main.py", "models.py", "plant_transfers.py",
+        "provenance.py", "replay_verification.py", "schedule_utils.py", "solver.py", "transport_capacity.py",
+        "validator.py",
     )
     return _fingerprint({
         "sources": {name: _code_structure((root / name).read_text(encoding="utf-8")) for name in files},

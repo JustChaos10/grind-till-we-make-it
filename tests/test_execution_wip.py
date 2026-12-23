@@ -1,6 +1,6 @@
 """Execution receipts become work-in-progress updates only after a named administrator confirms them."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import sqlite3
@@ -10,7 +10,7 @@ INTEGRATION = {'Authorization': 'Bearer ' + 'b' * 64}
 WIP = '/api/admin/execution-wip'
 
 
-def released_schedule(client, monkeypatch, tmp_path):
+def released_schedule(client, monkeypatch, tmp_path, origin='2026-12-03T08:00:00-06:00'):
     assert client.post('/api/seed').status_code == 200
     optimized = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
     assert optimized.status_code == 200, optimized.text
@@ -22,7 +22,7 @@ def released_schedule(client, monkeypatch, tmp_path):
     monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'b' * 64)
     released = client.post('/api/admin/schedule-dispatch', headers=ADMIN, json={
         'schedule_version_id': optimized.json()['comparison']['optimized']['schedule_version_id'],
-        'planning_origin': '2026-12-03T08:00:00-06:00',
+        'planning_origin': origin,
     })
     assert released.status_code == 200, released.text
     dispatch_id = released.json()['id']
@@ -52,7 +52,10 @@ def route_of(operations, order_id):
 
 
 def test_receipts_become_wip_only_after_a_confirmed_preview(client, monkeypatch, tmp_path):
-    dispatch_id, operations = released_schedule(client, monkeypatch, tmp_path)
+    # Released now, so a factory without a calendar has no elapsed time to take off the locks.
+    dispatch_id, operations = released_schedule(
+        client, monkeypatch, tmp_path, origin=datetime.now(timezone.utc).isoformat(),
+    )
     multi = next(order for order in {op['work_order_id'] for op in operations} if len(route_of(operations, order)) >= 2)
     first, second = route_of(operations, multi)[:2]
     before = order_state(client, multi)
@@ -139,3 +142,22 @@ def test_unknown_release_and_gateway_exposure(client, monkeypatch, tmp_path):
     assert client.post(WIP, json={'dispatch_id': 1, 'preview_token': 'short'}, headers=ADMIN).status_code == 422
     from planner_web import ADMIN_ROUTES
     assert ('POST', WIP) in ADMIN_ROUTES
+
+
+def test_without_a_calendar_locks_only_cover_the_time_still_left(client, monkeypatch, tmp_path):
+    origin = datetime.now(timezone.utc) - timedelta(hours=10)
+    dispatch_id, operations = released_schedule(client, monkeypatch, tmp_path, origin=origin.isoformat())
+    running = next(op for op in operations if op['end_hour'] > 10.5)
+    receipt(client, dispatch_id, running, 'IN_PROGRESS', 'running')
+
+    preview = client.post(WIP, json={'dispatch_id': dispatch_id}, headers=ADMIN).json()
+    assert preview['model_offset_hours'] == 10
+    change, = preview['changes']
+    assert change['after']['locked_until_hour'] == running['end_hour'] - 10
+    applied = client.post(WIP, json={'dispatch_id': dispatch_id, 'preview_token': preview['preview_token']},
+                          headers=ADMIN)
+    assert applied.status_code == 200, applied.text
+
+    # The comparison with the released plan uses the same clock.
+    from main import _origin_offset_hours
+    assert 10 <= _origin_offset_hours(None, origin) < 10.25

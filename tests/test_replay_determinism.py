@@ -1,7 +1,10 @@
 """Saved scenarios use reproducible search; the runtime fingerprint ignores comments."""
 
+from pathlib import Path
+
 import pytest
 
+import replay_verification
 import solver
 from replay_verification import _code_structure, schedule_result_fingerprint
 from tests.test_seed_profiles import _compact_specs
@@ -152,3 +155,16 @@ def test_deterministic_search_repeats_optimize_and_objective_results(client, mon
         ]
     finally:
         assert client.post("/api/seed").status_code == 200
+
+
+@pytest.mark.parametrize("module", ["transport_capacity.py", "plant_transfers.py"])
+def test_runtime_fingerprint_covers_the_transport_rules(monkeypatch, module):
+    original = replay_verification.solver_runtime()
+    read_text = Path.read_text
+
+    def edited(path, *args, **kwargs):
+        source = read_text(path, *args, **kwargs)
+        return source + "\nCHANGED = True\n" if path.name == module else source
+
+    monkeypatch.setattr(Path, "read_text", edited)
+    assert replay_verification.solver_runtime.__wrapped__() != original
