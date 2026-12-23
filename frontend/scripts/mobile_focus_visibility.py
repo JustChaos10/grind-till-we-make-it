@@ -84,7 +84,12 @@ with sync_playwright() as playwright:
                 page.get_by_role('button', name='Run scenario').click()
                 expect(page.get_by_role('heading', name='Scenario schedule')).to_be_visible()
             filters = page.locator('.gantt-controls')
-            for label in ('Stage', 'Plant', 'Resource', 'Work order', 'Status', 'Zoom'):
+            expect(filters).to_be_hidden()
+            toggle = page.get_by_role('button', name='Filter', exact=True)
+            check_clear_of_nav(page, toggle, f'{screen}/{colors}/Filter')
+            page.keyboard.press('Enter')
+            expect(filters).to_be_visible()
+            for label in ('Stage', 'Plant', 'Machine', 'Work order', 'Status', 'Zoom'):
                 target = filters.locator('label').filter(has_text=label).locator('select')
                 check_clear_of_nav(page, target, f'{screen}/{colors}/{label}')
             check_clear_of_nav(page, page.get_by_role('button', name='Skip timeline operations'),

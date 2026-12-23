@@ -919,7 +919,10 @@
   .gantt-bar.is-dim {
     opacity: 0.4;
   }
-  .gantt-bar:focus-visible {
+  /* A late bar already has a dashed outline and forced colors drop its focus shadow, so
+     focus needs its own rule that is at least as specific as the late one. */
+  .gantt-bar:focus-visible,
+  .gantt-bar.is-late:focus-visible {
     outline: 3px solid Highlight;
   }
   .gantt-plot > i {

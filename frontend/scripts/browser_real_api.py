@@ -111,8 +111,25 @@ def run_scenario(page, down_resource_ids, *, objective="balanced", resource_outa
     return scenario
 
 
+def open_factory_data(page, web_url, tab):
+    """Load Factory data afresh, so records imported through the API are read, and open a tab."""
+    page.goto(f'{web_url}/#data')
+    page.reload()
+    page.get_by_role('tab', name=tab, exact=True).click()
+
+
+def timeline_filters(page):
+    """The filters sit behind one button; open them and return the group."""
+    toggle = page.get_by_role('button', name=re.compile(r'^Filter( \(\d+\))?$'))
+    if toggle.get_attribute('aria-expanded') == 'false':
+        toggle.click()
+    return page.get_by_role('group', name='Timeline filters')
+
+
 def check_populated(page, screenshots, outage_resource_id, axe_script, *, public_orders=None, select_objective=False):
     check_public_timeline = public_orders is not None
+    # Axe accepts a narrow timeline bar only after its list control was checked.
+    verify_list = check_public_timeline or axe_script is not None
     expect(page.get_by_role('heading', name='Production flow overview')).to_be_visible()
     expect(page.get_by_role('heading', name='No open work orders')).to_have_count(0)
     check_accessibility(page, axe_script, 'populated flow board', private=public_orders is None)
@@ -138,7 +155,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     expect(planning_details.get_by_text(step_label, exact=True)).to_be_visible()
     if select_objective:
         check_planning_clock(planning_details)
-    if check_public_timeline:
+    if verify_list:
         check_operation_list(page, comparison['gantt']['optimized'][0]['wo_number'])
     timeline = page.get_by_role('region', name=TIMELINE_LABEL)
     bar = timeline.locator('button.gantt-bar').first
@@ -148,24 +165,27 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     details = page.get_by_role('region', name='Selected operation details')
     expect(details).to_be_focused()
     if select_objective:
+        details.get_by_text('More detail', exact=True).click()
         check_resource_local_time(details)
     check_accessibility(
-        page, axe_script, 'populated operation details', private=True, timeline_list_verified=check_public_timeline,
+        page, axe_script, 'populated operation details', private=True, timeline_list_verified=verify_list,
     )
     page.keyboard.press('Escape')
     expect(bar).to_be_focused()
     check_selection_across_schedules(page, comparison['gantt'])
-    page.get_by_role('button', name='Baseline', exact=True).click()
+    page.get_by_role('button', name='FIFO reference', exact=True).click()
     expect(timeline.locator('button.gantt-bar').first).to_be_visible()
-    page.get_by_role('button', name='Optimized', exact=True).click()
-    page.get_by_label('Zoom').select_option('2')
+    page.get_by_role('button', name='Proposed plan', exact=True).click()
+    filters = timeline_filters(page)
+    filters.get_by_label('Zoom').select_option('2')
     expect(timeline.locator('.gantt-canvas')).to_have_attribute('style', 'width: 200%;')
-    page.locator('.gantt-controls').get_by_label('Status').select_option('late')
+    # A plan may have no late order, so "On time" is the status that always leaves bars to show.
+    filters.get_by_label('Status').select_option('on-time')
     expect(page.get_by_role('button', name='Clear filters (1)')).to_be_enabled()
     page.get_by_role('button', name='Clear filters (1)').click()
     expect(timeline.locator('button.gantt-bar').first).to_be_visible()
     check_accessibility(
-        page, axe_script, 'populated optimizer timeline', private=True, timeline_list_verified=check_public_timeline,
+        page, axe_script, 'populated optimizer timeline', private=True, timeline_list_verified=verify_list,
     )
     capture_screen(page, screenshots, 'real-api-optimizer')
 
@@ -177,7 +197,7 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
     else:
         machine.select_option(value=outage_resource_id)
     if select_objective:
-        page.get_by_label('Planning goal').select_option('due_dates')
+        page.get_by_role('tabpanel').get_by_label('Planning goal').select_option('due_dates')
     outage = run_scenario(page, [outage_resource_id], objective='due_dates' if select_objective else 'balanced')
     page.get_by_text('How these plans were made and checked', exact=True).click()
     scenario_details = page.locator('details', has_text='How these plans were made and checked')
@@ -192,16 +212,16 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         page.get_by_role('region', name=TIMELINE_LABEL).locator('button.gantt-bar').first.click()
         check_resource_local_time(page.get_by_role('region', name='Selected operation details'))
         page.keyboard.press('Escape')
-    if check_public_timeline:
+    if verify_list:
         check_operation_list(page, outage['gantt'][0]['wo_number'])
     check_accessibility(
-        page, axe_script, 'populated outage scenario', private=True, timeline_list_verified=check_public_timeline,
+        page, axe_script, 'populated outage scenario', private=True, timeline_list_verified=verify_list,
     )
     capture_screen(page, screenshots, 'real-api-scenario')
     page.get_by_role('button', name='Reset inputs').click()
     expect(page.get_by_role('status').filter(has_text='Inputs changed since this run')).to_be_visible()
     check_accessibility(
-        page, axe_script, 'populated scenario after input reset', private=True, timeline_list_verified=check_public_timeline,
+        page, axe_script, 'populated scenario after input reset', private=True, timeline_list_verified=verify_list,
     )
     reset = run_scenario(page, [])
     expect(page.get_by_text('Inputs used: No changes entered. Inputs entered: No changes entered.')).to_be_visible()
@@ -253,7 +273,7 @@ def check_planning_clock(container):
     expect(container.locator(f'time[datetime="{SYNTHETIC_CALENDAR_END}"]')).to_have_text('1 Feb 2026, 00:00 UTC')
 
 
-def check_observed_queue_entry(page, api_url, allowed):
+def check_observed_queue_entry(page, api_url, web_url, allowed):
     csv = (
         'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,queue_entered_at\n'
         '000-QUEUE-ENTRY,IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,10,80,Molding,2026-01-01T06:00:45+05:30\n'
@@ -280,23 +300,25 @@ def check_observed_queue_entry(page, api_url, allowed):
 
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50'))
     with page.expect_response(lambda response: '/api/work-orders?' in response.url) as orders:
-        page.get_by_role('button', name='Load work orders').click()
+        open_factory_data(page, web_url, 'Work orders')
     for order in orders.value.json()['items']:
         if order['wo_number'] in ('000-QUEUE-ENTRY', '001-QUEUE-ENTRY'):
             allowed.add(('GET', f"/api/stage-queue-history?work_order_id={order['id']}&offset=0&limit=10"))
-    recorded = page.locator('details', has_text='000-QUEUE-ENTRY')
-    recorded.locator('summary').press('Enter')
-    expect(recorded.locator('time')).to_have_attribute('datetime', '2026-01-01T00:30:45+00:00')
-    expect(recorded.locator('time')).to_contain_text('00:30:45 UTC')
-    recorded.get_by_role('button', name='Load queue history').press('Enter')
-    expect(recorded.get_by_text('1.5 h in queue', exact=False)).to_be_visible()
-    expect(recorded.locator('time[datetime="2025-12-30T12:30:00Z"]')).to_be_visible()
-    expect(recorded.get_by_text('Source Synthetic MES fixture', exact=False)).to_be_visible()
-    missing = page.locator('details', has_text='001-QUEUE-ENTRY')
-    missing.locator('summary').press('Enter')
-    expect(missing.get_by_text('Observed queue entry: Unavailable')).to_be_visible()
-    missing.get_by_role('button', name='Load queue history').press('Enter')
-    expect(missing.get_by_text('No completed queue visits were imported for this order.')).to_be_visible()
+    # One order is open at a time, so the open details row is always the one just toggled.
+    facts = page.locator('tr.row-details')
+    recorded = page.get_by_role('button', name='000-QUEUE-ENTRY', exact=True)
+    recorded.press('Enter')
+    expect(recorded).to_have_attribute('aria-expanded', 'true')
+    entered = facts.locator('time[datetime="2026-01-01T00:30:45+00:00"]')
+    expect(entered).to_contain_text('12:30:45 AM UTC')
+    visit = facts.get_by_role('row').filter(has_text='Synthetic MES fixture, visit queue-1')
+    expect(visit.get_by_role('cell', name='1.5 h', exact=True)).to_be_visible()
+    expect(visit.locator('time[datetime="2025-12-30T12:30:00Z"]')).to_be_visible()
+    missing = page.get_by_role('button', name='001-QUEUE-ENTRY', exact=True)
+    missing.press('Enter')
+    expect(missing).to_have_attribute('aria-expanded', 'true')
+    expect(facts.get_by_text('Not recorded', exact=True)).to_be_visible()
+    expect(facts.get_by_text('No completed queue visits were imported for this order.')).to_be_visible()
     print('PASS: imported queue entry is shown in UTC and missing observations are labeled')
     print('PASS: completed queue history shows recorded duration and source, with an explicit empty state')
 
@@ -304,28 +326,30 @@ def check_observed_queue_entry(page, api_url, allowed):
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=000-queue-entry'))
     search.fill(' 000-queue-entry ')
     search.press('Enter')
-    expect(page.get_by_role('heading', name='Work orders (1)', exact=True)).to_be_visible()
-    expect(recorded.locator('summary')).to_be_visible()
+    expect(page.get_by_role('status').filter(has_text='1 to 1 of 1 work orders')).to_be_visible()
+    expect(recorded).to_be_visible()
     expect(missing).to_have_count(0)
 
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=queue-nonexistent'))
     search.fill('queue-nonexistent')
-    page.get_by_role('button', name='Search work orders').press('Enter')
-    expect(page.get_by_role('status', name='', exact=True).filter(has_text='No work orders match')).to_be_visible()
-    page.get_by_role('button', name='Clear work order search').press('Enter')
-    expect(search).to_have_value('')
-    expect(missing.locator('summary')).to_be_visible()
-    print('PASS: keyboard work order lookup filters all records and clear restores the unfiltered list')
+    page.get_by_role('button', name='Search', exact=True).press('Enter')
+    expect(page.get_by_role('status').filter(has_text='No work order matches')).to_be_visible()
+    # Emptying the field brings the whole list back.
+    search.fill('')
+    expect(missing).to_be_visible()
+    print('PASS: keyboard work order lookup filters all records and clearing restores the unfiltered list')
 
     allowed.add(('GET', '/api/import/freshness'))
     with page.expect_response(lambda response: response.url.endswith('/api/import/freshness')) as summary:
-        page.get_by_role('button', name='Load import freshness').click()
+        page.get_by_role('tab', name='Imports', exact=True).click()
     report = summary.value.json()
     actual_batch = next(item for item in report['batches'] if item['id'] == batch['batch_id'])
     assert actual_batch['rejected'] == 1 and 'rejected_rows' not in actual_batch
-    expect(page.get_by_text(batch['batch_id'], exact=True)).to_be_visible()
+    support_id = page.get_by_text(batch['batch_id'], exact=True)
+    page.locator('tr', has=support_id).get_by_text('Batch ID', exact=True).click()
+    expect(support_id).to_be_visible()
     expect(page.get_by_text('PRIVATE-INVALID-ORDER')).to_have_count(0)
-    print('PASS: import freshness shows the support batch ID and keeps row details out of the planner response')
+    print('PASS: imports show the support batch ID and keep row details out of the planner response')
 
 
 def check_quality_release(page, api_url, allowed):
@@ -345,14 +369,20 @@ def check_quality_release(page, api_url, allowed):
             assert json.load(response)[expected] == 1
 
     allowed.add(('GET', '/api/work-orders?offset=0&limit=50&query=000-QUALITY-ERP'))
+    page.get_by_role('tab', name='Work orders', exact=True).click()
     search = page.get_by_role('searchbox', name='Order number or SKU')
-    search.fill('000-QUALITY-ERP')
-    search.press('Enter')
-    record = page.locator('details', has_text='000-QUALITY-ERP')
-    record.locator('summary').press('Enter')
-    expect(record.get_by_text('Last quality release: QA-APPROVED · QUEUED', exact=False)).to_be_visible()
-    expect(record.locator('time[datetime="2026-01-04T00:00:00+00:00"]')).to_be_visible()
-    page.get_by_role('button', name='Clear work order search').press('Enter')
+    with page.expect_response(lambda response: 'query=000-QUALITY-ERP' in response.url) as found:
+        search.fill('000-QUALITY-ERP')
+        search.press('Enter')
+    order_id = found.value.json()['items'][0]['id']
+    allowed.add(('GET', f'/api/stage-queue-history?work_order_id={order_id}&offset=0&limit=10'))
+    record = page.get_by_role('button', name='000-QUALITY-ERP', exact=True)
+    record.press('Enter')
+    facts = page.locator('tr.row-details')
+    release = facts.locator('dd', has_text='QA-APPROVED')
+    expect(release).to_contain_text('Order then queued.')
+    expect(release.locator('time[datetime="2026-01-04T00:00:00+00:00"]')).to_be_visible()
+    search.fill('')
     expect(search).to_have_value('')
     print('PASS: ERP rejects a missing quality release and work order details show accepted evidence')
 
@@ -408,25 +438,28 @@ def check_resource_utilization(page, api_url, allowed):
     for entry in (resource, other):
         allowed.add(('GET', f"/api/resource-utilization?resource_id={entry['id']}&offset=0&limit=10"))
 
-    panel = page.locator('details').filter(
-        has=page.locator('summary', has_text='Measured resource utilization'),
-    )
-    panel.locator('summary').press('Enter')
-    selector = panel.get_by_label('Resource', exact=True)
+    page.get_by_role('tab', name='Imports', exact=True).click()
+    panel = page.get_by_role('region', name='Measured machine use')
+    selector = panel.get_by_label('Machine', exact=True)
     selector.select_option(resource['id'])
-    panel.get_by_role('button', name='Load utilization history').press('Enter')
-    rate = panel.get_by_text('62.5% utilization from imported observations', exact=True)
+    rate = panel.get_by_role('cell', name='62.5%', exact=True)
     expect(rate).to_be_visible()
-    expect(panel.get_by_text('Reported calendar test shift log', exact=False)).to_be_visible()
+    expect(panel.get_by_text('calendar test shift log', exact=False)).to_be_visible()
     expect(panel.locator('time[datetime="2025-10-15T08:00:00Z"]')).to_contain_text('UTC')
     selector.select_option(other['id'])
     expect(rate).to_have_count(0)
-    panel.get_by_role('button', name='Load utilization history').press('Enter')
-    expect(panel.get_by_text('No utilization observations were imported for this resource.')).to_be_visible()
+    expect(panel.get_by_text('No measured machine time was imported for this machine.')).to_be_visible()
     print('PASS: measured utilization shows source, UTC bounds, and a separate state for each resource')
 
 
-def check_published_comparison(page, api_url, allowed, comparison):
+def open_saved_plan(page, plan, schedule_id):
+    """Open a plan from the list. Its row has no ID, so the address shows which one opened."""
+    page.get_by_role('button', name=re.compile(f'^Open {plan}, saved ')).click()
+    expect(page).to_have_url(re.compile(rf'\?schedule={schedule_id}#data$'))
+    expect(page.get_by_role('heading', name=plan, exact=True)).to_be_focused()
+
+
+def check_published_comparison(page, api_url, web_url, allowed, comparison):
     schedule_id = comparison['comparison']['optimized']['schedule_version_id']
     optimized = comparison['gantt']['optimized']
     order_number = min(operation['wo_number'] for operation in optimized)
@@ -453,31 +486,36 @@ def check_published_comparison(page, api_url, allowed, comparison):
         assert response.status == 201
         plan_id = json.load(response)['id']
     allowed.update({
+        ('GET', '/api/work-orders?offset=0&limit=50'),
         ('GET', '/api/schedules?offset=0&limit=50&status=active'),
         ('GET', f'/api/schedules/{schedule_id}'),
         ('GET', f'/api/published-schedules?schedule_id={schedule_id}&offset=0'),
         ('GET', f'/api/published-schedules/{plan_id}/compare?schedule_id={schedule_id}&offset=0'),
     })
-    page.get_by_role('button', name='Load saved schedules').click()
-    page.get_by_role('button', name=schedule_id, exact=False).click()
+    open_factory_data(page, web_url, 'Saved schedules')
+    open_saved_plan(page, 'Proposed plan', schedule_id)
     # Scope to the saved run: the optimizer and scenario panels can also hold a planning clock.
-    check_planning_clock(page.get_by_role('region', name='Data details'))
+    saved = page.get_by_role('region', name='Saved schedule', exact=True)
+    saved.get_by_text('Technical details', exact=True).click()
+    expect(saved.get_by_text(schedule_id, exact=True)).to_be_visible()
+    check_planning_clock(saved)
     operations = page.get_by_role('region', name='Saved schedule operations')
-    expect(operations.get_by_role('columnheader', name='Resource local time')).to_be_visible()
+    expect(operations.get_by_role('columnheader', name='Local time')).to_be_visible()
     check_resource_local_time(operations)
     print('PASS: live optimizer, scenario and saved run show the UTC planning clock and resource-local operation times')
     page.get_by_role('button', name='Find published plans').click()
     expect(page.get_by_role('combobox', name='Published plan', exact=True)).to_have_value(plan_id)
     page.get_by_role('button', name='Compare published plan').click()
     region = page.get_by_role('region', name='Published plan comparison')
-    expect(region.get_by_role('status')).to_contain_text('Earlier 1')
-    expect(region.get_by_role('status')).to_contain_text('Published plan only 1')
+    counts = region.get_by_role('status').filter(has_text='Earlier')
+    expect(counts).to_contain_text('Earlier 1')
+    expect(counts).to_contain_text('Published plan only 1')
     row = region.get_by_role('row').filter(has=page.get_by_text(order_number, exact=True))
     expect(row.get_by_role('cell').last).to_have_text('-2')
     print('PASS: imported published plan source, order coverage and completion delta in saved schedule UI')
 
 
-def check_archived_schedule(page, api_url, allowed, comparison):
+def check_archived_schedule(page, api_url, web_url, allowed, comparison):
     schedule_id = comparison['comparison']['optimized']['schedule_version_id']
     allowed.add(('GET', '/api/schedules?offset=0&limit=50&status=archived'))
 
@@ -490,21 +528,25 @@ def check_archived_schedule(page, api_url, allowed, comparison):
         with urllib.request.urlopen(request, timeout=30) as response:
             return json.load(response)['archived_at']
 
+    schedule = page.get_by_role('button', name=re.compile('^Open Proposed plan, saved '))
+    open_factory_data(page, web_url, 'Saved schedules')
+    expect(schedule).to_have_count(1)
     archived_at = set_archive_state(True)
-    schedule = page.get_by_role('button', name=schedule_id, exact=False)
-    page.get_by_role('button', name='Load saved schedules').click()
-    expect(page.get_by_role('heading', name=re.compile(r'^Saved schedules'))).to_be_visible()
+    open_factory_data(page, web_url, 'Saved schedules')
+    expect(page.get_by_role('heading', name='Saved schedules', exact=True)).to_be_visible()
+    expect(page.get_by_role('button', name=re.compile('^Open FIFO reference, saved '))).to_have_count(1)
     expect(schedule).to_have_count(0)
-    page.get_by_role('button', name='Load archived schedules').click()
-    expect(page.get_by_role('heading', name=re.compile(r'^Archived schedules'))).to_be_visible()
-    schedule.click()
-    expect(page.locator('time').get_by_text(archived_at, exact=True)).to_be_visible()
+    lists = page.get_by_role('group', name='Schedules to list')
+    lists.get_by_role('button', name='Archived', exact=True).click()
+    expect(page.get_by_role('heading', name='Archived schedules', exact=True)).to_be_visible()
+    open_saved_plan(page, 'Proposed plan', schedule_id)
+    expect(page.locator(f'time[datetime="{archived_at}"]')).to_be_visible()
     assert set_archive_state(False) is None
-    page.get_by_role('button', name='Load archived schedules').click()
-    expect(page.get_by_role('heading', name='Archived schedules (0)', exact=True)).to_be_visible()
+    page.get_by_role('button', name='All saved schedules').click()
+    expect(page.get_by_text('No schedules are archived.')).to_be_visible()
     expect(schedule).to_have_count(0)
-    page.get_by_role('button', name='Load saved schedules').click()
-    expect(schedule).to_be_visible()
+    lists.get_by_role('button', name='Active', exact=True).click()
+    expect(schedule).to_have_count(1)
     print('PASS: API archive and restore change planner history while saved details stay available')
 
 
@@ -517,18 +559,19 @@ def check_saved_comparison(page, allowed, comparison):
         ('GET', f'/api/schedules/{selected}/compare?reference_id={reference}&offset=0'),
         ('GET', f'/api/schedules/{selected}/operations.csv'),
     })
-    page.get_by_role('button', name=reference, exact=False).click()
-    expect(page.get_by_role('heading', name=f'Schedule {reference}', exact=True)).to_be_visible()
-    page.get_by_role('button', name='Use as comparison reference').click()
-    page.get_by_role('button', name=selected, exact=False).click()
-    expect(page.get_by_role('heading', name=f'Schedule {selected}', exact=True)).to_be_visible()
+    back = page.get_by_role('button', name='All saved schedules')
+    back.click()
+    open_saved_plan(page, 'FIFO reference', reference)
+    page.get_by_role('button', name='Compare with another plan').click()
+    back.click()
+    open_saved_plan(page, 'Proposed plan', selected)
     region = page.get_by_role('region', name='Saved schedule comparison')
-    expect(region.get_by_text(f'Reference schedule {reference}', exact=True)).to_be_visible()
-    region.get_by_role('button', name='Compare with reference schedule').click()
+    expect(region.get_by_text('The other plan is FIFO reference, saved ', exact=False)).to_be_visible()
+    region.get_by_role('button', name='Compare finish times').click()
     expect(region.get_by_role('table')).to_be_visible()
-    expect(region.get_by_role('status')).to_contain_text('Matching stages')
+    expect(region.get_by_role('status').filter(has_text='Same stages')).to_be_visible()
     with page.expect_download() as saved:
-        page.get_by_role('link', name='Download schedule operations CSV').click()
+        page.get_by_role('link', name='Download operations (CSV)').click()
     assert saved.value.suggested_filename == f'indoflow-schedule-{selected}.csv'
     with saved.value.path().open(encoding='utf-8') as operations:
         assert 'modeled_wait_hours' in operations.readline()
@@ -537,7 +580,7 @@ def check_saved_comparison(page, allowed, comparison):
 
 
 def filter_timeline_work_order(page, order_number):
-    filters = page.get_by_role('group', name='Timeline filters')
+    filters = timeline_filters(page)
     search = filters.get_by_role('searchbox', name='Find work order')
     if search.is_visible():
         search.fill(order_number)
@@ -568,16 +611,17 @@ def check_selection_across_schedules(page, schedules):
     expect(details).to_be_focused()
     before = details.inner_text()
 
-    switch = page.get_by_role('button', name='Baseline', exact=True)
+    switch = page.get_by_role('button', name='FIFO reference', exact=True)
     switch.click()
     expect(switch).to_be_focused()
     expect(bar).to_have_attribute('aria-expanded', 'true')
     expect(details).to_contain_text(baseline[key]['resource_name'])
     if changed:
-        assert details.inner_text() != before, 'The selected operation must show the baseline placement.'
+        assert details.inner_text() != before, 'The selected operation must show the FIFO placement.'
     details.get_by_role('button', name='Clear selection').click()
     expect(bar).to_be_focused()
     clear_filters.click()
+    page.get_by_role('button', name='Proposed plan', exact=True).click()
     print(f'PASS: selection persists across the live comparison (changed placement: {bool(changed)})')
 
 
@@ -591,9 +635,9 @@ def check_operation_list(page, order_number):
     page.keyboard.press('Escape')
     expect(bar).to_be_focused()
 
-    summary = page.locator('.operation-list summary')
+    summary = page.locator('.gantt-list:visible summary')
     summary.press('Enter')
-    item = page.locator('.operation-list-item').first
+    item = page.locator('.gantt-list-item:visible').first
     expect(item).to_be_visible()
     for target in (summary, item):
         box = target.bounding_box()
@@ -638,23 +682,23 @@ def check_public_scenario_retry(page, public_orders):
     print('PASS: scenario API error uses an assertive alert and a successful retry announces completion.')
 
 
-def check_public_work_order_lookup(page, public_orders, allowed):
+def check_public_work_order_lookup(page, web_url, public_orders, allowed):
     list_path = '/api/work-orders?offset=0&limit=50'
     allowed.add(('GET', list_path))
     with page.expect_response(lambda response: response.url.endswith(list_path)) as first_page:
-        page.get_by_role('button', name='Load work orders').click()
+        open_factory_data(page, web_url, 'Work orders')
     assert first_page.value.ok
     first_orders = first_page.value.json()
     assert first_orders['total'] == len(public_orders) and len(first_orders['items']) == 50
     target = max(public_orders - {order['wo_number'] for order in first_orders['items']})
-    order = page.locator('details summary', has_text=target)
+    order = page.get_by_role('button', name=target, exact=True)
     expect(order).to_have_count(0)
 
     allowed.add(('GET', f'{list_path}&query={target.lower()}'))
     search = page.get_by_role('searchbox', name='Order number or SKU')
     search.fill(target.lower())
     search.press('Enter')
-    expect(page.get_by_role('heading', name='Work orders (1)', exact=True)).to_be_visible()
+    expect(page.get_by_role('status').filter(has_text='1 to 1 of 1 work orders')).to_be_visible()
     expect(order).to_be_visible()
     print(f'PASS: work order lookup found {target} beyond the first page of {len(public_orders)} public orders')
 
@@ -790,15 +834,15 @@ def check_named_scenario(page, allowed):
     page.get_by_role('link', name=name, exact=True).click()
     heading = page.get_by_role('heading', name=name)
     expect(heading).to_be_focused()
-    expect(page.get_by_role('heading', name='Saved scenario inputs')).to_be_visible()
+    expect(page.get_by_role('heading', name='What this scenario changed')).to_be_visible()
     expect(page.get_by_role('link', name='Shareable scenario link')).to_have_attribute(
         'href', f'?schedule={selected}#data',
     )
     page.reload()
     expect(heading).to_be_focused()
-    page.get_by_role('button', name='Compare with reference schedule').click()
+    page.get_by_role('button', name='Compare finish times').click()
     region = page.get_by_role('region', name='Saved schedule comparison')
-    expect(region.get_by_role('status')).to_contain_text('Matching stages')
+    expect(region.get_by_role('status').filter(has_text='Same stages')).to_be_visible()
     with page.expect_response(lambda result: result.url.endswith('/api/schedule/replay'),
                               timeout=120000) as submitted:
         page.get_by_role('button', name='Replay original inputs').click()
@@ -833,6 +877,13 @@ def check_operation_pins(page, database, web_url, allowed):
             "UPDATE work_orders SET current_stage = 'Sintering', locked_resource_id = NULL, locked_until_hour = 0 "
             "WHERE id IN (?, ?)", batch_orders,
         )
+        # With two idle furnaces the solver may run the orders side by side. Leave one active
+        # in their plant, so they have a furnace load to share.
+        idle = [row[0] for row in connection.execute(
+            "SELECT id FROM resources WHERE stage = 'Sintering' AND status = 'ACTIVE' AND plant = "
+            "(SELECT plant FROM work_orders WHERE id = ?) ORDER BY capacity_units DESC, id", batch_orders[:1],
+        )][1:]
+        connection.executemany("UPDATE resources SET status = 'INACTIVE' WHERE id = ?", [(row,) for row in idle])
     page.goto(web_url)
     with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
                               timeout=120000) as submitted:
@@ -845,9 +896,14 @@ def check_operation_pins(page, database, web_url, allowed):
         page.goto(f'{web_url}?schedule={selected}#board')
     saved_schedule = loaded.value.json()
     saved_operations = saved_schedule['operations']
+    loads = {
+        (row['batch_id'], row['resource_id'], row['start_hour'], row['end_hour'])
+        for row in saved_operations if row['stage'] == 'Sintering'
+    }
+    assert len(loads) == 1, f'The two orders must share one furnace load for this check: {loads}'
     operations = page.get_by_role('region', name='Saved schedule operations')
     pin = operations.get_by_role('button', name=re.compile('^Pin Finishing')).first
-    cycle_pins = operations.get_by_role('button', name=re.compile('^Pin batch '))
+    cycle_pins = operations.get_by_role('button', name=re.compile('^Pin furnace load '))
     expect(cycle_pins).to_have_count(2)
     expect(pin).to_have_attribute('aria-pressed', 'false')
     pin.click()
@@ -902,9 +958,9 @@ def check_operation_pins(page, database, web_url, allowed):
     control = page.get_by_role('button', name='Set freeze window')
     expect(control).to_be_disabled()
     if step == 5:
-        page.get_by_role('spinbutton', name='Freeze before model minute').fill(str(cutoff_minutes))
+        page.get_by_role('spinbutton', name='Freeze before plan minute').fill(str(cutoff_minutes))
     else:
-        page.get_by_role('spinbutton', name='Freeze before model hour').fill(str(cutoff))
+        page.get_by_role('spinbutton', name='Freeze before plan hour').fill(str(cutoff))
     expect(page.get_by_text(f'{len(saved_operations)} operations start before the cutoff.')).to_be_visible()
     control.click()
     expect(pin).to_be_disabled()
@@ -923,6 +979,8 @@ def check_operation_pins(page, database, web_url, allowed):
     }
     page.get_by_role('button', name='Clear freeze window').click()
     expect(page.get_by_role('heading', name='Freeze window for the next run')).to_have_count(0)
+    with closing(sqlite3.connect(database)) as connection, connection:
+        connection.executemany("UPDATE resources SET status = 'ACTIVE' WHERE id = ?", [(row,) for row in idle])
     print('PASS: preserve all operations before a planner-selected cutoff in Edge')
 
 
@@ -1077,8 +1135,8 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
         page.route('**/api/**', route_api)
         page.goto(web_url, wait_until='domcontentloaded')
         expect(page.get_by_role('heading', name='Loading factory data')).to_be_visible()
-        expect(page.get_by_role('status').filter(has_text='Loading API data')).to_be_visible()
-        check_live_region(accessibility, 'status', 'polite', 'Loading API data')
+        expect(page.get_by_role('status').filter(has_text='Loading data')).to_be_visible()
+        check_live_region(accessibility, 'status', 'polite', 'Loading data')
         assert page.evaluate("matchMedia('(prefers-reduced-motion: reduce)').matches"), (
             'Enable reduced motion in your OS before using --system-reduced-motion.'
         )
@@ -1116,8 +1174,8 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
         with page.expect_response('**/api/flow-board') as board_response, page.expect_response('**/api/catalog') as catalog_response:
             page.keyboard.press('Enter')
             expect(board_heading).to_be_visible()
-            expect(page.get_by_role('status').filter(has_text='Refreshing API data')).to_be_visible()
-            check_live_region(accessibility, 'status', 'polite', 'Refreshing API data')
+            expect(page.get_by_role('status').filter(has_text='Refreshing data')).to_be_visible()
+            check_live_region(accessibility, 'status', 'polite', 'Refreshing data')
             expect(refresh).to_be_focused()
             assert check_text_contrast(f'{device}: refresh in progress', page.locator('body')) == 0
             check_accessibility(page, axe_script, f'{device}: refresh in progress')
@@ -1133,11 +1191,15 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
                 nav_button.click()
                 expect(page.get_by_role('heading', name=title, exact=True)).to_be_focused()
             if filename == 'scenario':
+                # The lab opens on the date check, which is scanned before moving to the other tab.
+                assert check_text_contrast(f'{device}: delivery date check', page.locator('body')) == 0
+                check_accessibility(page, axe_script, f'{device}: delivery date check')
                 page.get_by_role('tab', name='Plan for a disruption').click()
             expect(nav_button).to_have_attribute('aria-current', 'page')
             expect(page.get_by_text(empty_message, exact=True)).to_be_visible()
             if index != 1:
-                expect(page.get_by_text('factory data administrator', exact=False)).to_be_visible()
+                # Pages already visited stay in the document, so only the visible one is checked.
+                expect(page.get_by_text('factory data administrator').filter(visible=True)).to_be_visible()
             expect(page.get_by_text('synthetic', exact=False)).to_have_count(0)
             expect(page.get_by_text('demo data only', exact=False)).to_have_count(0)
             if action:
@@ -1204,6 +1266,8 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
             nav_button = page.get_by_role('navigation').get_by_role('button', name=nav, exact=True)
             nav_button.press('Enter')
             expect(nav_button).to_have_attribute('aria-current', 'page')
+            if nav == 'Scenario lab':
+                page.get_by_role('tab', name='Plan for a disruption').press('Enter')
             expect(page.get_by_text(empty_message, exact=True)).to_be_visible()
             if action:
                 expect(page.get_by_role('button', name=action, exact=True)).to_be_disabled()
@@ -1225,7 +1289,7 @@ def main():
     mode.add_argument('--synthetic', action='store_true', help='Opt in to seeding a temporary synthetic demo database.')
     parser.add_argument('--outage-resource-id', help='Active resource with a feasible outage, required for --historical-db.')
     parser.add_argument('--screenshots', type=Path, help='Directory for screenshots. Historical mode captures only when supplied.')
-    parser.add_argument('--axe-script', type=Path, help='Local axe.min.js for empty, historical or public WCAG scans.')
+    parser.add_argument('--axe-script', type=Path, help='Local axe.min.js for WCAG scans in any mode.')
     parser.add_argument('--public-rehearsal', action='store_true',
                         help='Open the public textile workspace in Edge until the page closes.')
     parser.add_argument('--system-reduced-motion', action='store_true',
@@ -1255,8 +1319,6 @@ def main():
         if args.axe_script is not None or args.screenshots is not None:
             parser.error('Run automated axe checks and screenshots without --public-rehearsal')
     if args.axe_script is not None:
-        if args.synthetic:
-            parser.error('--axe-script requires empty, historical or public mode')
         if not args.axe_script.is_file():
             parser.error('--axe-script must point to a readable axe.min.js file')
     if args.system_reduced_motion and not empty_only:
@@ -1286,7 +1348,8 @@ def main():
         env.update(DATABASE_URL='sqlite+aiosqlite:///' + database.as_posix(),
                    APP_ENV='development', INDOFLOW_API_TOKEN='', INDOFLOW_ADMIN_TOKEN='',
                    INDOFLOW_QUALITY_RELEASE_CODES='QA-APPROVED' if args.synthetic else '',
-                   VITE_ENABLE_DEMO_SEED='true' if args.synthetic else 'false')
+                   VITE_ENABLE_DEMO_SEED='true' if args.synthetic else 'false',
+                   INDOFLOW_VITE_CACHE_DIR=str(Path(tmp) / 'vite'))
         if args.historical_db:
             try:
                 prepare_snapshot(database, args.backend_root.resolve(), env)
@@ -1383,19 +1446,19 @@ def main():
                     check_timed_outage(page)
                     check_order_override(page)
                     check_combined_scenario(page, args.axe_script)
-                    check_published_comparison(page, api_url, allowed, comparison)
+                    check_published_comparison(page, api_url, web_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
                     check_named_scenario(page, allowed)
-                    check_archived_schedule(page, api_url, allowed, comparison)
+                    check_archived_schedule(page, api_url, web_url, allowed, comparison)
                     check_operation_pins(page, database, web_url, allowed)
-                    check_observed_queue_entry(page, api_url, allowed)
+                    check_observed_queue_entry(page, api_url, web_url, allowed)
                     check_quality_release(page, api_url, allowed)
                     check_resource_utilization(page, api_url, allowed)
                     check_site_stage(page, api_url)
                 if public_orders is not None:
                     check_public_scenario_retry(page, public_orders)
                     check_combined_scenario(page, args.axe_script, measure_flagged_contrast=True)
-                    check_public_work_order_lookup(page, public_orders, allowed)
+                    check_public_work_order_lookup(page, web_url, public_orders, allowed)
                 assert all(permitted(method, path) for method, path, _ in seen), 'Unexpected API request.'
                 if args.synthetic:
                     assert sum(path == '/api/seed?only_safe=true&profile=compact' for _, path, _ in seen) == 1

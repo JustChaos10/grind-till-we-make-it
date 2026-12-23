@@ -14,12 +14,14 @@ from playwright.sync_api import expect, sync_playwright
 
 
 FRONTEND = Path(__file__).resolve().parents[1]
+# The timeline draws this many bars at a time (chartPageSize in src/Gantt.tsx).
+CHART_PAGE = 600
 
 ENTRY = """
 import { createRoot } from 'react-dom/client'
-import { Gantt } from '../../src/Gantt'
-import { scheduleEndHour } from '../../src/scheduleRange'
-import '../../src/styles.css'
+import { Gantt } from '../src/Gantt'
+import { scheduleEndHour } from '../src/scheduleRange'
+import '../src/styles.css'
 import observations from './observed-timeline.json'
 
 const intervals = Object.entries(observations).flatMap(([row, records]) =>
@@ -74,8 +76,12 @@ def check_viewport(browser, url, width, height, row, row_count, order_id, order_
     next_button = pages.get_by_role('button', name='Next timeline operations')
     previous_button = pages.get_by_role('button', name='Previous timeline operations')
     zoom = page.get_by_label('Zoom')
-    resource_filter = page.get_by_role('combobox', name='Resource', exact=True)
-    resource_search = page.get_by_role('searchbox', name='Find resource', exact=True)
+    resource_filter = page.get_by_role('combobox', name='Machine', exact=True)
+    resource_search = page.get_by_role('searchbox', name='Find machine', exact=True)
+    paged = total > CHART_PAGE
+    first_page = min(total, CHART_PAGE)
+    if not paged:
+        del samples['pagination']
     order_filter = page.get_by_role('combobox', name='Work order', exact=True)
     order_search = page.get_by_role('searchbox', name='Find work order', exact=True)
     status_filter = page.get_by_role('combobox', name='Status', exact=True)
@@ -84,13 +90,17 @@ def check_viewport(browser, url, width, height, row, row_count, order_id, order_
         page.goto(url)
         page.wait_for_function('Number.isFinite(window.initialRenderMs)')
         samples['initial'].append(page.evaluate('window.initialRenderMs'))
-        expect(bars).to_have_count(100)
+        expect(bars).to_have_count(first_page)
         first_label = bars.first.get_attribute('aria-label')
         assert first_label and first_label.endswith('status unavailable')
-        samples['pagination'].append(record_interaction(page, 'click', next_button.click))
-        expect(pages).to_contain_text(f'Timeline showing 101 to 200 of {total} operations')
-        expect(bars).to_have_count(100)
-        assert bars.first.get_attribute('aria-label') != first_label
+        if paged:
+            samples['pagination'].append(record_interaction(page, 'click', next_button.click))
+            second_end = min(total, 2 * CHART_PAGE)
+            expect(pages).to_contain_text(f'Timeline showing {CHART_PAGE + 1} to {second_end} of {total} operations')
+            expect(bars).to_have_count(second_end - CHART_PAGE)
+            assert bars.first.get_attribute('aria-label') != first_label
+        # The filters and the zoom sit behind one button.
+        page.get_by_role('button', name='Filter', exact=True).click()
         samples['zoom'].append(record_interaction(page, 'change', lambda: zoom.select_option('2')))
         expect(page.locator('.gantt-canvas')).to_have_attribute('style', 'width: 200%;')
         if resource_search.count():
@@ -99,13 +109,14 @@ def check_viewport(browser, url, width, height, row, row_count, order_id, order_
         samples['filter'].append(record_interaction(
             page, 'change', lambda: resource_filter.select_option(row),
         ))
-        expect(page.locator('.gantt-summary')).to_contain_text(f'{row_count} operations across 1 resource')
+        expect(page.locator('.gantt-summary')).to_contain_text(f'{row_count} operations on 1 machine')
         expect(bars).to_have_count(row_count)
         reset = page.get_by_role('button', name='Clear filters (1)')
         samples['reset'].append(record_interaction(page, 'click', reset.click))
-        expect(pages).to_contain_text(f'Timeline showing 1 to 100 of {total} operations')
-        expect(previous_button).to_be_disabled()
-        expect(bars).to_have_count(100)
+        if paged:
+            expect(pages).to_contain_text(f'Timeline showing 1 to {first_page} of {total} operations')
+            expect(previous_button).to_be_disabled()
+        expect(bars).to_have_count(first_page)
         expect(order_filter.locator('option')).to_have_count(51)
         assert order_filter.locator('option').evaluate_all(
             '(options, id) => options.every(option => option.value !== id)', order_id,
@@ -113,14 +124,14 @@ def check_viewport(browser, url, width, height, row, row_count, order_id, order_
         samples['order search'].append(record_interaction(
             page, 'input', lambda: order_search.fill(order_id),
         ))
-        expect(bars).to_have_count(100)
+        expect(bars).to_have_count(first_page)
         order_search.press('Tab')
         expect(order_filter).to_be_focused()
         order_filter.select_option(order_id)
         expect(bars).to_have_count(order_count)
         reset.click()
         expect(order_search).to_have_value('')
-        expect(bars).to_have_count(100)
+        expect(bars).to_have_count(first_page)
 
     for status in ('late', 'on-time'):
         status_filter.select_option(status)
@@ -128,14 +139,18 @@ def check_viewport(browser, url, width, height, row, row_count, order_id, order_
         expect(bars).to_have_count(0)
     status_filter.select_option('')
 
-    while next_button.is_enabled():
-        next_button.click()
-        assert 0 < bars.count() <= 100
-    last_page_size = (total - 1) % 100 + 1
-    expect(pages).to_contain_text(
-        f'Timeline showing {total - last_page_size + 1} to {total} of {total} operations',
-    )
-    expect(bars).to_have_count(last_page_size)
+    if paged:
+        while next_button.is_enabled():
+            next_button.click()
+            assert 0 < bars.count() <= CHART_PAGE
+        last_page_size = (total - 1) % CHART_PAGE + 1
+        expect(pages).to_contain_text(
+            f'Timeline showing {total - last_page_size + 1} to {total} of {total} operations',
+        )
+        expect(bars).to_have_count(last_page_size)
+    else:
+        expect(pages).to_have_count(0)
+        print(f'  NOTE: {total} operations fit on one page, so paging was not exercised.')
     assert not errors, errors
     page.close()
     print(f'{width}x{height} median / max ms ({repeats} samples per step)')
@@ -155,7 +170,8 @@ def main():
     order_id = sorted(set(order_ids), key=str.casefold)[-1]
     row = next(name for name, records in rows.items() if 1 < len(records) < 100)
     dependencies = FRONTEND / 'node_modules'
-    with TemporaryDirectory(dir=dependencies, prefix='public-gantt-') as directory:
+    # Built beside node_modules, not inside it: nothing is written to the installed packages.
+    with TemporaryDirectory(dir=FRONTEND, prefix='.public-gantt-') as directory:
         scratch = Path(directory)
         shutil.copyfile(args.observed, scratch / 'observed-timeline.json')
         (scratch / 'entry.tsx').write_text(ENTRY, encoding='utf-8')
