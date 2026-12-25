@@ -28,7 +28,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator,
 )
-from sqlalchemy import func, select, text, tuple_, update
+from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.exc import IntegrityError
 
@@ -2256,7 +2256,14 @@ async def import_production_events(
 ) -> dict:
     """Append normalized ERP/MES events; identical source events are safe to retry."""
     await factory_import.lock_factory(session, write=True)
-    orders = list((await session.scalars(select(WorkOrder))).all())
+    # Loading every order would hold the write lock for longer as history grows. SQL lower() and casefold()
+    # agree on plain ASCII only (and on "I" only outside Turkish databases, hence replace), so any order
+    # number with other characters is loaded and matched below.
+    named = {event.wo_number.strip().casefold() for event in request.events}
+    orders = list((await session.scalars(select(WorkOrder).where(or_(
+        func.lower(func.replace(WorkOrder.wo_number, "I", "i")).in_([number for number in named if number.isprintable()]),
+        WorkOrder.wo_number.regexp_match("[^ -~]"),
+    )))).all())
     order_by_number = {order.wo_number.casefold(): order for order in orders}
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
     resources = {resource.id: resource for resource in (await session.scalars(select(Resource))).all()}
