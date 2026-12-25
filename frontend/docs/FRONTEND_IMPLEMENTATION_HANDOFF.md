@@ -392,6 +392,8 @@ Open the Vite URL, usually `http://127.0.0.1:5173`. A new review database opens 
 
 ## Repeatable browser verification
 
+From the repository root, `python frontend/scripts/fixture_checks.py --screenshots <outside repo>` runs all seven fixture checks and starts its own Vite server. Add names, such as `gantt_focus_check`, to run only those.
+
 From `frontend`, with Vite running at `127.0.0.1:5173`, run `python scripts/browser_flow.py`. The script uses Microsoft Edge, Python Playwright, and synthetic API fixtures. It passed schedule navigation without an optimization request, optimization, Gantt hover and horizontal-scroll dismissal, keyboard details and Escape focus restoration, and scenario inputs. The automated fixture walkthrough took 1.57 seconds with reduced motion emulated; it is not a timed spoken rehearsal.
 
 With Vite on `127.0.0.1:5187`, run `python scripts/gantt_focus_check.py` to repeat the mobile keyboard focus check.
