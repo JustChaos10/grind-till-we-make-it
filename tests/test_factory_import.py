@@ -6,9 +6,12 @@ import sqlite3
 
 import httpx
 import pytest
+from sqlalchemy import event
 
+from database import engine
 import erp_feed
 import main
+from models import WorkOrder
 
 
 @pytest.fixture(autouse=True)
@@ -745,3 +748,47 @@ def test_synthetic_metadata_tracks_demo_reset(client):
     new = client.get("/api/factory/metadata").json()
     assert new["dataset_id"] != first["dataset_id"]
     assert client.get("/api/import/freshness").json()["batches"] == []
+
+
+def test_erp_import_loads_only_the_orders_the_file_can_touch_and_updates_them_together(client):
+    assert client.post("/api/seed").status_code == 200
+    header = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,wip_age_hours\n"
+
+    def send(rows, day):
+        body = header + "".join(f"{number},IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,{rest}\n" for number, rest in rows)
+        response = client.post("/api/import/erp-csv", content=body,
+                               headers={"X-Source-Timestamp": f"2026-02-{day:02d}T00:00:00Z"})
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    numbers = ["Load-One", "Load-Two", "Load-Three", "Load-Four"]
+    assert send([(number, "10,80,Molding,0") for number in numbers], 1)["created"] == 4
+    loaded, updates = [], []
+
+    def on_load(order, _context):
+        loaded.append(order.wo_number)
+
+    def on_execute(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("UPDATE work_orders"):
+            updates.append(statement)
+
+    event.listen(WorkOrder, "load", on_load)
+    event.listen(engine.sync_engine, "before_cursor_execute", on_execute)
+    try:
+        # Each row changes a different column; the fourth changes nothing and the numbers differ in case.
+        result = send([("LOAD-ONE", "11,80,Molding,0"), ("load-two", "10,81,Molding,0"),
+                       ("Load-Three", "10,80,Molding,2"), ("load-four", "10,80,Molding,0")], 2)
+    finally:
+        event.remove(WorkOrder, "load", on_load)
+        event.remove(engine.sync_engine, "before_cursor_execute", on_execute)
+
+    assert (result["created"], result["updated"], result["unchanged"]) == (0, 3, 1)
+    assert sorted(loaded) == sorted(numbers)  # the 150 seeded orders stay in the database
+    assert len(updates) == 1
+    with sqlite3.connect(client.app.state.database_path) as database:
+        stored = database.execute(
+            "SELECT wo_number, quantity, due_date_hours, wip_age_hours FROM work_orders "
+            "WHERE wo_number LIKE 'Load-%' ORDER BY wo_number").fetchall()
+    assert stored == [("Load-Four", 10, 80.0, 0.0), ("Load-One", 11, 80.0, 0.0),
+                      ("Load-Three", 10, 80.0, 2.0), ("Load-Two", 10, 81.0, 0.0)]
+
