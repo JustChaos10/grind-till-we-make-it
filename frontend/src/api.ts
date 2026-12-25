@@ -28,10 +28,19 @@ export const objectiveLabels: Record<ObjectiveProfile, string> = {
   fewer_furnace_runs: 'Use fewer furnace loads',
 }
 
+// Tables call fmt for every cell, and building a formatter costs far more than using one.
+const numberFormats = new Map<number, Intl.NumberFormat>()
+function numberFormat(digits: number) {
+  let format = numberFormats.get(digits)
+  if (!format) {
+    format = new Intl.NumberFormat(undefined, { maximumFractionDigits: digits })
+    numberFormats.set(digits, format)
+  }
+  return format
+}
+
 export const fmt = (value: number | null | undefined, digits = 1) =>
-  value == null || !Number.isFinite(value)
-    ? '—'
-    : value.toLocaleString(undefined, { maximumFractionDigits: digits })
+  value == null || !Number.isFinite(value) ? '—' : numberFormat(digits).format(value)
 
 export function solverSummary(run: SolverProvenance) {
   const method =
