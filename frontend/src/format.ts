@@ -1,12 +1,14 @@
 import type { ObjectiveProfile } from './types'
 
+// toLocaleString with options builds a new formatter on every call, so these are built once.
+const oneDecimal = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 })
+const twoDecimals = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 })
+
 /** Planning runs on a 15-minute grid: quarter hours keep their decimals, averages get one. */
 export function hourNumber(value: number | null | undefined) {
   if (value == null || !Number.isFinite(value)) return '—'
   const rounded = Math.round(value * 100) / 100
-  return rounded.toLocaleString(undefined, {
-    maximumFractionDigits: Number.isInteger(rounded * 4) ? 2 : 1,
-  })
+  return (Number.isInteger(rounded * 4) ? twoDecimals : oneDecimal).format(rounded)
 }
 
 /** A length of time: "13.25 h". */
