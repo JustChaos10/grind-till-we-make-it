@@ -138,9 +138,7 @@ it('keeps typed text through a refresh made elsewhere and shows the new data on 
 
   state.orders = 2
   fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-  await waitFor(() =>
-    expect(screen.getByText('Open orders').parentElement).toHaveTextContent('2'),
-  )
+  await waitFor(() => expect(screen.getByText('Open orders').parentElement).toHaveTextContent('2'))
 
   openPage('Scenario lab')
   expect(screen.getByLabelText('Scenario name')).toHaveValue('Furnace down')
