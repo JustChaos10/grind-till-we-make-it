@@ -1,13 +1,14 @@
 """What the planner gateway sends over the network: compressed text, and build files the browser may keep."""
 import gzip
 import json
+from pathlib import Path
 
 import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse, Response, StreamingResponse
 
-from planner_web import PlannerWeb, TenantPlannerWeb, password_hash
+from planner_web import HASHED_ASSET, PlannerWeb, TenantPlannerWeb, password_hash
 
 ORIGIN = "https://planner.test"
 AUTH = ("test-planner", "test-secret")
@@ -141,3 +142,44 @@ def test_a_workspace_gateway_compresses_complete_answers_and_leaves_streamed_one
         export, sent = wire(web, "GET", "/api/schedules/sv-1/operations.csv")
         assert "content-encoding" not in export.headers
         assert sent == b"wo_number,stage\n" * 300
+
+
+def test_a_compressed_copy_is_labelled_as_a_different_copy(web):
+    plain = web.get(SCRIPT, headers={"Accept-Encoding": "identity"})
+    packed = web.get(SCRIPT)
+    assert plain.headers["accept-ranges"] == "bytes"
+    assert "accept-ranges" not in packed.headers
+    assert packed.headers["etag"] == "W/" + plain.headers["etag"]
+    # A cache must know that both kept copies and revalidations depend on Accept-Encoding.
+    again = web.get(SCRIPT, headers={"If-None-Match": packed.headers["etag"]})
+    assert again.status_code == 304
+    for response in (plain, packed, again):
+        assert response.headers["vary"] == "Accept-Encoding"
+
+
+def test_a_part_of_a_file_is_sent_uncompressed(web):
+    part, sent = wire(web, "GET", SCRIPT, headers={"Range": "bytes=10-2009"})
+    assert (part.status_code, sent) == (206, SCRIPT_TEXT.encode()[10:2010])
+    assert "content-encoding" not in part.headers
+    assert part.headers["cache-control"] == "no-store"
+    # Resuming with the ETag of the compressed copy starts again instead of splicing two different copies.
+    tag = web.get(SCRIPT).headers["etag"]
+    whole = web.get(SCRIPT, headers={"Range": "bytes=10-2009", "If-Range": tag})
+    assert (whole.status_code, whole.text) == (200, SCRIPT_TEXT)
+
+
+@pytest.mark.parametrize("name, kept", [
+    ("index-DKQxairH.css", True),
+    ("dm-sans-latin-ext-wght-normal-BOFOeGcA.woff2", True),
+    ("index-1SmyH_Z2.js", True),
+    ("my-settings.js", False),
+    ("date-fns-polyfill.js", False),
+    ("index-abc123.js", False),
+])
+def test_which_names_count_as_hashed(name, kept):
+    assert bool(HASHED_ASSET.fullmatch(f"/assets/{name}")) is kept
+
+
+def test_nothing_unhashed_is_copied_into_the_assets_folder():
+    """Vite copies public/ as it is, so a file there under assets/ would keep its own name across releases."""
+    assert not (Path(__file__).parents[1] / "frontend" / "public" / "assets").exists()

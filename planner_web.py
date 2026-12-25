@@ -94,8 +94,9 @@ LARGE_IMPORT_ROUTES = {
     "/api/import/calendar/preview", "/api/import/calendar/recurring",
 }
 
-# The frontend build puts a hash of the content in these names: a new release uses new names.
-HASHED_ASSET = re.compile(r"/assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2)")
+# The frontend build puts an 8 character hash of the content in these names: a new release uses new names.
+# A hash has a digit or a capital (all but about 1 in 1000), which a name such as my-settings.js has not.
+HASHED_ASSET = re.compile(r"/assets/[^/]+-(?=[a-z_-]{0,7}[A-Z0-9])[A-Za-z0-9_-]{8}\.(?:js|css|woff2)")
 COMPRESSIBLE_TYPES = {
     "application/javascript", "application/json", "image/svg+xml",
     "text/css", "text/csv", "text/html", "text/javascript", "text/plain",
@@ -134,7 +135,11 @@ def compressing(send):
             response_headers = MutableHeaders(scope=start)
             response_headers["Content-Encoding"] = "gzip"
             response_headers["Content-Length"] = str(len(body))
-            response_headers.add_vary_header("Accept-Encoding")
+            # These described the uncompressed bytes: no byte ranges of this copy, and only a weak ETag.
+            del response_headers["Accept-Ranges"]
+            etag = response_headers.get("etag")
+            if etag and not etag.startswith("W/"):
+                response_headers["ETag"] = f"W/{etag}"
             await send(start)
             message = {"type": "http.response.body", "body": body}
         await send(message)
@@ -306,6 +311,8 @@ class PlannerWeb:
                 # Factory data and the page itself are never kept. A hashed build file is the same forever.
                 keep = message["status"] in (200, 304) and HASHED_ASSET.fullmatch(scope["path"])
                 response_headers["Cache-Control"] = "private, max-age=31536000, immutable" if keep else "no-store"
+                if keep or "content-encoding" in response_headers:
+                    response_headers.add_vary_header("Accept-Encoding")
                 response_headers["X-Content-Type-Options"] = "nosniff"
                 response_headers["Referrer-Policy"] = "no-referrer"
                 response_headers["Content-Security-Policy"] = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
