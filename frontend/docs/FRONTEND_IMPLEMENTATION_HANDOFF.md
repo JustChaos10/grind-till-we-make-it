@@ -68,7 +68,7 @@ Visual rules are in [DESIGN.md](../DESIGN.md). To start the synthetic demo, run 
 - **Tests:**
   - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` and `ruff check .`.
   - Frontend (in `frontend/`): `npx vitest run`, `npm run lint`, `npm run build`.
-  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` runs the synthetic browser checks. Without `--screenshots` it overwrites the tracked PNGs.
+  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` runs the synthetic browser checks. Add `--only pins` or another part to repeat just that part while you work; `--help` lists them. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` checks the main demo pages.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
