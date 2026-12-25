@@ -262,6 +262,8 @@ export type WipState = {
   current_stage: string
   locked_resource_id: string | null
   locked_until_hour: number
+  plant: string | null
+  stage_transfers: Record<string, Transfer> | null
 }
 
 export type ExecutionWipPlan = {
@@ -283,10 +285,13 @@ export type ExecutionWipPlan = {
 }
 
 function wipText(state: WipState) {
+  const plant = state.plant ? ` in ${state.plant}` : ''
+  const move = state.stage_transfers?.[state.current_stage]
+  const pending = move ? `, move to ${move.plant} pending` : ''
   const lock = state.locked_resource_id
     ? `, locked on ${state.locked_resource_id} until hour ${state.locked_until_hour}`
     : ''
-  return `${state.status.toLowerCase().replace('_', ' ')} at ${state.current_stage}${lock}`
+  return `${state.status.toLowerCase().replace('_', ' ')} at ${state.current_stage}${plant}${pending}${lock}`
 }
 
 export function ExecutionWip() {
