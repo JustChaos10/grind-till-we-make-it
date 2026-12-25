@@ -4,15 +4,19 @@ export function inWords(code: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
-/** The reader's own time zone by name, for the sentence that explains local times. */
-export const timeZoneName = () => new Intl.DateTimeFormat().resolvedOptions().timeZone
+// Built once: it keeps the language and time zone the browser had when the page loaded.
+const localDateTime = new Intl.DateTimeFormat(undefined, {
+  dateStyle: 'medium',
+  timeStyle: 'short',
+})
+
+/** The time zone localTime writes in, by name, for the sentence that explains local times. */
+export const timeZoneName = () => localDateTime.resolvedOptions().timeZone
 
 /** A moment on the calendar in the reader's own time zone; an em dash when it is not known. */
 export function localTime(value: string | null | undefined) {
   // Some records come without an offset; IndoFlow stores those in UTC.
   const hasOffset = /(Z|[+-]\d\d:?\d\d)$/i.test(value ?? '')
   const date = value ? new Date(hasOffset ? value : `${value}Z`) : null
-  return date && Number.isFinite(date.valueOf())
-    ? date.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })
-    : '—'
+  return date && Number.isFinite(date.valueOf()) ? localDateTime.format(date) : '—'
 }

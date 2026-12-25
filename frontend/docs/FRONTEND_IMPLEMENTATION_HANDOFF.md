@@ -68,7 +68,7 @@ Visual rules are in [DESIGN.md](../DESIGN.md). To start the synthetic demo, run 
 - **Tests:**
   - Backend: `.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider` and `ruff check .`.
   - Frontend (in `frontend/`): `npx vitest run`, `npm run lint`, `npm run build`.
-  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` runs the synthetic browser checks. Without `--screenshots` it overwrites the tracked PNGs.
+  - `python scripts/browser_real_api.py --synthetic --screenshots <outside repo>` runs the synthetic browser checks. Add `--only pins` or another part to repeat just that part while you work; `--help` lists them. Without `--screenshots` it overwrites the tracked PNGs.
   - `python frontend/scripts/founder_demo_check.py --screenshots <outside repo>` checks the main demo pages.
   - The fixture scripts run against Vite (`INDOFLOW_FRONTEND_URL`) and write screenshots relative to the working directory. Run them from a scratch directory unless you mean to refresh `docs/screenshots`.
 - **Known limits:**
@@ -391,6 +391,8 @@ npm.cmd run dev -- --host 127.0.0.1
 Open the Vite URL, usually `http://127.0.0.1:5173`. A new review database opens on the empty Flow board. For the required populated review, use an isolated database prepared by the backend owner from approved records. See [backend requests](BACKEND_REQUESTS.md).
 
 ## Repeatable browser verification
+
+From the repository root, `python frontend/scripts/fixture_checks.py --screenshots <outside repo>` runs all seven fixture checks and starts its own Vite server. Add names, such as `gantt_focus_check`, to run only those.
 
 From `frontend`, with Vite running at `127.0.0.1:5173`, run `python scripts/browser_flow.py`. The script uses Microsoft Edge, Python Playwright, and synthetic API fixtures. It passed schedule navigation without an optimization request, optimization, Gantt hover and horizontal-scroll dismissal, keyboard details and Escape focus restoration, and scenario inputs. The automated fixture walkthrough took 1.57 seconds with reduced motion emulated; it is not a timed spoken rehearsal.
 

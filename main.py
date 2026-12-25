@@ -29,8 +29,9 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator,
 )
-from sqlalchemy import func, select, text, tuple_, update
+from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.exc import IntegrityError
 
 from admin_accounts import configured_accounts, named_actor
@@ -56,7 +57,7 @@ from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
     FactoryMasterChange, FactorySnapshot, Part, PlanDecision, ProductionEvent, QualityInspection, QualityRelease, Resource,
     ScheduleDispatch, ScheduleExecutionEvent,
-    ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
+    ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder, open_work_orders,
 )
 from plant_transfers import erp_transfers
 from observed_time import ObservedTime, in_utc
@@ -1271,10 +1272,25 @@ async def _reconcile_erp_csv(
         part.sku_code.casefold(): part
         for part in (await session.scalars(select(Part))).all()
     }
-    existing_orders = {
-        order.wo_number.casefold(): order
-        for order in (await session.scalars(select(WorkOrder))).all()
-    }
+    order_header = headers[normalized_headers.index("wo_number")]
+    reserved_order_ids = {str(row.get(order_header) or "").strip().casefold() for row in rows}
+    # A file can change only the orders it names and can depend on the lots split from them. Read the few
+    # columns that identify every order, then load just those in full. Matching stays Python's casefold.
+    order_keys = {row.wo_number.casefold(): row for row in await session.execute(select(
+        WorkOrder.id, WorkOrder.wo_number, WorkOrder.source_order_number, WorkOrder.lot_split_superseded_at,
+    ))}
+    replaced_sources: set[str] = set()
+    needed_ids = []
+    for number, key in order_keys.items():
+        source = (key.source_order_number or "").casefold()
+        if key.lot_split_superseded_at is not None:
+            replaced_sources.add(source or number)
+        if number in reserved_order_ids or (source and source in reserved_order_ids):
+            needed_ids.append(key.id)
+    existing_orders: dict[str, WorkOrder] = {}
+    for start in range(0, len(needed_ids), 5000):  # A database limits how many values one query may name.
+        for order in await session.scalars(select(WorkOrder).where(WorkOrder.id.in_(needed_ids[start:start + 5000]))):
+            existing_orders[order.wo_number.casefold()] = order
     local_releases = dict((await session.execute(
         select(QualityRelease.order_id, func.max(func.coalesce(
             QualityRelease.receipt_recorded_at, QualityRelease.released_at,
@@ -1287,14 +1303,9 @@ async def _reconcile_erp_csv(
         select(QualityRelease.order_id).where(QualityRelease.resulting_status == "AWAITING_TRANSFER")
     ))
     existing_lots: dict[str, list[WorkOrder]] = {}
-    replaced_sources: set[str] = set()
     for order in existing_orders.values():
-        if order.lot_split_superseded_at is not None:
-            replaced_sources.add((order.source_order_number or order.wo_number).casefold())
-        elif order.source_order_number:
+        if order.lot_split_superseded_at is None and order.source_order_number:
             existing_lots.setdefault(order.source_order_number.casefold(), []).append(order)
-    order_header = headers[normalized_headers.index("wo_number")]
-    reserved_order_ids = {str(row.get(order_header) or "").strip().casefold() for row in rows}
     generated_lot_ids: set[str] = set()
     seen_orders: set[str] = set()
     revised_parts = set(await session.scalars(select(FactoryMasterChange.subject_id).where(
@@ -1599,7 +1610,7 @@ async def _reconcile_erp_csv(
                         errors.append("Import would exceed the generated lot limit")
                     elif any(
                         number.casefold() in reserved_order_ids
-                        or number.casefold() in existing_orders
+                        or number.casefold() in order_keys
                         or number.casefold() in generated_lot_ids
                         for number, _ in lot_values
                     ):
@@ -1654,7 +1665,11 @@ async def _reconcile_erp_csv(
             if any(getattr(existing_order, key) != value for key, value in values.items()):
                 if batch is not None:
                     for key, value in values.items():
-                        setattr(existing_order, key, value)
+                        if getattr(existing_order, key) != value:
+                            setattr(existing_order, key, value)
+                        else:
+                            # Every changed order writes the same columns, so the database gets one batch.
+                            flag_modified(existing_order, key)
                     if release is not None:
                         code, released_at = release
                         quality_releases.append(QualityRelease(
@@ -2093,9 +2108,8 @@ async def factory_readiness_report(session: AsyncSession = Depends(get_session))
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
 async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardResponse:
     await factory_import.lock_factory(session)
-    orders = list((await session.scalars(select(WorkOrder))).all())
+    open_orders = list((await session.scalars(open_work_orders())).all())
     resources = list((await session.scalars(select(Resource))).all())
-    open_orders = [order for order in orders if order.status.upper() not in TERMINAL_ORDER_STATUSES]
     total = len(open_orders)
     avg_age = round(sum(order.wip_age_hours for order in open_orders) / max(1, total), 2)
     configured_stages = {resource.stage for resource in resources} | {order.current_stage for order in open_orders}
@@ -2145,7 +2159,7 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
             ))
     active = [order for order in open_orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     due_next = sorted(active, key=lambda order: (order.due_date_hours, order.wo_number))
-    decisions = await build_exceptions(session)
+    decisions = await build_exceptions(session, resources, open_orders)
     return FlowBoardResponse(
         total_wip_orders=total,
         orders_on_hold=total - len(active),
@@ -2202,7 +2216,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     """Return the public IDs and labels needed to configure what-if runs."""
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
-    orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
+    orders = list((await session.scalars(open_work_orders().order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
 
     def order_choice(order: WorkOrder) -> dict:
         return {
@@ -2276,7 +2290,14 @@ async def import_production_events(
 ) -> dict:
     """Append normalized ERP/MES events; identical source events are safe to retry."""
     await factory_import.lock_factory(session, write=True)
-    orders = list((await session.scalars(select(WorkOrder))).all())
+    # Loading every order would hold the write lock for longer as history grows. SQL lower() and casefold()
+    # agree on plain ASCII only (and on "I" only outside Turkish databases, hence replace), so any order
+    # number with other characters is loaded and matched below.
+    named = {event.wo_number.strip().casefold() for event in request.events}
+    orders = list((await session.scalars(select(WorkOrder).where(or_(
+        func.lower(func.replace(WorkOrder.wo_number, "I", "i")).in_([number for number in named if number.isprintable()]),
+        WorkOrder.wo_number.regexp_match("[^ -~]"),
+    )))).all())
     order_by_number = {order.wo_number.casefold(): order for order in orders}
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
     resources = {resource.id: resource for resource in (await session.scalars(select(Resource))).all()}
