@@ -89,7 +89,7 @@ ADMIN_DETAIL_ROUTES = {
 }
 CSV_ROUTES = {"/api/import/erp-csv", "/api/import/erp-csv/preview"}
 LARGE_IMPORT_ROUTES = {
-    *CSV_ROUTES, "/api/import/resources", "/api/import/calendar",
+    *CSV_ROUTES, "/api/import/resources", "/api/import/production-events", "/api/import/calendar",
     "/api/import/calendar/preview", "/api/import/calendar/recurring",
 }
 
