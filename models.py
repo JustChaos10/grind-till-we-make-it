@@ -288,6 +288,8 @@ class ScheduleDispatch(Base):
     released_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     planning_origin: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     manifest: Mapped[dict] = mapped_column(JSON)
+    # len(manifest["operations"]), kept apart so a list need not read the files. NULL: not stored, count the file.
+    operation_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
 
 class ScheduleExecutionEvent(Base):
