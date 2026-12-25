@@ -2287,9 +2287,7 @@ async def import_production_events(
         if part is None:
             raise HTTPException(status_code=409, detail=f"Event {index}: work order '{order.wo_number}' references a missing part master.")
         if order.id not in route_by_order:
-            route_by_order[order.id] = tuple(part.process_route) if part.process_route else tuple(
-                stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
-            )
+            route_by_order[order.id] = tuple(part.process_route or default_route(part.requires_machining))
         if event.stage not in route_by_order[order.id]:
             raise HTTPException(
                 status_code=422,
