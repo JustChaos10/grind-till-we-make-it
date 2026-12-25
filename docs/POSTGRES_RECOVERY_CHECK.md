@@ -23,3 +23,5 @@ Verified on 2026-12-02 with PostgreSQL 16.16. The populated `0001_initial` datab
 Verified on 2026-12-02 with PostgreSQL 16.16. The populated `0001_initial` database upgraded through `0021_continuous_furnace`. All 13 application tables and the revision matched after restore. The next lifecycle event used the correct ID.
 
 Verified on 2026-12-03 with PostgreSQL 16.16. The populated `0001_initial` database upgraded through `0027_debinding_recipe`. All 18 application tables and the revision matched after restore. The next lifecycle event used the correct ID.
+
+Verified on 2026-12-25 with PostgreSQL 18.1. The populated `0001_initial` database upgraded through `0032_runtime_archives`. All 23 application tables and the revision matched after restore. The next lifecycle event used the correct ID.
