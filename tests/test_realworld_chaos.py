@@ -436,7 +436,7 @@ def test_thousand_order_45_machine_scale_is_feasible_and_improves_both_kpis():
 
 def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule():
     part = SimpleNamespace(id="part", tool_id=None, requires_machining=False,
-                           process_route=["Finishing"], alloy_family=ALLOYS[0],
+                           process_route=["Finishing"], alloy_family=ALLOYS[0], sintering_recipe_id="unused",
                            cycle_times_mins={"Finishing": 15})
     resource = next(r for r in make_resources() if r.stage == "Finishing")
     resource.alloy_compatibility = [ALLOYS[0]]
@@ -465,7 +465,7 @@ def test_large_dispatch_uses_requested_objective_to_choose_a_feasible_schedule()
 @pytest.mark.parametrize(("distinct_parts", "setup_minutes"), [(False, 15), (True, 0)])
 def test_simple_schedule_above_300_orders_enters_cp_sat(distinct_parts, setup_minutes):
     part = SimpleNamespace(id="part", tool_id=None, requires_machining=False,
-                           process_route=["Finishing"], alloy_family=ALLOYS[0],
+                           process_route=["Finishing"], alloy_family=ALLOYS[0], sintering_recipe_id="unused",
                            cycle_times_mins={"Finishing": 15})
     alternate = SimpleNamespace(**{**vars(part), "id": "alternate"})
     parts = {item.id: item for item in (part, alternate)}

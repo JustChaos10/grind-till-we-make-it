@@ -15,7 +15,8 @@ from ortools.sat.python import cp_model
 from domain import (
     DEFAULT_PLANNING_GRID, MAX_PLANNING_HOURS, UNSCHEDULABLE_ORDER_STATUSES, ContinuousFurnaceLane,
     OperationResult, OrderSpec, PlanningGrid, continuous_feed, duration_ticks, eligible_resources,
-    continuous_recipe, is_discrete_stage, route_for, stage_plants, transfer_ticks,
+    continuous_recipe, is_discrete_stage, merge_windows, planning_part, planning_resource, route_for, stage_plants,
+    transfer_ticks,
 )
 from schedule_utils import ScheduleResult, calculate_metrics, explain_waits
 from transport_capacity import TransferLeg, TransportLedger, add_joint_transfers
@@ -109,19 +110,7 @@ def _safe_name(value: str) -> str:
 
 def _closed_windows(resource, lock_hours: float, grid: PlanningGrid) -> list[tuple[int, int]]:
     """Merge a resource's work-in-progress lock and calendar closures into disjoint tick windows."""
-    windows = [
-        (grid.blackout_start_tick(float(start)), grid.hours_to_ticks(float(end)))
-        for start, end in getattr(resource, "blackout_windows", None) or []
-    ]
-    if lock_hours > 0:
-        windows.append((0, grid.hours_to_ticks(lock_hours)))
-    merged: list[tuple[int, int]] = []
-    for start, end in sorted(window for window in windows if window[1] > window[0]):
-        if merged and start <= merged[-1][1]:
-            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
-        else:
-            merged.append((start, end))
-    return merged
+    return merge_windows([*grid.closed_ticks(resource), (0, grid.hours_to_ticks(max(0, lock_hours)))])
 
 
 def _first_gap(
@@ -988,6 +977,8 @@ def solve(
     the two plans is returned.
     """
     orders = [order for order in orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
+    resources = [planning_resource(resource, grid) for resource in resources]
+    parts_by_id = {part_id: planning_part(part) for part_id, part in parts_by_id.items()}
     down = down_resource_ids or set()
     available = [
         resource for resource in resources

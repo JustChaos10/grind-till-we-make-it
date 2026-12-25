@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import math
 import re
+from bisect import bisect_right
 from dataclasses import dataclass
 from heapq import heappop, heappush
+from operator import itemgetter
 
 DEFAULT_STAGES = ("Molding", "Debinding", "Sintering", "CNC Machining", "Finishing")
 INSPECTION_STAGE = "Quality Inspection"
@@ -116,6 +118,17 @@ def route_for(order: OrderSpec, requires_machining: bool, process_route=None) ->
     return route[route.index(order.current_stage):]
 
 
+def merge_windows(windows) -> list[tuple[int, int]]:
+    """Join overlapping or touching (start, end) windows, earliest first."""
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(window for window in windows if window[1] > window[0]):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 @dataclass(frozen=True)
 class PlanningGrid:
     step_minutes: int = 15
@@ -153,11 +166,23 @@ class PlanningGrid:
         """The last step that still meets a due hour; rounding up would hide late orders."""
         return math.floor(hour * self.ticks_per_hour + self.tick_tolerance)
 
+    def closed_ticks(self, resource) -> list[tuple[int, int]]:
+        """A resource's closures on this grid, disjoint and earliest first."""
+        return merge_windows(
+            (self.blackout_start_tick(float(start)), self.hours_to_ticks(float(end)))
+            for start, end in getattr(resource, "blackout_windows", None) or []
+        )
+
     def next_open_tick(self, start: int, duration: int, resource) -> int:
-        for blackout_start, blackout_end in sorted(getattr(resource, "blackout_windows", None) or []):
-            if (start < self.hours_to_ticks(blackout_end)
-                    and start + duration > self.blackout_start_tick(blackout_start)):
-                start = self.hours_to_ticks(blackout_end)
+        converted = getattr(resource, "grid", None) is self
+        closed = resource.closed_ticks if converted else self.closed_ticks(resource)
+        if not closed:
+            return start
+        for index in range(bisect_right(closed, start, key=itemgetter(1)), len(closed)):
+            closed_from, closed_until = closed[index]
+            if start + duration <= closed_from:
+                break
+            start = closed_until
         return start
 
 
@@ -183,6 +208,68 @@ def continuous_recipe_allowed(resource, recipe: str | None) -> bool:
     recipes = resource.recipe_compatibility or []
     setup = resource.setup_changeover_mins
     return recipe is not None and recipe in recipes and (setup == 0 if len(recipes) == 1 else 0 < setup <= 60_000)
+
+
+class _PlanningCopy:
+    """A plain copy of a database row: one plan reads these fields millions of times."""
+
+    __slots__ = ()
+
+    def __getattr__(self, name):
+        # Only runs for a field that was not copied. AttributeError would let
+        # getattr(row, name, default) hide it.
+        if name.startswith("__"):
+            raise AttributeError(name)
+        raise TypeError(f"{type(self).__name__} has no field {name}: copy it from the database row first")
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PlanningPart(_PlanningCopy):
+    id: str
+    alloy_family: str
+    sintering_recipe_id: str
+    debinding_recipe_id: str | None
+    cycle_times_mins: dict[str, float]
+    requires_machining: bool
+    process_route: list[str] | None
+    tool_id: str | None
+
+
+@dataclass(frozen=True, slots=True, eq=False)
+class PlanningResource(_PlanningCopy):
+    id: str
+    name: str
+    plant: str | None
+    stage: str
+    status: str
+    capacity_units: int
+    alloy_compatibility: list[str]
+    recipe_compatibility: list[str]
+    setup_changeover_mins: int
+    continuous_feed_mins: int | None
+    blackout_windows: list[list[float]] | None
+    # The closures converted once: a shift calendar has about 40, read for every trial start.
+    grid: PlanningGrid
+    closed_ticks: list[tuple[int, int]]
+
+
+def planning_part(part) -> PlanningPart:
+    return PlanningPart(
+        id=part.id, alloy_family=part.alloy_family, sintering_recipe_id=part.sintering_recipe_id,
+        debinding_recipe_id=getattr(part, "debinding_recipe_id", None), cycle_times_mins=part.cycle_times_mins,
+        requires_machining=part.requires_machining, process_route=getattr(part, "process_route", None),
+        tool_id=part.tool_id,
+    )
+
+
+def planning_resource(resource, grid: PlanningGrid) -> PlanningResource:
+    return PlanningResource(
+        id=resource.id, name=resource.name, plant=resource.plant, stage=resource.stage, status=resource.status,
+        capacity_units=resource.capacity_units, alloy_compatibility=resource.alloy_compatibility,
+        recipe_compatibility=resource.recipe_compatibility, setup_changeover_mins=resource.setup_changeover_mins,
+        continuous_feed_mins=continuous_feed(resource), blackout_windows=getattr(resource, "blackout_windows", None),
+        grid=grid, closed_ticks=grid.closed_ticks(resource),
+    )
 
 
 class ContinuousFurnaceLane:
