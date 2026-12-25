@@ -28,13 +28,23 @@ os.environ.pop("INDOFLOW_SCHEDULE_EXPIRATION_INTERVAL_HOURS", None)
 os.environ.pop("INDOFLOW_ERP_FEED_URL", None)
 os.environ.pop("INDOFLOW_ERP_FEED_TOKEN", None)
 os.environ.pop("INDOFLOW_ERP_SYNC_INTERVAL_MINUTES", None)
+os.environ.pop("INDOFLOW_EARLY_PLANNING", None)
 for prefix in ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS", "INDOFLOW_DISPATCH"):
     os.environ.pop(f"{prefix}_TOKEN", None)
     os.environ.pop(f"{prefix}_SOURCE", None)
 
 from database import engine  # noqa: E402
+from kept_plans import kept_plans  # noqa: E402
 from main import app  # noqa: E402
+from solve_controls import search_turns  # noqa: E402
 app.state.database_path = str(_test_directory / "api.db")
+
+
+@pytest.fixture(autouse=True)
+def forget_kept_plans():
+    """Many tests plan the same seeded factory; none may be answered with a plan from another test."""
+    search_turns.stop_early()
+    kept_plans.clear()
 
 
 @pytest.fixture(scope="session")

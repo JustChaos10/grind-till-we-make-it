@@ -137,6 +137,10 @@ async def test_deterministic_search_needs_a_deadline_for_every_objective(monkeyp
 
 
 def test_deterministic_search_repeats_optimize_and_objective_results(client, monkeypatch):
+    import main
+
+    # Without kept plans, every run has to search again.
+    monkeypatch.setattr(main.kept_plans, "use_snapshot", lambda _snapshot_id: None)
     try:
         assert client.post("/api/seed", params={"profile": "compact"}).status_code == 200
         monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")

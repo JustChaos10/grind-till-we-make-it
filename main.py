@@ -16,6 +16,7 @@ import os
 import re
 import logging
 from collections import Counter, defaultdict
+from functools import partial
 from itertools import islice
 from time import perf_counter
 import uuid
@@ -39,7 +40,7 @@ from domain import (
     ALLOYS, DEFAULT_PLANNING_GRID, INSPECTION_STAGE, MAX_PLANNING_HOURS, ORDER_STATUSES, SEGMENTS, STAGES,
     TERMINAL_ORDER_STATUSES, UNSCHEDULABLE_ORDER_STATUSES, OperationResult, OrderSpec,
     PlanningGrid, continuous_feed, continuous_recipe_allowed, default_route, eligible_resources, factory_code,
-    is_site_stage,
+    is_site_stage, planning_part, planning_resource,
     stage_name, stage_plants, validate_route,
 )
 import factory_import  # noqa: F401 - register metadata before database initialization.
@@ -47,6 +48,7 @@ from erp_feed import MAX_ERP_CSV_BYTES, configured_erp_feed, configured_erp_sync
 from erp_lots import split_lots
 from exception_inbox import ExceptionItem, build_exceptions, router as exception_inbox_router
 from execution_wip import apply_execution_wip, preview_execution_wip
+from kept_plans import Plan, capped_seconds, kept_plans, plan_key
 from planning_insights import adherence, objective_option, promise_summary, release_change
 from factory_validation import FactoryDataError, validate_factory_data
 from factory_readiness import factory_readiness
@@ -70,7 +72,7 @@ from solver import (
     ObjectiveProfile, SchedulingError, exceeds_cp_sat_model_budget, schedule_objective_value,
     solve as run_solver, uses_continuous_furnace,
 )
-from solve_controls import claim_request, check_deadline, request_deadline, solve_pool
+from solve_controls import claim_request, check_deadline, request_deadline, search_turns, solve_pool
 from schedule_expiration import configured_expiration_policy, expire_schedule_batch, expire_scheduled_batch
 from stage_queue_history import QueueVisitImport, import_queue_visits, router as stage_queue_router
 from resource_utilization import UtilizationImport, import_utilization, router as resource_utilization_router
@@ -93,6 +95,8 @@ LOGGED_REJECTIONS = 5
 MAX_OPERATION_PINS = 100
 MAX_FREEZE_OPERATIONS = 3_000
 CP_SAT_PIN_LIMIT = 20
+# A planner may have to wait for the early search that is running, so longer searches are not started early.
+MAX_EARLY_SEARCH_SECONDS = 5
 CYCLE_TIME_COLUMNS = {
     "Molding": "molding_cycle_mins",
     "Debinding": "debinding_cycle_mins",
@@ -113,14 +117,23 @@ def configured_planning_grid() -> PlanningGrid:
 MIN_PRODUCTION_TOKEN_LENGTH = 32
 
 
-def deterministic_search_enabled() -> bool:
-    """INDOFLOW_DETERMINISTIC_SEARCH: every solve returns the same plan for the same inputs."""
-    value = os.getenv("INDOFLOW_DETERMINISTIC_SEARCH", "").strip().lower()
+def _switched_on(name: str) -> bool:
+    value = os.getenv(name, "").strip().lower()
     if value in ("", "0", "false", "no"):
         return False
     if value in ("1", "true", "yes"):
         return True
-    raise RuntimeError("INDOFLOW_DETERMINISTIC_SEARCH must be true or false")
+    raise RuntimeError(f"{name} must be true or false")
+
+
+def deterministic_search_enabled() -> bool:
+    """INDOFLOW_DETERMINISTIC_SEARCH: every solve returns the same plan for the same inputs."""
+    return _switched_on("INDOFLOW_DETERMINISTIC_SEARCH")
+
+
+def early_planning_enabled() -> bool:
+    """INDOFLOW_EARLY_PLANNING: after an optimize, plan the other goals before anyone asks for them."""
+    return _switched_on("INDOFLOW_EARLY_PLANNING")
 
 
 def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
@@ -152,6 +165,7 @@ async def lifespan(_app: FastAPI):
     configured_release_codes()
     configured_planning_grid()
     configured_transport_capacity()
+    early_planning_enabled()
     _check_solve_deadline(*apply_configured_limits())
     if os.getenv("APP_ENV", "development").lower() == "production":
         shared_token = os.getenv("INDOFLOW_ADMIN_TOKEN", "")
@@ -184,6 +198,8 @@ async def lifespan(_app: FastAPI):
     try:
         yield
     finally:
+        search_turns.stop_early()
+        kept_plans.clear()
         for task in tasks:
             task.cancel()
         for task in tasks:
@@ -2637,11 +2653,13 @@ async def optimize(
         record = await claim_request(session, idempotency_key, request_data)
         if record is not None and record.response is not None:
             return record.response
-        response = await _optimize_run(request, session)
+        response, early_searches = await _optimize_run(request, session)
         if record is not None:
             record.response = response
         check_deadline(deadline)
         await session.commit()
+        if early_searches:
+            search_turns.start_early(early_searches)
         return response
 
 
@@ -2738,8 +2756,55 @@ def _validate_pin_source(operations, specs, parts, resources, coverage_hours, gr
         raise HTTPException(status_code=422, detail="The saved pin source extends past the current calendar coverage")
 
 
-async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict:
-    """Save and compare FIFO ERP and optimized CP-SAT schedules."""
+def _goal_searches(snapshot_id, specs, resources, parts, *, time_limit_seconds, grid, calendar_coverage):
+    """Two functions for planning a goal without pins, both through the kept plans.
+
+    ``plan(goal, button)`` answers a click. ``prepare(goal)`` searches before one. Compare goals and
+    Optimize build their searches here, so the same key always stands for the same search.
+    """
+    deterministic = deterministic_search_enabled()
+    transport = _transport_inputs(calendar_coverage)
+    # A search can outlive its request, whose database rows then lose their values. These copies do not.
+    machines = [planning_resource(resource, grid) for resource in resources]
+    part_map = {part.id: planning_part(part) for part in parts}
+    kept_plans.use_snapshot(snapshot_id)
+
+    def key(goal):
+        return plan_key(snapshot_id, goal, time_limit_seconds, grid, deterministic)
+
+    def search(goal):
+        return _timed_schedule(
+            run_solver, specs, machines, part_map, time_limit_seconds=time_limit_seconds, objective_profile=goal,
+            grid=grid, deterministic=deterministic, **transport,
+        )
+
+    def plan(goal, button) -> Plan:
+        found = kept_plans.find_or_solve(key(goal), button, lambda: search(goal))
+        if found.result.metrics.get("search_mode") == "dispatch":
+            # Dispatch only records the limit it was given; it never reads the clock.
+            found.result.metrics["solver_time_limit_seconds"] = time_limit_seconds
+        return found
+
+    def prepare(goal) -> None:
+        kept_plans.prepare(key(goal), lambda: search(goal))
+
+    return plan, prepare
+
+
+def _early_searches(prepare, request: OptimizeRequest, optimized: Plan) -> list:
+    """The goals to plan before anyone asks, if Compare goals would ask for the same searches."""
+    compare_seconds = ObjectiveComparisonRequest.model_fields["time_limit_seconds"].default
+    if (
+        not early_planning_enabled()
+        or capped_seconds(request.time_limit_seconds) != capped_seconds(compare_seconds)
+        or optimized.elapsed_ms > MAX_EARLY_SEARCH_SECONDS * 1_000
+    ):
+        return []
+    return [partial(prepare, goal) for goal in OBJECTIVE_WEIGHTS if goal != request.objective_profile]
+
+
+async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> tuple[dict, list]:
+    """Save and compare FIFO ERP and optimized CP-SAT schedules. Also returns searches worth starting early."""
     grid = configured_planning_grid()
     resources, parts, work_orders = await _load_factory(session)
     calendar_coverage = next((resource.calendar_coverage for resource in resources if resource.calendar_coverage), None)
@@ -2771,22 +2836,27 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     def make_runs():
         if pin_source:
             _validate_pin_source(pin_source, specs, parts, resources, coverage_hours, grid)
-        return (
-            _timed_schedule(run_baseline, specs, resources, part_map, grid=grid),
-            _timed_schedule(
-                run_solver, specs, resources, part_map,
-                time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
-                pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
-                grid=grid, deterministic=deterministic_search_enabled(), **_transport_inputs(calendar_coverage),
-            ),
-        )
+        baseline = _timed_schedule(run_baseline, specs, resources, part_map, grid=grid)
+        if pin_provenance is None:
+            return baseline, plan(request.objective_profile, "optimize")
+        # Pins and freeze windows never read or write the kept plans.
+        return baseline, Plan(*_timed_schedule(
+            run_solver, specs, resources, part_map,
+            time_limit_seconds=request.time_limit_seconds, objective_profile=request.objective_profile,
+            pinned_operations=pins, pin_source_operations=pin_source, calendar_coverage_hours=coverage_hours,
+            grid=grid, deterministic=deterministic_search_enabled(), **_transport_inputs(calendar_coverage),
+        ), solved_at=captured_at)
 
     try:
-        baseline_run, optimized_run = await solve_pool.run(make_runs)
+        if pin_provenance is None:
+            plan, prepare = _goal_searches(
+                input_snapshot_id, specs, resources, parts, time_limit_seconds=request.time_limit_seconds,
+                grid=grid, calendar_coverage=calendar_coverage,
+            )
+        (baseline_result, baseline_ms), optimized = await solve_pool.run(make_runs)
     except (SchedulingError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    baseline_result, baseline_ms = baseline_run
-    optimized_result, optimized_ms = optimized_run
+    optimized_result, optimized_ms = optimized.result, optimized.elapsed_ms
     baseline_validation = _validate_generated_schedule(
         baseline_result, specs, parts, resources, grid=grid, calendar_coverage=calendar_coverage,
     )
@@ -2807,6 +2877,9 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                for pin in pins):
             raise HTTPException(status_code=500, detail="Generated schedule failed independent pin validation")
         optimized_provenance["operation_pins"] = pin_provenance
+    if optimized.reused:
+        # captured_at is this click. The search ran earlier, and solve_elapsed_ms is the time it took then.
+        optimized_provenance.update(reused=True, solved_at=optimized.solved_at)
     if any(order.stage_transfers for order in work_orders):
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
         for provenance in (baseline_provenance, optimized_provenance):
@@ -2840,7 +2913,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
                 _origin_offset_hours(calendar_coverage, released.planning_origin), grid.ticks_to_hours(1),
             ),
         }
-    return {
+    response = {
         "comparison": comparison,
         "gantt": {
             "baseline": _timeline(baseline_result, work_orders, parts, resources),
@@ -2851,6 +2924,7 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
             "optimized": _why_late(optimized_result, work_orders),
         },
     }
+    return response, _early_searches(prepare, request, optimized) if pin_provenance is None else []
 
 
 async def _transport_comparison(result, resources, work_orders, grid, calendar_coverage) -> dict | None:
@@ -2975,7 +3049,7 @@ async def promise_order(request: OrderPromiseRequest, session: AsyncSession = De
 async def compare_objectives(
     request: ObjectiveComparisonRequest, session: AsyncSession = Depends(get_session),
 ) -> dict:
-    """Solve the current inputs once per objective and compare the plans. Saves nothing."""
+    """Compare one plan per objective for the current inputs, searching those not planned yet. Saves nothing."""
     async with request_deadline(session):
         await factory_import.lock_factory(session)
         grid = configured_planning_grid()
@@ -2983,16 +3057,14 @@ async def compare_objectives(
         specs = _order_specs(work_orders)
         part_map = {item.id: item for item in parts}
         calendar_coverage = next((item.calendar_coverage for item in resources if item.calendar_coverage), None)
-        transport = _transport_inputs(calendar_coverage)
-        deterministic = deterministic_search_enabled()
         try:
-            results = await solve_pool.run(lambda: [
-                (profile, run_solver(
-                    specs, resources, part_map, time_limit_seconds=request.time_limit_seconds,
-                    objective_profile=profile, grid=grid, deterministic=deterministic, **transport,
-                ))
-                for profile in OBJECTIVE_WEIGHTS
-            ])
+            plan, _ = _goal_searches(
+                factory_fingerprint(resources, parts, work_orders), specs, resources, parts,
+                time_limit_seconds=request.time_limit_seconds, grid=grid, calendar_coverage=calendar_coverage,
+            )
+            results = await solve_pool.run(
+                lambda: [(profile, plan(profile, "compare").result) for profile in OBJECTIVE_WEIGHTS],
+            )
             reference = await solve_pool.run(lambda: run_baseline(specs, resources, part_map, grid=grid))
         except (SchedulingError, ValueError) as exc:
             raise HTTPException(422, str(exc)) from exc
