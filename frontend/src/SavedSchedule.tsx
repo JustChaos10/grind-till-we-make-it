@@ -16,8 +16,6 @@ import { useLoaded } from './useLoaded'
 
 const MAX_OPERATION_PINS = 100
 const MAX_FREEZE_OPERATIONS = 3000
-/** Above this many operations the table's columns get fixed widths: measuring every cell takes too long. */
-const LONG_PLAN = 1000
 
 export type PlanActions = {
   canReplay: boolean
@@ -314,7 +312,7 @@ function OperationsTable({
         aria-label="Saved schedule operations"
         tabIndex={0}
       >
-        <table className={operations.length > LONG_PLAN ? 'data-table long-plan' : 'data-table'}>
+        <table className="data-table">
           <thead>
             <tr>
               <th scope="col">Work order</th>

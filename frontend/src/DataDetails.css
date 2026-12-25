@@ -165,14 +165,6 @@
   overflow: auto;
   border-bottom: 1px solid var(--line);
 }
-.data-details .long-plan {
-  min-width: 860px;
-  table-layout: fixed;
-}
-.data-details .long-plan :is(th, td) {
-  white-space: normal;
-  overflow-wrap: anywhere;
-}
 .data-details .data-table thead th {
   position: sticky;
   top: 0;
