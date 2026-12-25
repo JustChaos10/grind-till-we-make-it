@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { ChevronDown } from 'lucide-react'
 import { hourNumber } from './format'
 import {
@@ -166,6 +167,16 @@ export function OrderRow({
   const id = 'rush-order-' + row.key
   const suffix = rowSuffix(index)
   const { missing, conflict } = orderProblems(row, rows, orders, planningStep)
+  // One option for every open order: rebuilt when the orders change, not on every keystroke.
+  const options = useMemo(
+    () =>
+      orders.map((order) => (
+        <option key={order.id} value={order.id}>
+          {order.wo_number} · due hour {hourNumber(order.due_date_hours)} · {order.sku_code}
+        </option>
+      )),
+    [orders],
+  )
   const selectionError = missing
     ? 'This work order is no longer available. Choose another option.'
     : conflict
@@ -189,11 +200,7 @@ export function OrderRow({
         >
           <option value="">None</option>
           {missing && <option value={row.order}>Unavailable selection · {row.order}</option>}
-          {orders.map((order) => (
-            <option key={order.id} value={order.id}>
-              {order.wo_number} · due hour {hourNumber(order.due_date_hours)} · {order.sku_code}
-            </option>
-          ))}
+          {options}
         </select>
         <ChevronDown size={15} aria-hidden="true" />
       </div>
