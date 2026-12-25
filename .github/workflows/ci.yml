@@ -28,7 +28,8 @@ jobs:
       - name: Lint
         run: ruff check .
       - name: Test
-        run: python -m pytest -q
+        # One process per runner core. Each has its own database; a file's tests stay together, in order.
+        run: python -m pytest -q -n 4 --dist loadfile
 
   frontend:
     runs-on: ubuntu-latest
