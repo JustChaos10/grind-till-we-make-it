@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { describe, expect, it } from 'vitest'
 import { executiveReportHtml } from './executiveReport'
 import type { OptimizeResponse } from './types'
