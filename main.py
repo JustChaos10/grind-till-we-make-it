@@ -2055,14 +2055,14 @@ async def import_batch_rejections(
 
 @app.get("/api/factory/metadata", dependencies=[Depends(require_api_access)])
 async def factory_metadata(session: AsyncSession = Depends(get_session)) -> dict:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     return await factory_import.dataset_metadata(session)
 
 
 @app.get("/api/factory/readiness", dependencies=[Depends(require_api_access)])
 async def factory_readiness_report(session: AsyncSession = Depends(get_session)) -> dict:
     """Read-only input coverage and consistency review for the current factory snapshot."""
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     resources = list((await session.scalars(select(Resource).order_by(Resource.id))).all())
     parts = list((await session.scalars(select(Part).order_by(Part.sku_code))).all())
     orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.wo_number))).all())
@@ -2072,7 +2072,7 @@ async def factory_readiness_report(session: AsyncSession = Depends(get_session))
 
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
 async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardResponse:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     orders = list((await session.scalars(select(WorkOrder))).all())
     resources = list((await session.scalars(select(Resource))).all())
     open_orders = [order for order in orders if order.status.upper() not in TERMINAL_ORDER_STATUSES]
@@ -2178,7 +2178,7 @@ async def _route_map(session, open_orders, resources, stage_order) -> RouteMap:
 
 @app.get("/api/catalog", dependencies=[Depends(require_api_access)])
 async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     """Return the public IDs and labels needed to configure what-if runs."""
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}

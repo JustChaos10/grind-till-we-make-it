@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
 from domain import is_site_stage, stage_name
-from factory_import import lock_factory
+from factory_import import lock_factory, snapshot_factory
 from models import Part, StageQueueVisit, WorkOrder
 from observed_time import ObservedTime, in_utc
 
@@ -123,7 +123,7 @@ async def stage_queue_history(
     limit: Annotated[int, Query(ge=1, le=100)] = 25,
     session: AsyncSession = Depends(get_session),
 ) -> QueueHistoryPage:
-    await lock_factory(session)
+    await snapshot_factory(session)
     if await session.get(WorkOrder, work_order_id) is None:
         raise HTTPException(404, "Work order not found")
     condition = StageQueueVisit.work_order_id == work_order_id
