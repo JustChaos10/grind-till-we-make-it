@@ -1131,6 +1131,11 @@ def test_production_event_import_validates_references_and_timezone(client):
     invalid_second = {**event, "external_event_id": "evt-invalid-stage", "stage": "Unregistered Stage"}
     invalid_stage = client.post("/api/import/production-events", json={"events": [valid_first, invalid_second]})
     assert invalid_stage.status_code == 422
+    # The part has no route of its own, and the default route has no inspection stage.
+    inspected = {**event, "external_event_id": "evt-inspection", "stage": "Quality Inspection"}
+    unplanned = client.post("/api/import/production-events", json={"events": [inspected]})
+    assert unplanned.status_code == 422, unplanned.text
+    assert "not in the registered route" in unplanned.json()["detail"]
     assert client.get("/api/work-orders/NOT-A-WO/traceability").status_code == 404
     with sqlite3.connect(client.app.state.database_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM production_events").fetchone()[0] == 0
