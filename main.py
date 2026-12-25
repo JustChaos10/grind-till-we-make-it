@@ -88,6 +88,8 @@ ERP_SYNC_LOCK = 449010103323
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
+# The import history keeps every rejected row and its reasons; the log only needs enough to notice the problem.
+LOGGED_REJECTIONS = 5
 MAX_OPERATION_PINS = 100
 MAX_FREEZE_OPERATIONS = 3_000
 CP_SAT_PIN_LIMIT = 20
@@ -1591,7 +1593,7 @@ async def _reconcile_erp_csv(
         if existing_order and existing_order.source_order_number and quantity != existing_order.quantity:
             errors.append("The quantity of a generated lot cannot change")
         if errors:
-            if batch is not None:
+            if batch is not None and len(rejected) < LOGGED_REJECTIONS:
                 logger.warning("ERP CSV row %d rejected for %s: %s", row_number, wo_number or "<missing ID>", "; ".join(errors))
             rejected.append({"row": row_number, "work_order_id": wo_number or None, "errors": errors})
             continue
@@ -1656,6 +1658,8 @@ async def _reconcile_erp_csv(
               "rejected": len(rejected), "rejected_rows": rejected}
     if batch is None:
         return {**result, "preview": True, "accepted": imported}
+    if len(rejected) > LOGGED_REJECTIONS:
+        logger.warning("ERP CSV import %s rejected %d rows in total; see its import history", batch.id, len(rejected))
     finish_batch(session, batch, created, updated, unchanged, rejected)
     if quality_releases:
         await session.flush()
