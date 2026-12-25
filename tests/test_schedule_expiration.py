@@ -5,12 +5,13 @@ import json
 import sqlite3
 
 import pytest
-from sqlalchemy import event, select
+from sqlalchemy import event, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import main
 import schedule_expiration
-from models import Base, PlanDecision, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion
+from models import Base, PlanDecision, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion, SolveRequest
+from solve_controls import EXPIRED_SCHEDULE_RECEIPT
 
 
 @pytest.mark.parametrize("days,interval", [("", "1"), ("30", "8761"), ("30", "٣")])
@@ -189,6 +190,139 @@ def test_expiration_keeps_plans_with_a_recorded_decision(monkeypatch, tmp_path):
             async with sessions() as session:
                 assert list(await session.scalars(select(ScheduleVersion.id))) == ["decided"]
                 assert list(await session.scalars(select(PlanDecision.schedule_version_id))) == ["decided"]
+        finally:
+            await engine.dispose()
+
+    asyncio.run(exercise())
+
+
+@pytest.mark.parametrize("expired_plan", ["baseline", "optimized"])
+def test_retry_of_an_expired_optimize_returns_410(client, monkeypatch, tmp_path, expired_plan):
+    assert client.post("/api/seed").status_code == 200
+    request = {"time_limit_seconds": 0.1}
+    runs = {}
+    for key in ("expiring", "kept"):
+        response = client.post("/api/schedule/optimize", json=request, headers={"Idempotency-Key": key})
+        assert response.status_code == 200, response.text
+        runs[key] = response.json()
+    plan_id = runs["expiring"]["comparison"][expired_plan]["schedule_version_id"]
+
+    token = "a" * 64
+    admins = tmp_path / "admins.json"
+    admins.write_text(json.dumps({"alice": sha256(token.encode()).hexdigest()}), encoding="utf-8")
+    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(admins))
+    monkeypatch.setenv("INDOFLOW_API_TOKEN", "planner-test")
+    monkeypatch.setenv("INDOFLOW_SCHEDULE_EXPIRATION_DAYS", "30")
+    admin = {"Authorization": f"Bearer {token}"}
+    assert client.put(f"/api/schedules/{plan_id}/archive", json={"archived": True}, headers=admin).status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        connection.execute("UPDATE schedule_versions SET archived_at = '2020-01-01 00:00:00' WHERE id = ?", (plan_id,))
+        others = {row[0] for row in connection.execute("SELECT id FROM schedule_versions")} - {plan_id}
+
+    endpoint = "/api/admin/schedule-expiration"
+    cutoff = {"archived_through": "2021-01-01T00:00:00Z"}
+    preview = client.post(endpoint, json=cutoff, headers=admin).json()
+    assert [item["id"] for item in preview["items"]] == [plan_id]
+    applied = client.post(endpoint, json={**cutoff, "preview_token": preview["preview_token"]}, headers=admin)
+    assert applied.status_code == 200, applied.text
+    with sqlite3.connect(client.app.state.database_path) as connection:
+        assert {row[0] for row in connection.execute("SELECT id FROM schedule_versions")} == others
+
+    def retry(key):
+        return client.post("/api/schedule/optimize", json=request,
+                           headers={"Idempotency-Key": key, "Authorization": "Bearer planner-test"})
+
+    assert retry("expiring").status_code == 410
+    assert retry("kept").json() == runs["kept"]
+
+
+def _optimize_receipt(baseline, optimized, pinned_from=None):
+    return {"comparison": {
+        "baseline": {"schedule_version_id": baseline},
+        "optimized": {"schedule_version_id": optimized,
+                      "provenance": {"operation_pins": {"source_schedule_id": pinned_from}}},
+    }}
+
+
+def test_expiration_searches_receipts_before_the_write_lock(monkeypatch, tmp_path):
+    monkeypatch.setattr(schedule_expiration, "BATCH_SIZE", 2)
+    statements = []
+
+    async def exercise():
+        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'receipts.db').as_posix()}")
+        sessions = async_sessionmaker(engine)
+        now = datetime.now(timezone.utc)
+        old = now - timedelta(days=35)
+        receipts = {
+            "expired-baseline": _optimize_receipt("a", "live"),
+            "expired-optimized": _optimize_receipt("live", "b"),
+            "expired-scenario": {"saved_scenario": {"id": "a", "reference_id": "b"}},
+            "expired-reference": {"saved_scenario": {"id": "live", "reference_id": "b"}},
+            "only-pinned-from-expired": _optimize_receipt("live", "live", pinned_from="a"),
+            "restored": _optimize_receipt("restored", "live"),
+            "late": _optimize_receipt("live", "late"),
+            "still-solving": None,
+            "already-expired": EXPIRED_SCHEDULE_RECEIPT,
+        }
+
+        async def saved_receipts():
+            async with sessions() as session:
+                return {row.key_hash: row.response for row in await session.scalars(select(SolveRequest))}
+
+        async def expire():
+            async with sessions() as session:
+                batch = await schedule_expiration.expire_scheduled_batch(session, now - timedelta(days=30), 30)
+            return [item["id"] for item in batch["items"]]
+
+        try:
+            async with engine.begin() as connection:
+                await connection.run_sync(Base.metadata.create_all)
+            async with sessions() as session:
+                session.add_all([
+                    ScheduleVersion(id=name, mode="INDOFLOW_OPTIMIZED", created_at=old,
+                                    archived_at=None if name == "live" else old + timedelta(minutes=minute))
+                    for minute, name in enumerate(("a", "b", "restored", "restored-too", "referenced", "late", "live"))
+                ])
+                session.add_all([SolveRequest(key_hash=key, payload_hash="", response=response)
+                                 for key, response in receipts.items()])
+                await session.commit()
+
+            event.listen(engine.sync_engine, "before_cursor_execute",
+                         lambda _c, _cur, statement, *_: statements.append(statement))
+            assert await expire() == ["a", "b"]
+            locked = statements[statements.index("BEGIN IMMEDIATE"):]
+            touching = [statement for statement in locked if "solve_requests" in statement]
+            assert len(touching) == 1 and "JSON" not in touching[0]
+            expected = {key: EXPIRED_SCHEDULE_RECEIPT if key.startswith("expired-") else response
+                        for key, response in receipts.items()}
+            assert await saved_receipts() == expected
+
+            # Plans restored or referenced between the search and the lock stay. The plan that moves up was
+            # not searched for yet, and its receipt must still expire.
+            new_scenario = {"saved_scenario": {"id": "new-scenario", "reference_id": "referenced"}}
+            lock_factory = schedule_expiration.lock_factory
+
+            async def change_then_lock(session, *, write):
+                async with sessions() as other:
+                    await other.execute(update(ScheduleVersion).where(ScheduleVersion.id.like("restored%"))
+                                        .values(archived_at=None))
+                    other.add_all([
+                        ScheduleVersion(id="new-scenario", mode="SCENARIO", created_at=now,
+                                        provenance={"reference_schedule_version_id": "referenced"}),
+                        SolveRequest(key_hash="new-scenario", payload_hash="", response=new_scenario),
+                    ])
+                    await other.commit()
+                await lock_factory(session, write=write)
+
+            monkeypatch.setattr(schedule_expiration, "lock_factory", change_then_lock)
+            assert await expire() == ["late"]
+            assert await saved_receipts() == {
+                **expected, "late": EXPIRED_SCHEDULE_RECEIPT, "new-scenario": new_scenario,
+            }
+            async with sessions() as session:
+                assert set(await session.scalars(select(ScheduleVersion.id))) == {
+                    "restored", "restored-too", "referenced", "new-scenario", "live",
+                }
         finally:
             await engine.dispose()
 
