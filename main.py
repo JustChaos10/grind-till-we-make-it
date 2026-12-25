@@ -2322,7 +2322,10 @@ async def import_production_events(
                 raise HTTPException(status_code=422, detail=f"Event {index}: unknown resource_id '{event.resource_id}'.")
             if resource.stage != event.stage:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' is not a {event.stage} resource.")
-            plant = stage_plants(order.plant, route_by_order[order.id], order.stage_transfers)[event.stage]
+            # The order holds its present plant and the moves still ahead, so nothing says where a finished stage ran.
+            route = route_by_order[order.id]
+            ahead = route[route.index(order.current_stage):] if order.current_stage in route else route
+            plant = stage_plants(order.plant, ahead, order.stage_transfers).get(event.stage)
             if plant and resource.plant != plant:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' belongs to another plant.")
         if event.quantity is not None and event.quantity > order.quantity:
