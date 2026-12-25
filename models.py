@@ -5,8 +5,13 @@ from __future__ import annotations
 import uuid
 from datetime import datetime, timezone
 
-from sqlalchemy import Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, JSON, String, Text, UniqueConstraint
+from sqlalchemy import (
+    Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, JSON, Select, String, Text, UniqueConstraint,
+    func, select,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
+
+from domain import TERMINAL_ORDER_STATUSES
 
 
 def new_id() -> str:
@@ -94,6 +99,14 @@ class WorkOrder(Base):
     quality_hold_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     locked_resource_id: Mapped[str | None] = mapped_column(String(80), nullable=True)
     locked_until_hour: Mapped[float] = mapped_column(Float, default=0)
+
+
+def open_work_orders() -> Select[tuple[WorkOrder]]:
+    """Select every order that is not finished, held orders included.
+
+    Finished orders are never purged, so a screen about current work must not load them.
+    """
+    return select(WorkOrder).where(func.upper(WorkOrder.status).not_in(sorted(TERMINAL_ORDER_STATUSES)))
 
 
 class WorkOrderLotSplit(Base):

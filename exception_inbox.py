@@ -45,7 +45,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 import factory_import
 from database import get_session
 from domain import INSPECTION_STAGE, TERMINAL_ORDER_STATUSES
-from models import QualityRelease, Resource, WorkOrder
+from models import QualityRelease, Resource, WorkOrder, open_work_orders
 from observed_time import in_utc
 
 router = APIRouter()
@@ -208,10 +208,11 @@ def _sort_key(item: ExceptionItem) -> tuple[int, float, float, str]:
     ), item.id
 
 
-async def build_exceptions(session: AsyncSession, now: datetime | None = None) -> ExceptionsResponse:
+async def build_exceptions(
+    session: AsyncSession, resources: list[Resource], orders: list[WorkOrder], now: datetime | None = None,
+) -> ExceptionsResponse:
+    """Build the inbox from records the caller has read; their order does not matter."""
     now = now or datetime.now(timezone.utc)
-    resources = list((await session.scalars(select(Resource).order_by(Resource.id))).all())
-    orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.id))).all())
     releases = (await session.scalars(select(QualityRelease).where(
         QualityRelease.resulting_status == "AWAITING_TRANSFER",
     ))).all()
@@ -233,4 +234,6 @@ async def build_exceptions(session: AsyncSession, now: datetime | None = None) -
 @router.get("/api/exceptions", response_model=ExceptionsResponse)
 async def exceptions(session: AsyncSession = Depends(get_session)) -> ExceptionsResponse:
     await factory_import.lock_factory(session)
-    return await build_exceptions(session)
+    resources = list((await session.scalars(select(Resource))).all())
+    orders = list((await session.scalars(open_work_orders())).all())
+    return await build_exceptions(session, resources, orders)

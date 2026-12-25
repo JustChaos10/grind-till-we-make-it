@@ -54,7 +54,7 @@ from master_data_changes import ResourceMove, SkuChange, change_master_data
 from models import (
     FactoryMasterChange, FactorySnapshot, Part, PlanDecision, ProductionEvent, QualityInspection, QualityRelease, Resource,
     ScheduleDispatch, ScheduleExecutionEvent,
-    ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder,
+    ScheduleLifecycleEvent, ScheduleVersion, ScheduledOperation, WorkOrder, open_work_orders,
 )
 from plant_transfers import erp_transfers
 from observed_time import ObservedTime, in_utc
@@ -2077,9 +2077,8 @@ async def factory_readiness_report(session: AsyncSession = Depends(get_session))
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
 async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardResponse:
     await factory_import.lock_factory(session)
-    orders = list((await session.scalars(select(WorkOrder))).all())
+    open_orders = list((await session.scalars(open_work_orders())).all())
     resources = list((await session.scalars(select(Resource))).all())
-    open_orders = [order for order in orders if order.status.upper() not in TERMINAL_ORDER_STATUSES]
     total = len(open_orders)
     avg_age = round(sum(order.wip_age_hours for order in open_orders) / max(1, total), 2)
     configured_stages = {resource.stage for resource in resources} | {order.current_stage for order in open_orders}
@@ -2129,7 +2128,7 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
             ))
     active = [order for order in open_orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     due_next = sorted(active, key=lambda order: (order.due_date_hours, order.wo_number))
-    decisions = await build_exceptions(session)
+    decisions = await build_exceptions(session, resources, open_orders)
     return FlowBoardResponse(
         total_wip_orders=total,
         orders_on_hold=total - len(active),
@@ -2186,7 +2185,7 @@ async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
     """Return the public IDs and labels needed to configure what-if runs."""
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
-    orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
+    orders = list((await session.scalars(open_work_orders().order_by(WorkOrder.due_date_hours, WorkOrder.wo_number))).all())
 
     def order_choice(order: WorkOrder) -> dict:
         return {
