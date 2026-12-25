@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+import gzip
 import hashlib
 import hmac
 import json
@@ -92,6 +93,53 @@ LARGE_IMPORT_ROUTES = {
     *CSV_ROUTES, "/api/import/resources", "/api/import/calendar",
     "/api/import/calendar/preview", "/api/import/calendar/recurring",
 }
+
+# The frontend build puts a hash of the content in these names: a new release uses new names.
+HASHED_ASSET = re.compile(r"/assets/[^/]+-[A-Za-z0-9_-]{8}\.(?:js|css|woff2)")
+COMPRESSIBLE_TYPES = {
+    "application/javascript", "application/json", "image/svg+xml",
+    "text/css", "text/csv", "text/html", "text/javascript", "text/plain",
+}
+MIN_COMPRESSED_BYTES = 1000
+
+
+def accepts_gzip(headers: Headers) -> bool:
+    for item in headers.get("accept-encoding", "").split(","):
+        name, _, weight = item.partition(";")
+        if name.strip().lower() == "gzip":
+            return weight.replace(" ", "") not in {"q=0", "q=0.0", "q=0.00", "q=0.000"}
+    return False
+
+
+def compressing(send):
+    """Gzip a successful text answer that states its length. A streamed answer passes through as it comes."""
+    held, parts = None, []
+
+    async def forward(message):
+        nonlocal held
+        if message["type"] == "http.response.start":
+            headers = Headers(raw=message.get("headers", []))
+            length = headers.get("content-length", "")
+            if (message["status"] == 200 and length.isdigit() and int(length) >= MIN_COMPRESSED_BYTES
+                    and headers.get("content-type", "").partition(";")[0].strip().lower() in COMPRESSIBLE_TYPES
+                    and "content-encoding" not in headers):
+                held = message
+                return
+        elif held is not None and message["type"] == "http.response.body":
+            parts.append(message.get("body", b""))
+            if message.get("more_body", False):
+                return
+            body = await run_in_threadpool(gzip.compress, b"".join(parts), 6)
+            start, held = held, None
+            response_headers = MutableHeaders(scope=start)
+            response_headers["Content-Encoding"] = "gzip"
+            response_headers["Content-Length"] = str(len(body))
+            response_headers.add_vary_header("Accept-Encoding")
+            await send(start)
+            message = {"type": "http.response.body", "body": body}
+        await send(message)
+
+    return forward
 
 
 def password_hash(password: str, salt: bytes | None = None) -> str:
@@ -255,7 +303,9 @@ class PlannerWeb:
                 response_headers = MutableHeaders(scope=message)
                 if "x-request-id" not in response_headers:
                     response_headers["X-Request-ID"] = request_id
-                response_headers["Cache-Control"] = "no-store"
+                # Factory data and the page itself are never kept. A hashed build file is the same forever.
+                keep = message["status"] in (200, 304) and HASHED_ASSET.fullmatch(scope["path"])
+                response_headers["Cache-Control"] = "private, max-age=31536000, immutable" if keep else "no-store"
                 response_headers["X-Content-Type-Options"] = "nosniff"
                 response_headers["Referrer-Policy"] = "no-referrer"
                 response_headers["Content-Security-Policy"] = "frame-ancestors 'none'; base-uri 'self'; object-src 'none'"
@@ -327,6 +377,10 @@ class PlannerWeb:
     async def serve_authenticated(self, scope, receive, secure_send, headers, reject, username):
         method, path = scope["method"], scope["path"]
         role = self.roles[username]
+        # Compression can leak a secret when an attacker picks text in the same answer (BREACH). A link on
+        # another page chooses a query string, so those stay plain. A POST needs this origin.
+        if accepts_gzip(headers) and (method == "POST" or (method == "GET" and not scope["query_string"])):
+            secure_send = compressing(secure_send)
         if (method, path) == ("GET", "/api/workspaces"):
             response = JSONResponse({"destinations": self.workspace_links.get(username, ())})
             return await response(scope, receive, secure_send)
@@ -523,12 +577,12 @@ class TenantAPI:
             if 300 <= result.status_code < 400:
                 response = JSONResponse({"detail": "Unexpected factory API response"}, status_code=502)
             else:
+                passed = {"content-type", "content-disposition", "x-request-id", "retry-after"}
+                if "content-encoding" not in result.headers:
+                    passed.add("content-length")  # keeps a complete answer complete, so it can be compressed
                 response = StreamingResponse(
                     result.aiter_bytes(), status_code=result.status_code,
-                    headers={
-                        key: value for key, value in result.headers.items()
-                        if key in {"content-type", "content-disposition", "x-request-id", "retry-after"}
-                    },
+                    headers={key: value for key, value in result.headers.items() if key in passed},
                 )
             await response(scope, receive, send)
         finally:
