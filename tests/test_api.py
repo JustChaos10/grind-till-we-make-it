@@ -1250,6 +1250,18 @@ def test_production_events_follow_planned_transfers_and_reject_extreme_times(cli
     elsewhere = client.post(path, json={"events": [{**event, "external_event_id": "cnc-2", "resource_id": origin}]})
     assert elsewhere.status_code == 422 and "another plant" in elsewhere.json()["detail"]
 
+    # The move is done and its transfer is dropped. Events from before it may still arrive or be sent again.
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute("UPDATE work_orders SET current_stage = 'CNC Machining', plant = 'Plant-B', stage_transfers = NULL "
+                   "WHERE wo_number = ?", (number,))
+        furnace, = db.execute("SELECT id FROM resources WHERE stage = 'Sintering' AND plant = ?", (plant,)).fetchone()
+    late = {**event, "external_event_id": "sintering-1", "stage": "Sintering", "resource_id": furnace}
+    batch = client.post(path, json={"events": [late, {**event, "external_event_id": "cnc-3"}, event]})
+    assert batch.status_code == 200, batch.text
+    assert (batch.json()["accepted_count"], batch.json()["duplicate_count"]) == (2, 1)
+    elsewhere = client.post(path, json={"events": [{**event, "external_event_id": "cnc-4", "resource_id": origin}]})
+    assert elsewhere.status_code == 422 and "another plant" in elsewhere.json()["detail"]
+
     for event_at in ("0001-01-01T00:00:00+05:00", "9999-12-31T23:00:00-05:00", "2026-01-01T00:00:00"):
         response = client.post(path, json={"events": [{**event, "external_event_id": "bad", "event_at": event_at}]})
         assert response.status_code == 422, (event_at, response.text)
