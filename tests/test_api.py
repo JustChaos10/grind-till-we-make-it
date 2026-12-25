@@ -8,8 +8,10 @@ import sqlite3
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from sqlalchemy.event import listen, remove
 
 import main
+from models import WorkOrder
 import seed
 from verify_replay_bundle import verify_bundle
 
@@ -1253,4 +1255,63 @@ def test_production_events_follow_planned_transfers_and_reject_extreme_times(cli
     for event_at in ("0001-01-01T00:00:00+05:00", "9999-12-31T23:00:00-05:00", "2026-01-01T00:00:00"):
         response = client.post(path, json={"events": [{**event, "external_event_id": "bad", "event_at": event_at}]})
         assert response.status_code == 422, (event_at, response.text)
+    assert client.post("/api/seed").status_code == 200
+
+
+def test_production_events_match_orders_in_any_letter_case_and_read_only_those_orders(client):
+    path = "/api/import/production-events"
+    assert client.post("/api/seed").status_code == 200
+    with sqlite3.connect(client.app.state.database_path) as db:
+        rows = db.execute("SELECT id, wo_number, current_stage FROM work_orders ORDER BY id LIMIT 7").fetchall()
+        # Letters where Python casefold() and SQL lower() disagree; the third has an ASCII-only spelling.
+        renamed = {"Stra\u00dfe-1": "STRASSE-1", "\u00c9CLAIR-2": " \u00e9clair-2 ", "\u212aILN-3": "kiln-3"}
+        for (order_id, _, _), number in zip(rows, renamed):
+            db.execute("UPDATE work_orders SET wo_number = ? WHERE id = ?", (number, order_id))
+        # Two orders that differ only by letter case: the one stored last is used.
+        for (order_id, _, _), number in zip(rows[3:5], ("Twin-4", "TWIN-4")):
+            db.execute("UPDATE work_orders SET wo_number = ? WHERE id = ?", (number, order_id))
+        twin = db.execute("SELECT id FROM work_orders WHERE wo_number IN ('Twin-4', 'TWIN-4') ORDER BY rowid").fetchall()[-1][0]
+        order_count = db.execute("SELECT COUNT(*) FROM work_orders").fetchone()[0]
+    stage_of = {order_id: stage for order_id, _, stage in rows}
+    plain = rows[5]
+
+    def event(key, number, order_id):
+        return {
+            "source": "case-mes", "external_event_id": key, "wo_number": number, "stage": stage_of[order_id],
+            "event_type": "STARTED", "event_at": "2026-01-01T00:00:00Z",
+        }
+
+    loaded = []
+
+    def remember(order, _context):
+        loaded.append(order.id)
+
+    listen(WorkOrder, "load", remember)
+    try:
+        # A full batch about one order, in two spellings, with one event repeated inside the batch.
+        batch = [event(f"plain-{index}", (plain[1].lower(), f"  {plain[1]} ")[index % 2], plain[0]) for index in range(199)]
+        accepted = client.post(path, json={"events": [*batch, batch[0]]})
+        assert accepted.status_code == 200, accepted.text
+        assert (accepted.json()["accepted_count"], accepted.json()["duplicate_count"]) == (199, 1)
+        # Only the named order and the three whose numbers SQL cannot compare reliably are read.
+        assert len(loaded) == 4 < order_count
+    finally:
+        remove(WorkOrder, "load", remember)
+
+    expected = {number: order_id for number, (order_id, _, _) in zip(renamed.values(), rows)} | {"twin-4": twin}
+    events = [event(f"letters-{index}", number, order_id) for index, (number, order_id) in enumerate(expected.items())]
+    accepted = client.post(path, json={"events": events})
+    assert accepted.status_code == 200, accepted.text
+    with sqlite3.connect(client.app.state.database_path) as db:
+        saved = dict(db.execute("SELECT external_event_id, work_order_id FROM production_events WHERE source = 'case-mes'"))
+    assert [saved[item["external_event_id"]] for item in events] == list(expected.values())
+    assert client.post(path, json={"events": events}).json()["duplicate_count"] == 4
+
+    changed = client.post(path, json={"events": [{**events[0], "quantity": 1}]})
+    assert (changed.status_code, changed.json()["detail"]) == (
+        409, "Event 1: source 'case-mes' already used external_event_id 'letters-0' with different content.")
+    for number in (" No-Such-Order ", "   ", "WO\x00", "\u00fcnknown"):
+        unknown = client.post(path, json={"events": [batch[0], event("unknown", number, plain[0])]})
+        assert (unknown.status_code, unknown.json()["detail"]) == (422, f"Event 2: unknown wo_number '{number}'.")
+    assert client.post(path, json={"events": [*batch, *batch[:2]]}).status_code == 422
     assert client.post("/api/seed").status_code == 200
