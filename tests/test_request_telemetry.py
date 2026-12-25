@@ -1,7 +1,7 @@
 import logging
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from main import lifespan
@@ -32,6 +32,36 @@ def test_logs_request_id_route_template_and_status(caplog):
     assert missing.headers["x-request-id"] in events[1] and "route=unmatched status=404" in events[1]
     assert "route=/failure status=500" in events[2]
     assert all("private" not in event for event in events)
+
+
+def test_only_failed_health_checks_are_logged(caplog):
+    api = FastAPI()
+    api.add_middleware(RequestTelemetry)
+    healthy = True
+
+    @api.get("/health")
+    def health():
+        if not healthy:
+            raise HTTPException(503)
+
+    with caplog.at_level(logging.INFO, logger="uvicorn.error.indoflow.requests"):
+        with TestClient(api) as client:
+            assert "x-request-id" in client.get("/health").headers
+            healthy = False
+            client.get("/health")
+    events = [r.message for r in caplog.records if r.name == "uvicorn.error.indoflow.requests"]
+    assert len(events) == 1 and "route=/health status=503" in events[0]
+
+    def access_line_kept(path, status):
+        return bool(logging.getLogger("uvicorn.access").filter(logging.LogRecord(
+            "uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+            ("10.0.0.1:1", "GET", path, "1.1", status), None,
+        )))
+
+    kept = [(path, status, access_line_kept(path, status)) for path, status in (
+        ("/health", 200), ("/health/live", 200), ("/health", 503), ("/api/flow-board", 200), ("/healthy", 404),
+    )]
+    assert [line[2] for line in kept] == [False, False, True, True, True], kept
 
 
 @pytest.mark.asyncio
