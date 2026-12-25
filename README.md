@@ -172,9 +172,11 @@ Planners can read the latest records first with `GET /api/resource-utilization?r
 ## Tests and lint
 
 ```powershell
-python -m pytest -q
+python -m pytest -q -n 4 --dist loadfile
 python -m ruff check .
 ```
+
+`-n 4` runs the test files in four processes, each with its own temporary database. Leave both options out to run everything in one process, for example to debug a single test.
 
 ## Production deployment (Render)
 

@@ -44,7 +44,7 @@ You are the frontend/UI/UX engineer for IndoFlow, a manufacturing planning and d
 ## Test and handoff
 
 - Run `npm ci`, `npm run build`, `npm run lint`; run frontend tests once added. Inspect actual rendered pages at 1440×900, 1280×800 and 390×844 where browser tooling permits.
-- If backend dependencies are available, run `python -m pytest -q` and `python -m ruff check .` as non-modifying regression checks. Record command results precisely.
+- If backend dependencies are available, run `python -m pytest -q -n 4 --dist loadfile` and `python -m ruff check .` as non-modifying regression checks. Record command results precisely.
 - Commit only frontend files and frontend documentation unless expressly authorized. Give a clear changelog, screenshot/visual review, test results, known limitations, branch name, and requested API changes in the final handoff.
 
 ## Existing snapshot, not a permanent truth
