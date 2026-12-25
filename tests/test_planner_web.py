@@ -165,6 +165,37 @@ def test_factory_hosts_isolate_records_permissions_and_upstream_credentials(tmp_
         assert calls == [8101, 8102, 8101, 8101]
 
 
+def test_factory_gateway_forwards_the_largest_production_event_batch():
+    import asyncio
+
+    from main import ProductionEventBatch
+    from planner_web import TenantAPI
+
+    reading = {"characteristic": "c" * 120, "measured_value": 10.123456789012345, "unit": "u" * 24,
+               "nominal_value": 10.123456789012345, "lower_limit": 9.123456789012345, "upper_limit": 11.12345678901234}
+    event = {"source": "s" * 80, "wo_number": "w" * 40, "stage": "Finishing", "event_type": "INSPECTION_RECORDED",
+             "event_at": "2026-01-01T00:00:00.000000+00:00", "resource_id": "r" * 80, "lot_id": "l" * 100,
+             "batch_id": "b" * 100, "quantity": 1_000_000, "readings": [reading] * 50}
+    batch = json.dumps({"events": [{**event, "external_event_id": f"{index:0128}"} for index in range(200)]})
+    ProductionEventBatch.model_validate_json(batch)
+    forwarded = []
+
+    def factory_api(request):
+        forwarded.append((request.url.path, request.content.decode()))
+        return httpx.Response(200, json={"accepted_count": 200})
+
+    async def send(path):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(factory_api)) as api:
+            gateway = httpx.ASGITransport(TenantAPI(api, 8101))
+            async with httpx.AsyncClient(transport=gateway, base_url="https://north.test") as web:
+                return await web.post(path, content=batch, headers={"Content-Type": "application/json"})
+
+    accepted = asyncio.run(send("/api/import/production-events"))
+    assert accepted.status_code == 200, accepted.text
+    assert forwarded == [("/api/import/production-events", batch)]
+    assert asyncio.run(send("/api/schedule/optimize")).status_code == 413
+
+
 @pytest.mark.parametrize("links", [
     [], {"unknown": ["https://south.test"]}, {"sam": ["https://unknown.test"]},
     {"sam": ["https://north.test"]}, {"sam": ["https://south.test", "https://south.test"]},
