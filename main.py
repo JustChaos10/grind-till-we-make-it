@@ -88,6 +88,8 @@ ERP_SYNC_LOCK = 449010103323
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
+# One process answers every request, so a large import lets the others run after this many rows.
+IMPORT_TURN_ROWS = 200
 MAX_OPERATION_PINS = 100
 MAX_FREEZE_OPERATIONS = 3_000
 CP_SAT_PIN_LIMIT = 20
@@ -1301,6 +1303,12 @@ async def _reconcile_erp_csv(
     imported = created = updated = unchanged = 0
     rejected = []
     for row_number, raw in enumerate(rows, start=2):
+        if row_number % IMPORT_TURN_ROWS == 0:
+            # Saving in parts matters as much: 10,000 changed orders saved at once also block. The commit
+            # stays at the end, so nobody sees half an import and a failure saves nothing.
+            if batch is not None:
+                await session.flush()
+            await asyncio.sleep(0)
         row = {
             key.strip().casefold(): str(value or "").strip()
             for key, value in raw.items() if key is not None
