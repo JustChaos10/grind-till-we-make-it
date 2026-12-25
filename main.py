@@ -2166,9 +2166,9 @@ async def _route_map(session, open_orders, resources, stage_order) -> RouteMap:
         route = list(part.process_route or default_route(part.requires_machining))
         remaining = route[route.index(order.current_stage):] if order.current_stage in route else []
         locations = stage_plants(order.plant, remaining, order.stage_transfers)
-        for previous, following in zip(remaining, remaining[1:]):
-            if locations[previous] != locations[following]:
-                transfers[(locations[previous], locations[following], following)] += 1
+        for origin, stage in zip([order.plant, *locations.values()], remaining):
+            if origin != locations[stage]:
+                transfers[(origin, locations[stage], stage)] += 1
     plants = sorted({resource.plant for resource in resources if resource.plant} | {plant for plant, _ in cells})
     return RouteMap(
         plants=plants,

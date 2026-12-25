@@ -255,7 +255,7 @@ def _dispatch_orders(
         if hold_ticks > 0:
             unplaced_lots.get(part.sintering_recipe_id, {}).pop(order.id, None)
         ready = 0
-        previous_plant = None
+        previous_plant = order.plant
         for position, (stage, duration, plant) in enumerate(durations[order.id]):
             retained_op = retained_by_operation.get((order.id, stage))
             if retained_op is not None:
@@ -264,7 +264,7 @@ def _dispatch_orders(
                 previous_plant = plant
                 continue
             transfer = (order.stage_transfers or {}).get(stage)
-            if ledger is not None and position > 0 and transfer and previous_plant != plant:
+            if ledger is not None and transfer and previous_plant != plant:
                 # Book the move on the fleet and docks; the stage waits for the delivery.
                 ready = ledger.reserve(
                     previous_plant or "", plant or "", ready, grid.hours_to_ticks(transfer["hours"]),
@@ -698,9 +698,12 @@ def _solve_scale_fallback(
     transport_note = None
     make_ledger = None
     moves = {
-        (durations[order.id][index - 1][2], plant)
-        for order in orders for index, (stage, _, plant) in enumerate(durations[order.id])
-        if index and (order.stage_transfers or {}).get(stage) and durations[order.id][index - 1][2] != plant
+        (origin, plant)
+        for order in orders
+        for origin, (stage, _, plant) in zip(
+            [order.plant, *(plant for _, _, plant in durations[order.id])], durations[order.id],
+        )
+        if (order.stage_transfers or {}).get(stage) and origin != plant
     }
     if transport is not None and moves:
         horizon = MAX_PLANNING_HOURS * grid.ticks_per_hour
@@ -789,16 +792,9 @@ def _solve_scale_fallback(
     metrics["solver_time_limit_seconds"] = max(0.0, time_limit_seconds)
     metrics["solver_wall_time_seconds"] = round(time.perf_counter() - started, 3)
     metrics["objective_value"] = score
-    # Let each route start at zero on unconstrained resources. Operation
-    # durations and transfers between stages still apply to every feasible plan.
-    optimistic_completion = {
-        order.id: durations[order.id][0][1] + sum(
-            duration + transfer_ticks(order, stage, grid)
-            for stage, duration, _ in durations[order.id][1:]
-        )
-        for order in orders
-    }
-    lower_bound = score_candidate(optimistic_completion, _least_furnace_runs(orders, available, parts_by_id, durations))
+    # Let each route start at zero on unconstrained resources. Operation durations
+    # and transfers, the sum in ``work``, still apply to every feasible plan.
+    lower_bound = score_candidate(work, _least_furnace_runs(orders, available, parts_by_id, durations))
     metrics["objective_lower_bound"] = lower_bound
     metrics["optimality_gap_pct"] = 100 * (score - lower_bound) / max(1, score)
     metrics["objective_profile"] = objective_profile
@@ -1261,6 +1257,9 @@ def solve(
     # sintering batch interval.
     for order in orders:
         route = routes[order.id]
+        # A move to the current stage that is still pending starts at hour zero.
+        if arrival := transfer_ticks(order, route[0], grid):
+            model.Add(task_vars[(order.id, route[0])]["start"] >= arrival)
         for previous, following in zip(route, route[1:]):
             model.Add(
                 task_vars[(order.id, following)]["start"]
@@ -1275,17 +1274,18 @@ def solve(
         legs = []
         for order in orders:
             route = routes[order.id]
-            plants = plants_by_order[order.id]
-            for previous, following in zip(route, route[1:]):
-                transfer = (order.stage_transfers or {}).get(following)
-                if not transfer or plants[previous] == plants[following]:
-                    continue
-                legs.append(TransferLeg(
-                    order.wo_number, following, plants[previous] or "", plants[following] or "",
-                    grid.hours_to_ticks(transfer["hours"]),
-                    transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
-                    task_vars[(order.id, previous)]["end"], task_vars[(order.id, following)]["start"],
-                ))
+            origin, ready = order.plant, 0
+            for stage in route:
+                task, plant = task_vars[(order.id, stage)], plants_by_order[order.id][stage]
+                transfer = (order.stage_transfers or {}).get(stage)
+                if transfer and origin != plant:
+                    legs.append(TransferLeg(
+                        order.wo_number, stage, origin or "", plant or "",
+                        grid.hours_to_ticks(transfer["hours"]),
+                        transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
+                        ready, task["start"],
+                    ))
+                origin, ready = plant, task["end"]
         if legs:
             try:
                 joint_trips = add_joint_transfers(model, legs, transport, grid, transport_origin, horizon_ticks)

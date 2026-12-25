@@ -5,16 +5,24 @@ from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 import sqlite3
+from dataclasses import replace
 
 import pytest
+
+import baseline
+import solver
+from domain import DEFAULT_PLANNING_GRID
+from tests.test_seed_profiles import _compact_specs
+from transport_capacity import configured_transport_capacity, plan_capacity, scheduled_trips
+from validator import ScheduleValidationError, validate_schedule_rows
 
 ADMIN = {'Authorization': 'Bearer ' + 'a' * 64}
 INTEGRATION = {'Authorization': 'Bearer ' + 'b' * 64}
 WIP = '/api/admin/execution-wip'
 
 
-def released_schedule(client, monkeypatch, tmp_path, origin='2026-12-03T08:00:00-06:00'):
-    assert client.post('/api/seed').status_code == 200
+def released_schedule(client, monkeypatch, tmp_path, origin='2026-12-03T08:00:00-06:00', profile='standard'):
+    assert client.post('/api/seed', params={'profile': profile}).status_code == 200
     optimized = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
     assert optimized.status_code == 200, optimized.text
     path = tmp_path / 'admins.json'
@@ -179,3 +187,127 @@ def test_elapsed_time_is_counted_on_the_configured_planning_step():
     release = SimpleNamespace(planning_origin=datetime.now(timezone.utc) - timedelta(minutes=14, seconds=30))
     assert asyncio.run(_model_offset_hours(NoCalendar(), release, PlanningGrid(15))) == 0
     assert asyncio.run(_model_offset_hours(NoCalendar(), release, PlanningGrid(1))) == pytest.approx(14 / 60)
+
+
+TRANSPORT = json.dumps({
+    'docks': [{'plant': plant, 'slots': 1} for plant in ('Plant-A', 'Plant-B')],
+    'lanes': [{'origin': 'Plant-A', 'destination': 'Plant-B', 'vehicles': 1,
+               'loading_minutes': 15, 'unloading_minutes': 15}],
+})
+CNC_MOVE = {'CNC Machining': {'plant': 'Plant-B', 'hours': 2.0}}
+
+
+@pytest.fixture
+def cross_plant_release(client, monkeypatch, tmp_path):
+    """The compact demo, released now, and the operations of its order that moves to Plant-B for CNC."""
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', TRANSPORT)
+    dispatch_id, operations = released_schedule(
+        client, monkeypatch, tmp_path, origin=datetime.now(timezone.utc).isoformat(), profile='compact',
+    )
+    monkeypatch.setenv('INDOFLOW_API_TOKEN', 'p' * 40)
+    with sqlite3.connect(client.app.state.database_path) as database:
+        order_id, = database.execute('SELECT id FROM work_orders WHERE stage_transfers IS NOT NULL').fetchone()
+    yield dispatch_id, order_id, {op['stage']: op for op in operations if op['work_order_id'] == order_id}
+    monkeypatch.undo()
+    assert client.post('/api/seed').status_code == 200
+
+
+def apply_wip(client, dispatch_id):
+    preview = client.post(WIP, json={'dispatch_id': dispatch_id}, headers=ADMIN).json()
+    applied = client.post(WIP, json={'dispatch_id': dispatch_id, 'preview_token': preview['preview_token']},
+                          headers=ADMIN)
+    assert applied.status_code == 200, applied.text
+    change, = applied.json()['changes']
+    return change
+
+
+def location(client, order_id):
+    with sqlite3.connect(client.app.state.database_path) as database:
+        plant, transfers = database.execute(
+            'SELECT plant, stage_transfers FROM work_orders WHERE id = ?', (order_id,)).fetchone()
+    return plant, json.loads(transfers) if transfers else None
+
+
+def plan_factory(client, order_id):
+    """Optimize and simulate the factory; return the order's rows in every plan, and the transport check."""
+    planner = {'Authorization': 'Bearer ' + 'p' * 40}
+    optimized = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1}, headers=planner)
+    assert optimized.status_code == 200, optimized.text
+    simulated = client.post('/api/schedule/simulate', json={'time_limit_seconds': 0.1}, headers=planner)
+    assert simulated.status_code == 200, simulated.text
+    plans = [optimized.json()['gantt']['baseline'], optimized.json()['gantt']['optimized']]
+    rows = [{row['stage']: row for row in plan if row['work_order_id'] == order_id} for plan in plans]
+    return rows, optimized.json()['comparison'].get('transport')
+
+
+def test_a_move_to_the_next_stage_stays_pending_and_its_travel_time_counts(client, cross_plant_release):
+    dispatch_id, order_id, operations = cross_plant_release
+    receipt(client, dispatch_id, operations['Sintering'], 'COMPLETED', 'sintered')
+    change = apply_wip(client, dispatch_id)
+    assert change['after']['current_stage'] == 'CNC Machining'
+    assert (change['after']['plant'], change['after']['stage_transfers']) == ('Plant-A', CNC_MOVE)
+    assert location(client, order_id) == ('Plant-A', CNC_MOVE), 'the lot has not left yet'
+
+    (reference, optimized), transport = plan_factory(client, order_id)
+    assert reference['CNC Machining']['plant'] == optimized['CNC Machining']['plant'] == 'Plant-B'
+    assert reference['CNC Machining']['start_hour'] >= 2
+    assert optimized['CNC Machining']['start_hour'] >= 2.5, 'the move also loads and unloads at the docks'
+    assert transport == {'status': 'feasible', 'detail': None, 'trips': 1}
+    assert client.get('/api/flow-board', headers={'Authorization': 'Bearer ' + 'p' * 40}).json()[
+        'route_map']['transfers'] == [
+        {'origin': 'Plant-A', 'destination': 'Plant-B', 'stage': 'CNC Machining', 'orders': 1},
+    ]
+    assert client.post(WIP, json={'dispatch_id': dispatch_id}, headers=ADMIN).json()['unchanged'] == [
+        change['wo_number'],
+    ]
+
+
+def test_work_after_a_move_is_recorded_at_the_destination(client, cross_plant_release):
+    dispatch_id, order_id, operations = cross_plant_release
+    receipt(client, dispatch_id, operations['CNC Machining'], 'IN_PROGRESS', 'cnc-started')
+    change = apply_wip(client, dispatch_id)
+    assert (change['before']['plant'], change['before']['stage_transfers']) == ('Plant-A', CNC_MOVE)
+    assert (change['after']['plant'], change['after']['stage_transfers']) == ('Plant-B', None)
+    assert location(client, order_id) == ('Plant-B', None)
+    rows, _ = plan_factory(client, order_id)
+    for row in rows:
+        assert row['CNC Machining']['resource_id'] == operations['CNC Machining']['resource_id']
+
+    receipt(client, dispatch_id, operations['CNC Machining'], 'COMPLETED', 'cnc-done')
+    assert apply_wip(client, dispatch_id)['after']['current_stage'] == 'Finishing'
+    assert location(client, order_id) == ('Plant-B', None)
+    rows, _ = plan_factory(client, order_id)
+    assert [row['Finishing']['plant'] for row in rows] == ['Plant-B', 'Plant-B']
+
+
+@pytest.mark.parametrize('method', ['cp_sat', 'dispatch', 'reference'])
+@pytest.mark.parametrize('fleet', [False, True])
+def test_every_planner_and_the_validator_count_a_pending_move(monkeypatch, method, fleet):
+    specs, resources, parts = _compact_specs()
+    order = replace(next(spec for spec in specs if spec.stage_transfers), current_stage='CNC Machining')
+    monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', TRANSPORT)
+    transport = configured_transport_capacity() if fleet else None
+    if method == 'reference':
+        plan = baseline.schedule([order], resources, parts)
+    else:
+        if method == 'dispatch':
+            monkeypatch.setattr(solver, 'CP_SAT_MODEL_UNIT_BUDGET', 0)
+        plan = solver.solve([order], resources, parts, time_limit_seconds=1, transport=transport)
+        assert (plan.metrics['solver_status'] == 'HEURISTIC_SCALE_FALLBACK') == (method == 'dispatch')
+        if not fleet:
+            assert plan.metrics['optimality_gap_pct'] == 0, 'the bound counts the travel time too'
+    first = plan.operations[0]
+    assert first.stage == 'CNC Machining'
+    # Two hours of travel; a configured fleet adds 15 minutes at each dock. The reference uses fixed times.
+    assert first.start_hour == (2.5 if fleet and method != 'reference' else 2)
+    validate_schedule_rows(plan.operations, [order], list(parts.values()), resources)
+    trip, = scheduled_trips(plan.operations, resources, [order], DEFAULT_PLANNING_GRID)
+    assert (trip.origin, trip.destination, trip.available) == ('Plant-A', 'Plant-B', 0)
+    if fleet and method != 'reference':
+        assert plan.metrics['transport_trips_modeled'] == 1
+        assert plan_capacity([trip], transport, DEFAULT_PLANNING_GRID)['status'] == 'feasible'
+
+    early = [replace(op, start_hour=op.start_hour - first.start_hour, end_hour=op.end_hour - first.start_hour)
+             for op in plan.operations]
+    with pytest.raises(ScheduleValidationError, match='needs 2.0 hours to transfer to CNC Machining'):
+        validate_schedule_rows(early, [order], list(parts.values()), resources)

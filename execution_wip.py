@@ -14,8 +14,11 @@ confirms it:
 
 Nothing is guessed. Closed orders, quality holds, orders already past the receipted
 stage, stages missing from the route, and locks whose planned end has already passed
-are listed as skipped with their reason and left unchanged. Plants and transfer plans
-stay as recorded, so a pending cross-plant move still counts its travel time.
+are listed as skipped with their reason and left unchanged.
+
+Moves between plants up to the receipted stage are done: the order is recorded at that
+stage's plant and those transfers are dropped. A move to the next stage is still ahead,
+so it stays on the order and planning counts its travel time from model hour zero.
 """
 
 from collections import defaultdict
@@ -25,7 +28,7 @@ import math
 from fastapi import HTTPException
 from sqlalchemy import select
 
-from domain import DEFAULT_PLANNING_GRID, PlanningGrid, default_route
+from domain import DEFAULT_PLANNING_GRID, PlanningGrid, default_route, stage_plants
 from factory_import import parse_timestamp
 from models import FactoryMasterChange, Part, Resource, ScheduleDispatch, ScheduleExecutionEvent, WorkOrder
 from observed_time import in_utc
@@ -33,7 +36,8 @@ from work_order_lot_splits import canonical_digest
 
 AUDIT_KIND = "execution_wip"
 CLOSED_STATUSES = {"COMPLETED", "CANCELLED"}
-TRACKED_FIELDS = ("status", "current_stage", "locked_resource_id", "locked_until_hour", "queue_entered_at")
+TRACKED_FIELDS = ("status", "current_stage", "locked_resource_id", "locked_until_hour", "queue_entered_at",
+                  "plant", "stage_transfers")
 
 
 def _state(order: WorkOrder) -> dict:
@@ -44,6 +48,8 @@ def _state(order: WorkOrder) -> dict:
         "locked_resource_id": order.locked_resource_id,
         "locked_until_hour": order.locked_until_hour,
         "queue_entered_at": in_utc(entered).isoformat() if entered else None,
+        "plant": order.plant,
+        "stage_transfers": order.stage_transfers or None,
     }
 
 
@@ -111,20 +117,25 @@ async def preview_execution_wip(session, dispatch_id: int, grid: PlanningGrid = 
         operation, event = max(active, key=lambda pair: (route.index(pair[0]["stage"]), pair[1].id))
         stage_index = route.index(operation["stage"])
         before = _state(order)
+        located = {
+            "plant": stage_plants(order.plant, route, order.stage_transfers)[operation["stage"]],
+            "stage_transfers": {stage: move for stage, move in (order.stage_transfers or {}).items()
+                                if stage in route[stage_index + 1:]} or None,
+        }
         if event.status == "IN_PROGRESS":
             until = round(operation["end_hour"] - offset, 6)
             if until <= 0:
                 skip(f"The planned end of {operation['stage']} has passed on the current model clock; "
                      "record the remaining time from the MES")
                 continue
-            after = {**before, "status": "IN_PROGRESS", "current_stage": operation["stage"],
+            after = {**before, **located, "status": "IN_PROGRESS", "current_stage": operation["stage"],
                      "locked_resource_id": operation["resource_id"], "locked_until_hour": until}
         elif stage_index + 1 < len(route):
-            after = {**before, "status": "QUEUED", "current_stage": route[stage_index + 1],
+            after = {**before, **located, "status": "QUEUED", "current_stage": route[stage_index + 1],
                      "locked_resource_id": None, "locked_until_hour": 0.0,
                      "queue_entered_at": in_utc(event.occurred_at).isoformat()}
         else:
-            after = {**before, "status": "COMPLETED", "locked_resource_id": None, "locked_until_hour": 0.0}
+            after = {**before, **located, "status": "COMPLETED", "locked_resource_id": None, "locked_until_hour": 0.0}
         if after == before:
             unchanged.append(number)
             continue

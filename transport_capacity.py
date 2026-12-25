@@ -140,8 +140,9 @@ def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[T
     for order_id, route in by_order.items():
         order = cross_plant_orders[order_id]
         route.sort(key=lambda row: (row.start_hour, row.end_hour))
-        for previous, following in zip(route, route[1:]):
-            origin = plant_by_resource.get(previous.resource_id)
+        # The first operation has a move only while the lot still waits at the order's plant.
+        origins = [(order.plant, 0.0), *((plant_by_resource.get(row.resource_id), row.end_hour) for row in route)]
+        for (origin, available), following in zip(origins, route):
             destination = plant_by_resource.get(following.resource_id)
             if not origin or not destination:
                 raise ValueError("A scheduled resource has no plant in the original snapshot")
@@ -152,7 +153,7 @@ def scheduled_trips(operations, resources, orders, grid: PlanningGrid) -> list[T
                 raise ValueError("A saved transfer does not match the scheduled plants")
             trips.append(Trip(
                 order_id, order.wo_number, following.stage, origin, destination,
-                grid.hours_to_ticks(previous.end_hour), grid.blackout_start_tick(following.start_hour),
+                grid.hours_to_ticks(available), grid.blackout_start_tick(following.start_hour),
                 grid.hours_to_ticks(transfer["hours"]),
                 transfer.get("loading_minutes", 0), transfer.get("unloading_minutes", 0),
             ))
@@ -282,7 +283,7 @@ class TransferLeg:
     transit: int
     loading_minutes: int
     unloading_minutes: int
-    previous_end: object
+    previous_end: object  # 0 for a move to the order's current stage that is still pending
     next_start: object
 
 

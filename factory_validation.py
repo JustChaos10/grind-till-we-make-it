@@ -88,7 +88,8 @@ def validate_factory_data(resources, parts, work_orders) -> None:
             )
             stored_transfers = getattr(order, "stage_transfers", None)
             transfers = normalize_transfers(
-                {} if stored_transfers is None else stored_transfers, remaining_route, order.plant, known_plants
+                {} if stored_transfers is None else stored_transfers, remaining_route, order.plant, known_plants,
+                allow_pending=True,
             )
             if transfers and transfers != stored_transfers:
                 raise ValueError("Stage transfers must use registered stage and plant names")
