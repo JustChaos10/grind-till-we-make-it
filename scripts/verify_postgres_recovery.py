@@ -26,9 +26,13 @@ ALL_TABLES = (
     *LEGACY_TABLES, "published_schedules", "stage_queue_visits", "resource_utilization_windows",
     "schedule_lifecycle_events", "factory_snapshots", "quality_releases",
     "quality_inspections", "schedule_dispatches", "schedule_execution_events",
-    "work_order_lot_splits", "work_order_transfer_changes",
+    "work_order_lot_splits", "work_order_transfer_changes", "factory_master_changes",
+    "plan_decisions", "production_events", "runtime_source_files", "runtime_archives",
 )
-TABLE_ORDER = {"solve_requests": "key_hash", "quality_releases": "order_id, import_batch_id"}
+TABLE_ORDER = {
+    "solve_requests": "key_hash", "quality_releases": "order_id, import_batch_id",
+    "runtime_source_files": "sha256", "runtime_archives": "runtime",
+}
 
 
 def run(args, **kwargs):
@@ -125,6 +129,20 @@ async def populate_current(port):
           VALUES ('expired-schedule','2026-11-09 00:00:00+00','expire','expiration',
           '2026-11-01 00:00:00+00','admin-fixture');
         UPDATE parts SET debinding_recipe_id='debinding-recipe' WHERE id='p1';
+        INSERT INTO factory_master_changes (kind,subject_id,actor_id,applied_at,change)
+          VALUES ('resource_move','r1','admin-fixture','2026-11-08 11:45:00+00',
+          '{"before":{"plant":null},"after":{"plant":"plant-a"}}');
+        INSERT INTO plan_decisions (schedule_version_id,decision,reason,actor,decided_at)
+          VALUES ('s2','accepted','fixture reason','planner-fixture','2026-11-08 13:00:00+00');
+        INSERT INTO production_events (id,source,external_event_id,payload_hash,work_order_id,stage,event_type,
+          event_at,received_at,resource_id,quantity,readings)
+          VALUES ('pe1','fixture MES','event-1',repeat('a',64),'w1','Sintering','INSPECTION_RECORDED',
+          '2026-11-08 14:00:00+00','2026-11-08 14:01:00+00','r2',12,
+          '[{"characteristic":"diameter","measured_value":10.02,"unit":"mm"}]');
+        INSERT INTO runtime_source_files (sha256,content) VALUES (repeat('b',64),'VERSION = "fixture"');
+        INSERT INTO runtime_archives (runtime,archive_version,created_at,python,ortools,system,machine,files)
+          VALUES ('sha256:fixture',1,'2026-11-08 14:30:00+00','3.12.0','9.15.6755','Linux','x86_64',
+          json_build_object('solver.py',repeat('b',64)));
         """)
         payload = {
             "resources": [json.loads(await conn.fetchval("SELECT row_to_json(r) FROM resources r WHERE id='r2'"))],
@@ -229,6 +247,8 @@ def main():
             assert (legacy_event["id"], legacy_event["actor_id"]) == (legacy_event_id, None)
             asyncio.run(populate_current(port))
             upgraded = asyncio.run(snapshot(port, "legacy"))
+            empty = [table for table in ALL_TABLES if not upgraded[table]]
+            assert not empty, f"Add fixture rows, or the restore check proves nothing for {empty}"
             assert [row["plant"] for row in upgraded["work_orders"]] == ["plant-a", None]
             assert len(upgraded["import_batches"]) == 2 and len(upgraded["solve_requests"]) == 2
             assert upgraded["import_batches"][1]["actor_id"] == "admin-fixture"
