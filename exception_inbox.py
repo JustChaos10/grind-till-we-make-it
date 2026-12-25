@@ -233,7 +233,7 @@ async def build_exceptions(
 
 @router.get("/api/exceptions", response_model=ExceptionsResponse)
 async def exceptions(session: AsyncSession = Depends(get_session)) -> ExceptionsResponse:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     resources = list((await session.scalars(select(Resource))).all())
     orders = list((await session.scalars(open_work_orders())).all())
     return await build_exceptions(session, resources, orders)

@@ -9,7 +9,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from database import get_session
-from factory_import import lock_factory
+from factory_import import lock_factory, snapshot_factory
 from models import Resource, ResourceUtilizationWindow
 from observed_time import ObservedTime, in_utc
 
@@ -155,7 +155,7 @@ async def resource_utilization(
     limit: Annotated[int, Query(ge=1, le=50)] = 10,
     session: AsyncSession = Depends(get_session),
 ) -> UtilizationPage:
-    await lock_factory(session)
+    await snapshot_factory(session)
     if await session.get(Resource, resource_id) is None:
         raise HTTPException(404, "Resource not found")
     condition = ResourceUtilizationWindow.resource_id == resource_id
