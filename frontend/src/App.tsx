@@ -14,6 +14,7 @@ import {
   X,
   type LucideIcon,
 } from 'lucide-react'
+import { memo, type ReactNode } from 'react'
 import { BoardPage } from './BoardPage'
 import { DataDetails } from './DataDetails'
 import { ExceptionInbox } from './ExceptionInbox'
@@ -64,6 +65,21 @@ const pages: { id: Page; label: string; icon: LucideIcon; purpose: string }[] = 
     purpose: 'to inspect orders, saved schedules and definitions',
   },
 ]
+
+/**
+ * A page stays mounted once opened. While it is hidden it keeps its last drawing, so typing on one
+ * page does not redraw the others; it catches up in the same update that shows it again.
+ */
+const PageSlot = memo(
+  function PageSlot({ active, children }: { active: boolean; children: ReactNode }) {
+    return <div hidden={!active}>{children}</div>
+  },
+  (before, after) => !before.active && !after.active,
+)
+
+// The inbox reads again on Refresh even while hidden, so it is skipped only when nothing it takes
+// has changed.
+const Inbox = memo(ExceptionInbox)
 
 function App() {
   const w = useWorkbench()
@@ -268,40 +284,40 @@ function App() {
             )}
 
             {board && visited.has('board') && (
-              <div hidden={page !== 'board'}>
+              <PageSlot active={page === 'board'}>
                 <BoardPage w={w} board={board} />
-              </div>
+              </PageSlot>
             )}
             {board && visited.has('inbox') && (
               <div hidden={page !== 'inbox'}>
-                <ExceptionInbox
+                <Inbox
                   refreshToken={lastUpdated}
                   canOpenAdmin={access === null || access === 'admin'}
                 />
               </div>
             )}
             {board && visited.has('optimizer') && (
-              <div hidden={page !== 'optimizer'}>
+              <PageSlot active={page === 'optimizer'}>
                 <OptimizerPage w={w} />
-              </div>
+              </PageSlot>
             )}
             {board && visited.has('scenario') && (
-              <div hidden={page !== 'scenario'}>
+              <PageSlot active={page === 'scenario'}>
                 <ScenarioPage w={w} />
-              </div>
+              </PageSlot>
             )}
             {board && visited.has('trace') && (
-              <div hidden={page !== 'trace'}>
+              <PageSlot active={page === 'trace'}>
                 <OrderTrace
                   orders={orders}
                   heldOrders={heldOrders}
                   active={page === 'trace'}
                   refreshKey={lastUpdated?.getTime()}
                 />
-              </div>
+              </PageSlot>
             )}
             {board && visited.has('data') && (
-              <div hidden={page !== 'data'}>
+              <PageSlot active={page === 'data'}>
                 <div className="page-heading">
                   <div>
                     <h1 tabIndex={-1}>Factory data</h1>
@@ -333,7 +349,7 @@ function App() {
                   }
                   onOpenOptimizer={() => navigateTo('optimizer')}
                 />
-              </div>
+              </PageSlot>
             )}
           </div>
           <footer className="page-footer">
