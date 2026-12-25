@@ -241,11 +241,13 @@ from tests.test_furnace_grouping import _random_compact_factory
 
 orders, resources, parts = _random_compact_factory(1)
 solver.DETERMINISTIC_MIN_WALL_SECONDS = 0
+cut_short = 0
 for factor in (0.05, 0.15, 0.25, 0.4, 0.6):
     solver.DETERMINISTIC_WALL_FACTOR = factor
     result = solver.solve(orders, resources, parts, time_limit_seconds=1.8, deterministic=True)
-    assert result.metrics["reproducible"] is False, factor
+    cut_short += not result.metrics["reproducible"]  # A fast machine finishes inside the longer clocks.
     assert result.completion_hours
+assert cut_short, "no search was cut short"
 print("survived")
 """
     finished = subprocess.run(
