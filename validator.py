@@ -255,8 +255,10 @@ def validate_schedule_rows(
                     f"Work order {order.id} stage order violation: "
                     f"{previous.stage} ends at {previous.end_hour}, {following.stage} starts at {following.start_hour}"
                 )
+        # A move to the current stage that is still pending starts at hour zero.
+        for ready, following in zip([0.0, *(op.end_hour for op in ordered)], ordered):
             transfer = grid.ticks_to_hours(transfer_ticks(order, following.stage, grid))
-            if previous.end_hour + transfer > following.start_hour + 1e-9:
+            if transfer and ready + transfer > following.start_hour + 1e-9:
                 raise ScheduleValidationError(
                     f"Work order {order.id} needs {transfer} hours to transfer to {following.stage}"
                 )

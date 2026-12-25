@@ -593,12 +593,16 @@ it('previews and confirms work-in-progress updates from execution receipts', asy
           current_stage: 'Molding',
           locked_resource_id: null,
           locked_until_hour: 0,
+          plant: 'Plant-A',
+          stage_transfers: { Debinding: { plant: 'Plant-B', hours: 2 } },
         },
         after: {
           status: 'QUEUED',
           current_stage: 'Debinding',
           locked_resource_id: null,
           locked_until_hour: 0,
+          plant: 'Plant-A',
+          stage_transfers: { Debinding: { plant: 'Plant-B', hours: 2 } },
         },
       },
     ],
@@ -624,7 +628,7 @@ it('previews and confirms work-in-progress updates from execution receipts', asy
   fireEvent.click(preview)
   expect(
     await screen.findByText(
-      'WO-1: queued at Molding → queued at Debinding (receipt evt-9, completed)',
+      'WO-1: queued at Molding in Plant-A → queued at Debinding in Plant-A, move to Plant-B pending (receipt evt-9, completed)',
     ),
   ).toBeInTheDocument()
   expect(

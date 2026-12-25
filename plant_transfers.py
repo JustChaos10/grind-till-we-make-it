@@ -34,10 +34,12 @@ def configured_transfer_lanes():
     return lanes
 
 
-def normalize_transfers(transfers, remaining_route, plant, known_plants):
+def normalize_transfers(transfers, remaining_route, plant, known_plants, *, allow_pending=False):
+    """Check a transfer plan. ``allow_pending`` accepts a move to the current stage that has not happened yet."""
     if not isinstance(transfers, dict):
         raise ValueError("stage_transfers must be a JSON object")
-    stages = {stage.casefold(): stage for stage in remaining_route[1:]}
+    ahead = remaining_route if allow_pending else remaining_route[1:]
+    stages = {stage.casefold(): stage for stage in ahead}
     plants = {name.casefold(): name for name in known_plants}
     normalized = {}
     for name, transfer in transfers.items():
@@ -62,7 +64,7 @@ def normalize_transfers(transfers, remaining_route, plant, known_plants):
                 if type(value) is not int or not 1 <= value <= MAX_HANDLING_MINUTES:
                     raise ValueError(f"Stage transfer {field} must be a whole number from 1 to {MAX_HANDLING_MINUTES}")
                 normalized[stage][field] = value
-    for stage in remaining_route[1:]:
+    for stage in ahead:
         if stage in normalized:
             destination = normalized[stage]["plant"]
             if destination == plant:
