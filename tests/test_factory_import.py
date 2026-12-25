@@ -712,6 +712,20 @@ def test_concurrent_calendar_batches_are_serialized(tmp_path):
     asyncio.run(run())
 
 
+def test_a_bad_file_logs_a_few_rejected_rows_and_the_total(client, caplog):
+    header = "wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage\n"
+    rows = "".join(f"BAD-{number},IF-AER-001,Plant-A,Aerospace,MIM-17-4PH,0,80,Molding\n" for number in range(12))
+    assert client.post("/api/seed").status_code == 200
+    with caplog.at_level("WARNING", logger="indoflow.import"):
+        result = client.post("/api/import/erp-csv", content=header + rows).json()
+    assert result["rejected"] == 12
+    lines = [record.message for record in caplog.records if record.name == "indoflow.import"]
+    assert [line.split(" rejected")[0] for line in lines[:5]] == [f"ERP CSV row {number}" for number in range(2, 7)]
+    assert lines[5:] == [f"ERP CSV import {result['batch_id']} rejected 12 rows in total; see its import history"]
+    history = client.get(f"/api/import/batches/{result['batch_id']}/rejections").json()
+    assert "quantity must be greater than zero" in str(history) and "BAD-11" in str(history)
+
+
 def test_production_requires_source_timestamp(client, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin")
