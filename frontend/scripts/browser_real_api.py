@@ -5,6 +5,7 @@ Use --historical-db with an approved SQLite snapshot to verify populated workflo
 Use --public-textile-archive with the Zenodo archive to test a public-data adaptation.
 Add --public-rehearsal to open that public workspace for a manual walkthrough.
 Use --synthetic to opt in to the legacy synthetic demo smoke test.
+Add --only and a group name, such as --only pins, to repeat one part of it while you work.
 Requires Python Playwright, Edge, npm dependencies, and the root .venv.
 Starts private API/Vite processes on ephemeral ports. A historical source is opened read-only.
 """
@@ -33,6 +34,8 @@ SCREENSHOTS = FRONTEND / 'docs' / 'screenshots'
 TIMELINE_LABEL = 'Schedule timeline. Use the scroll area to review all resources and hours.'
 SYNTHETIC_PLANNING_ORIGIN = '2026-01-01T00:00:00+00:00'
 SYNTHETIC_CALENDAR_END = '2026-02-01T00:00:00+00:00'
+# The parts of the synthetic check, in the order a full run takes them.
+SYNTHETIC_GROUPS = ('overview', 'scenarios', 'saved-plans', 'named-scenario', 'pins', 'factory-data')
 
 
 def copy_snapshot(source_path, destination_path):
@@ -240,6 +243,15 @@ def check_populated(page, screenshots, outage_resource_id, axe_script, *, public
         method = comparison['comparison']['optimized']['provenance']['method']
         print(f'PASS: all {len(public_orders)} public orders appear once in all four plans; optimizer: {method}')
     return comparison
+
+
+def run_comparison(page):
+    """Run the comparison from the Flow board, for a group that only needs its saved plans."""
+    with page.expect_response(lambda result: result.url.endswith('/api/schedule/optimize'),
+                              timeout=120000) as submitted:
+        page.get_by_role('button', name='Run comparison').click()
+    assert submitted.value.ok, submitted.value.text()
+    return submitted.value.json()
 
 
 def install_synthetic_calendar(api_url):
@@ -1287,6 +1299,8 @@ def main():
     mode.add_argument('--public-textile-archive', type=Path,
                       help='Published Dataset.rar for the public textile browser benchmark.')
     mode.add_argument('--synthetic', action='store_true', help='Opt in to seeding a temporary synthetic demo database.')
+    parser.add_argument('--only', action='append', choices=SYNTHETIC_GROUPS,
+                        help='Run only this part of --synthetic; repeat it for more. A handover needs the full run.')
     parser.add_argument('--outage-resource-id', help='Active resource with a feasible outage, required for --historical-db.')
     parser.add_argument('--screenshots', type=Path, help='Directory for screenshots. Historical mode captures only when supplied.')
     parser.add_argument('--axe-script', type=Path, help='Local axe.min.js for WCAG scans in any mode.')
@@ -1298,6 +1312,8 @@ def main():
                         help='Backend checkout to launch with the local virtual environment.')
     args = parser.parse_args()
     empty_only = not (args.synthetic or args.historical_db or args.public_textile_archive)
+    if args.only and not args.synthetic:
+        parser.error('--only requires --synthetic')
     if args.historical_db:
         if not args.historical_db.is_file():
             parser.error('--historical-db must point to a readable SQLite snapshot')
@@ -1437,20 +1453,32 @@ def main():
                 screenshots = args.screenshots
                 if args.synthetic and screenshots is None:
                     screenshots = SCREENSHOTS
-                comparison = check_populated(
-                    page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders,
-                    select_objective=args.synthetic,
-                )
-                check_schedule_requests(seen, args.outage_resource_id)
-                if args.synthetic:
+                groups = set(args.only or SYNTHETIC_GROUPS)
+                comparison = None
+                if 'overview' in groups:
+                    comparison = check_populated(
+                        page, screenshots, args.outage_resource_id, args.axe_script, public_orders=public_orders,
+                        select_objective=args.synthetic,
+                    )
+                    check_schedule_requests(seen, args.outage_resource_id)
+                elif 'saved-plans' in groups:
+                    comparison = run_comparison(page)
+                if args.synthetic and 'scenarios' in groups:
+                    if 'overview' not in groups:
+                        open_disruption(page)
                     check_timed_outage(page)
                     check_order_override(page)
                     check_combined_scenario(page, args.axe_script)
+                if args.synthetic and 'saved-plans' in groups:
                     check_published_comparison(page, api_url, web_url, allowed, comparison)
                     check_saved_comparison(page, allowed, comparison)
+                if args.synthetic and 'named-scenario' in groups:
                     check_named_scenario(page, allowed)
+                if args.synthetic and 'saved-plans' in groups:
                     check_archived_schedule(page, api_url, web_url, allowed, comparison)
+                if args.synthetic and 'pins' in groups:
                     check_operation_pins(page, database, web_url, allowed)
+                if args.synthetic and 'factory-data' in groups:
                     check_observed_queue_entry(page, api_url, web_url, allowed)
                     check_quality_release(page, api_url, allowed)
                     check_resource_utilization(page, api_url, allowed)
@@ -1469,7 +1497,10 @@ def main():
                 mode_name = 'historical snapshot copy'
             else:
                 mode_name = 'temporary synthetic demo'
-            print(f'PASS: {mode_name}, comparison, timeline keyboard controls, outage and reset scenarios')
+            if args.only:
+                print(f'PASS: {mode_name}, only {", ".join(name for name in SYNTHETIC_GROUPS if name in groups)}')
+            else:
+                print(f'PASS: {mode_name}, comparison, timeline keyboard controls, outage and reset scenarios')
         finally:
             for process in reversed(processes):
                 if process.poll() is None:
