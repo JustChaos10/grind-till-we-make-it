@@ -3172,12 +3172,21 @@ async def record_plan_decision(
     user: Annotated[str | None, Header(alias="X-IndoFlow-User")] = None,
 ) -> dict:
     """Record a planner's decision and reason. The gateway supplies the signed-in name."""
-    version = await session.get(ScheduleVersion, schedule_id)
+    # One save at a time for each plan, so a repeated request sees the first entry.
+    if session.get_bind().dialect.name == "sqlite":
+        await factory_import.lock_factory(session, write=True)
+    version = await session.scalar(select(ScheduleVersion).where(
+        ScheduleVersion.id == schedule_id,
+    ).with_for_update())
     if version is None:
         raise HTTPException(404, "Schedule not found")
     if version.mode not in ("INDOFLOW_OPTIMIZED", "SCENARIO"):
         raise HTTPException(409, "Record decisions on a proposed or scenario plan, not the FIFO reference")
     actor = user if user and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@-]{0,63}", user) else "api-client"
+    # The page sends a decision again when the answer to the first try was lost.
+    latest = await _latest_decision(session, schedule_id)
+    if latest and (latest.decision, latest.reason, latest.actor) == (request.decision, request.reason, actor):
+        return _decision_view(latest)
     row = PlanDecision(
         schedule_version_id=schedule_id, decision=request.decision, reason=request.reason, actor=actor,
         decided_at=datetime.now(timezone.utc),

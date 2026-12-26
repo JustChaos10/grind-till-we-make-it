@@ -387,6 +387,27 @@ it('lists recorded decisions and records a new one with its reason', async () =>
   ).toHaveLength(2)
 })
 
+it('shows a repeated save only once when the server returns the previous entry', async () => {
+  const saved = {
+    id: 1,
+    schedule_version_id: 'plan-1',
+    decision: 'accepted',
+    reason: 'Looks right',
+    actor: 'alex',
+    decided_at: '2026-12-03T10:00:00Z',
+  }
+  vi.mocked(api)
+    .mockResolvedValueOnce({ decisions: [saved] })
+    .mockResolvedValueOnce(saved)
+  render(<PlanDecisions scheduleId="plan-1" canDecide />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Record another decision' }))
+  fireEvent.change(screen.getByLabelText('Reason'), { target: { value: saved.reason } })
+  fireEvent.click(screen.getByRole('radio', { name: 'Accept for release review' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Record decision' }))
+  expect(await screen.findByRole('button', { name: 'Record another decision' })).toBeEnabled()
+  expect(screen.getAllByText(saved.reason)).toHaveLength(1)
+})
+
 it('shows decisions read-only to reviewers', async () => {
   vi.mocked(api).mockResolvedValue({ decisions: [] })
   render(<PlanDecisions scheduleId="plan-1" canDecide={false} />)

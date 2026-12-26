@@ -1,9 +1,13 @@
 """Order promising, objective comparison, plan decisions, release change and plan-versus-actual."""
 
+import asyncio
+import os
+from uuid import uuid4
 from datetime import datetime, timedelta, timezone
 import sqlite3
 from types import SimpleNamespace
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from starlette.responses import JSONResponse
@@ -145,6 +149,79 @@ def test_plan_decisions_record_reason_and_signed_in_name(client, monkeypatch):
     assert client.get(path, headers=reviewer).status_code == 200
     assert client.post(path, json={'decision': 'accepted', 'reason': 'reviewer try'},
                        headers=reviewer).status_code == 403
+
+
+def test_a_repeated_decision_is_saved_once(client):
+    assert client.post('/api/seed').status_code == 200
+    comparison = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1}).json()['comparison']
+    path = f"/api/schedules/{comparison['optimized']['schedule_version_id']}/decisions"
+
+    def decide(decision, reason, name='alex'):
+        response = client.post(path, json={'decision': decision, 'reason': reason},
+                               headers={'X-IndoFlow-User': name})
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first = decide('accepted', 'Approved after review')
+    assert decide('accepted', 'Approved after review') == first
+    assert len(client.get(path).json()['decisions']) == 1
+    decide('accepted', 'Checked again')
+    decide('accepted', 'Checked again', 'sam')
+    decide('rejected', 'Checked again', 'sam')
+    decide('accepted', 'Checked again', 'sam')
+    assert len(client.get(path).json()['decisions']) == 5
+
+
+@pytest.mark.parametrize("backend", ["sqlite"] + (["postgres"] if os.getenv("TEST_POSTGRES_URL") else []))
+def test_concurrent_decisions(client, backend, monkeypatch):
+    """Set TEST_POSTGRES_URL to an asyncpg test database to also run in an isolated schema."""
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+    from database import SessionLocal, get_session
+    from models import Base, ScheduleVersion
+
+    async def exercise(sessions):
+        plan_id = uuid4().hex
+        async with sessions.begin() as session:
+            session.add(ScheduleVersion(id=plan_id, mode="SCENARIO"))
+
+        async def session_for_request():
+            async with sessions() as session:
+                yield session
+
+        monkeypatch.setitem(client.app.dependency_overrides, get_session, session_for_request)
+        path = f"/api/schedules/{plan_id}/decisions"
+        transport = httpx.ASGITransport(app=client.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
+            async def save():
+                response = await api.post(path, json={"decision": "accepted", "reason": "Checked"})
+                assert response.status_code == 201, response.text
+                return response.json()
+
+            first, second = await asyncio.gather(save(), save())
+            assert first == second
+            assert (await api.get(path)).json()["decisions"] == [first]
+
+    async def run():
+        if backend == "sqlite":
+            return await exercise(SessionLocal)
+        schema = "decisions_" + uuid4().hex
+        engine = create_async_engine(os.environ["TEST_POSTGRES_URL"],
+                                     connect_args={"server_settings": {"search_path": schema}})
+        try:
+            async with engine.begin() as conn:
+                await conn.execute(text(f"CREATE SCHEMA {schema}"))
+                await conn.run_sync(Base.metadata.create_all)
+            try:
+                await exercise(async_sessionmaker(engine, expire_on_commit=False))
+            finally:
+                async with engine.begin() as conn:
+                    await conn.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        finally:
+            await engine.dispose()
+
+    client.portal.call(run)
 
 
 def test_gateway_forwards_only_its_own_signed_in_name(tmp_path):
