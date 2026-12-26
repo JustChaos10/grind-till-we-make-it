@@ -143,13 +143,14 @@ def early_planning_enabled() -> bool:
 def _check_solve_deadline(max_solver_seconds: float, _budget: int) -> None:
     """A scenario runs two solves; deterministic ones may take several times the limit.
 
-    With deterministic search everywhere, an objective comparison runs one such solve per objective.
+    With deterministic search everywhere, an objective comparison runs one such solve per objective,
+    and may first wait for an early one.
     """
     try:
         deadline = float(os.getenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", "30"))
     except ValueError as exc:
         raise RuntimeError("INDOFLOW_SOLVE_DEADLINE_SECONDS must be a number of seconds") from exc
-    solves = len(OBJECTIVE_WEIGHTS) if deterministic_search_enabled() else 2
+    solves = len(OBJECTIVE_WEIGHTS) + early_planning_enabled() if deterministic_search_enabled() else 2
     required = solves * deterministic_wall_seconds(max_solver_seconds) + 5
     if deadline < required:
         raise RuntimeError(
@@ -723,7 +724,9 @@ async def approve_schedule_dispatch(
                 capacity = configured_transport_capacity()
                 if capacity is None:
                     raise ValueError("Transport fleet and dock capacity are not configured")
-                transport = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, planning_origin))
+                transport = await solve_pool.run(
+                    lambda: plan_capacity(trips, capacity, grid, planning_origin), wait_for_early=False,
+                )
                 if transport["status"] != "feasible":
                     raise ValueError(transport["detail"])
                 transport_trips = transport["trips"]
@@ -3001,7 +3004,7 @@ async def _transport_comparison(result, resources, work_orders, grid, calendar_c
         origin = factory_import.parse_timestamp(
             calendar_coverage["model_hour_zero"] if calendar_coverage else None, "model_hour_zero",
         )
-        check = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, origin))
+        check = await solve_pool.run(lambda: plan_capacity(trips, capacity, grid, origin), wait_for_early=False)
     except (HTTPException, KeyError, ValueError) as exc:
         # The check could not run (for example a lane without configured capacity); never report it as passed.
         detail = exc.detail if isinstance(exc, HTTPException) else str(exc)

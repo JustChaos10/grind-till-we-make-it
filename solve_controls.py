@@ -56,10 +56,11 @@ class SearchTurns:
         finally:
             self.leave()
 
-    def run_for_person(self, function):
+    def run_for_person(self, function, wait_for_early: bool):
         """Run in a planning slot, after arrive()."""
-        with self._changed:
-            self._changed.wait_for(lambda: not self._searching_early)
+        if wait_for_early:
+            with self._changed:
+                self._changed.wait_for(lambda: not self._searching_early)
         return function()
 
     def start_early(self, searches: list) -> None:
@@ -108,12 +109,13 @@ class SolvePool:
         self._slots = threading.BoundedSemaphore(capacity)
         self._executor = ThreadPoolExecutor(max_workers=capacity, thread_name_prefix="indoflow-solve")
 
-    async def run(self, function):
+    async def run(self, function, *, wait_for_early: bool = True):
+        """A short check passes ``wait_for_early=False``: nobody should wait for a whole search to get it."""
         if not self._slots.acquire(blocking=False):
             raise HTTPException(503, "Solve capacity is busy; retry shortly", headers={"Retry-After": "1"})
         search_turns.arrive()
         try:
-            future = self._executor.submit(search_turns.run_for_person, function)
+            future = self._executor.submit(search_turns.run_for_person, function, wait_for_early)
         except BaseException:
             self._finish()
             raise

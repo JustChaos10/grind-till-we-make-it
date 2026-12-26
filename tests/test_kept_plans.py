@@ -83,22 +83,24 @@ def key_for(snapshot_id="factory", goal="balanced", seconds=1.0, deterministic=F
     return plan_key(snapshot_id, goal, seconds, GRID, deterministic)
 
 
-def a_result(reproducible=False):
+def a_result(reproducible=False, score=10):
     operation = OperationResult("order", "machine", "Molding", 0.0, 1.0)
     return ScheduleResult(
-        "INDOFLOW_OPTIMIZED", [operation], {"reproducible": reproducible, "resource_busy_hours": {"machine": 1.0}},
+        "INDOFLOW_OPTIMIZED", [operation],
+        {"reproducible": reproducible, "objective_value": score, "resource_busy_hours": {"machine": 1.0}},
         ["order"], {"order": 1.0}, {"order": "waited"},
     )
 
 
 class Solve:
-    def __init__(self, reproducible=False):
+    def __init__(self, reproducible=False, scores=()):
         self.runs = 0
         self.reproducible = reproducible
+        self.scores = iter(scores)
 
     def __call__(self):
         self.runs += 1
-        return a_result(self.reproducible), 12.5
+        return a_result(self.reproducible, next(self.scores, 10)), 12.5
 
 
 def store():
@@ -108,12 +110,44 @@ def store():
 
 
 def test_a_plan_that_is_not_repeatable_answers_each_button_once():
-    plans, solve = store(), Solve()
+    plans, solve = store(), Solve(scores=(10, 9))
     assert plans.find_or_solve(key_for(), "optimize", solve).reused is False
     reused = plans.find_or_solve(key_for(), "compare", solve)
     assert (reused.reused, reused.elapsed_ms, solve.runs) == (True, 12.5, 1)
     assert plans.find_or_solve(key_for(), "optimize", solve).reused is False
     assert solve.runs == 2
+
+
+def test_a_new_try_never_gives_a_worse_plan_than_the_kept_one():
+    plans, solve = store(), Solve(scores=(10, 99, 7))
+    scores = [plans.find_or_solve(key_for(), button, solve).result.metrics["objective_value"]
+              for button in ("optimize", "optimize", "compare", "optimize", "compare")]
+    assert solve.runs == 3
+    assert scores == [10, 10, 10, 7, 7]
+
+
+def test_a_plan_found_beside_another_search_is_not_handed_on_later():
+    plans = store()
+    entered, release = threading.Event(), threading.Event()
+
+    def slow():
+        entered.set()
+        assert release.wait(10)
+        return a_result(), 1.0
+
+    with ThreadPoolExecutor(2) as threads:
+        first = threads.submit(plans.find_or_solve, key_for(), "compare", slow)
+        assert entered.wait(10)
+        joined = threads.submit(plans.find_or_solve, key_for(), "optimize", slow)
+        plans.find_or_solve(key_for(goal="due_dates"), "optimize", Solve())
+        repeatable = Solve(reproducible=True)
+        plans.find_or_solve(key_for(goal="throughput"), "optimize", repeatable)
+        release.set()
+        assert not first.result(10).reused and joined.result(10).reused, "who waited for it still gets it"
+    alone = Solve()
+    assert not plans.find_or_solve(key_for(), "optimize", alone).reused
+    assert not plans.find_or_solve(key_for(goal="due_dates"), "compare", alone).reused
+    assert plans.find_or_solve(key_for(goal="throughput"), "compare", repeatable).reused
 
 
 def test_a_plan_prepared_early_answers_both_buttons_once():
@@ -124,7 +158,8 @@ def test_a_plan_prepared_early_answers_both_buttons_once():
     assert plans.find_or_solve(key_for(), "compare", solve).reused
     assert plans.find_or_solve(key_for(), "optimize", solve).reused
     assert solve.runs == 1
-    assert not plans.find_or_solve(key_for(), "optimize", solve).reused
+    plans.find_or_solve(key_for(), "optimize", solve)
+    assert solve.runs == 2
 
 
 def test_a_repeatable_plan_is_reused_every_time():
@@ -253,6 +288,25 @@ async def test_a_planners_search_and_an_early_search_never_overlap():
         pool._executor.shutdown(wait=True)
 
 
+async def test_a_short_check_does_not_wait_for_an_early_search():
+    started, release = threading.Event(), threading.Event()
+
+    def early():
+        started.set()
+        assert release.wait(10)
+
+    pool = SolvePool(1)
+    try:
+        search_turns.start_early([early])
+        assert await asyncio.to_thread(started.wait, 10)
+        assert await asyncio.wait_for(pool.run(lambda: "checked", wait_for_early=False), 5) == "checked"
+        assert not release.is_set()
+    finally:
+        release.set()
+        await asyncio.to_thread(finish_early_planning)
+        pool._executor.shutdown(wait=True)
+
+
 async def test_early_planning_waits_for_a_search_whose_request_was_cut_off():
     entered, release, planned = threading.Event(), threading.Event(), threading.Event()
 
@@ -338,7 +392,15 @@ def test_optimize_saves_exactly_the_plan_from_the_comparison(client, small):
 def test_a_second_optimize_is_a_new_try_unless_the_plan_is_repeatable(client, small):
     first, second = (post(client, OPTIMIZE)["comparison"]["optimized"]["provenance"] for _ in range(2))
     assert small == ["balanced", "balanced"]
-    assert "reused" not in first and "reused" not in second
+    assert "reused" not in first and second["objective_value"] <= first["objective_value"]
+
+
+def test_a_planner_never_saves_a_worse_plan_than_the_one_compared(client, small):
+    option = next(row for row in post(client, COMPARE)["options"] if row["profile"] == "due_dates")
+    scores = [post(client, OPTIMIZE, {"objective_profile": "due_dates"})["comparison"]["optimized"]["provenance"]
+              ["objective_value"] for _ in ("somebody else", "the planner who compared")]
+    assert small.count("due_dates") == 2
+    assert scores[0] == option["objective_value"] >= scores[1]
 
 
 def test_a_second_optimize_reuses_a_repeatable_plan_and_saves_its_own_version(client, large):
@@ -356,13 +418,18 @@ def test_a_second_optimize_reuses_a_repeatable_plan_and_saves_its_own_version(cl
     "UPDATE parts SET cycle_times_mins = json_set(cycle_times_mins, '$.Finishing', 11) "
     "WHERE id = (SELECT MIN(id) FROM parts)",
     "UPDATE resources SET blackout_windows = '[[500, 501]]' WHERE id = 'CNC-1'",
+    "UPDATE resources SET plant = 'Plant-Z' WHERE id = 'CNC-1'",
+    """UPDATE work_orders SET stage_transfers = '{"CNC Machining": {"plant": "Plant-B", "hours": 2.0}}'
+    WHERE id = (SELECT MIN(work_orders.id) FROM work_orders JOIN parts ON parts.id = part_id
+                WHERE requires_machining AND current_stage = 'Molding' AND status = 'QUEUED'
+                AND plant = 'Plant-A' AND locked_resource_id IS NULL)""",
     {"INDOFLOW_PLANNING_STEP_MINUTES": "5"},
     {"INDOFLOW_TRANSPORT_CAPACITY": json.dumps({
         "docks": [{"plant": plant, "slots": 1} for plant in ("Plant-A", "Plant-B")],
         "lanes": [{"origin": "Plant-A", "destination": "Plant-B", "vehicles": 1,
                    "loading_minutes": 15, "unloading_minutes": 15}],
     })},
-], ids=["order", "machine", "part", "calendar", "grid", "transport"])
+], ids=["order", "machine", "part", "calendar", "plant", "transfer", "grid", "transport"])
 def test_any_change_of_the_inputs_searches_again(client, large, monkeypatch, change):
     post(client, OPTIMIZE)
     post(client, OPTIMIZE)
@@ -504,6 +571,15 @@ def test_early_planning_is_skipped_when_it_would_not_help(client, large, monkeyp
                           else (main, "MAX_EARLY_SEARCH_SECONDS")), value)
     post(client, OPTIMIZE, {"time_limit_seconds": 3})
     assert search_turns._early is None and large == ["balanced"]
+
+
+def test_the_deadline_allows_for_an_early_search_before_a_repeatable_comparison(monkeypatch):
+    monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")
+    monkeypatch.setenv("INDOFLOW_SOLVE_DEADLINE_SECONDS", str(5 * solver.deterministic_wall_seconds(1.8) + 5))
+    main._check_solve_deadline(1.8, 0)
+    monkeypatch.setenv("INDOFLOW_EARLY_PLANNING", "true")
+    with pytest.raises(RuntimeError, match="INDOFLOW_SOLVE_DEADLINE_SECONDS must be at least"):
+        main._check_solve_deadline(1.8, 0)
 
 
 async def test_a_shutdown_forgets_the_plans_and_starts_nothing_more():
