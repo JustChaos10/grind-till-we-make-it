@@ -276,17 +276,23 @@ export function useWorkbench() {
     )
     try {
       const request: RequestInit = { signal: controller.signal, cache: 'no-store' }
+      const boardRequest = api<Board>('/api/flow-board', request)
       const [
         b,
         { catalog, access: catalogAccess, hasWorkspaceLinks: canSwitchWorkspace },
         metadata,
       ] = await Promise.all([
-        api<Board>('/api/flow-board', request),
+        boardRequest,
         readCatalog(request),
-        api<FactoryMetadata>('/api/factory/metadata', {
-          ...request,
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
-        }).catch(() => null),
+        // An older API sends no dataset facts with the board, so they are asked for.
+        boardRequest.then(
+          (board) =>
+            board.dataset ??
+            api<FactoryMetadata>('/api/factory/metadata', {
+              ...request,
+              signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3_000)]),
+            }).catch(() => null),
+        ),
       ])
       if (sequence !== refreshSequence.current) return
       snapshotRevision.current += 1
@@ -408,6 +414,11 @@ export function useWorkbench() {
     setPinLoading(true)
     try {
       let rows = savedOperations.current.get(scheduleId)
+      const shown = optimization?.gantt[scheduleTab] ?? []
+      // Rows that carry their saved IDs need no download of the saved run.
+      if (!rows && shown.every((row) => row.operation_id)) {
+        rows = shown.map((row) => ({ ...row, id: row.operation_id! }))
+      }
       if (!rows) {
         const detail = await api<{ operations: Omit<OperationPin, 'scheduleId'>[] }>(
           `/api/schedules/${encodeURIComponent(scheduleId)}`,

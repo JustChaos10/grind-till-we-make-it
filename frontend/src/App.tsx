@@ -85,8 +85,7 @@ const PageSlot = memo(
   (before, after) => !before.active && !after.active && before.busy === after.busy,
 )
 
-// The inbox reads again on Refresh even while hidden, so it is skipped only when nothing it takes
-// has changed.
+// The inbox is told when it is hidden and then reads nothing, so it needs no frozen page slot.
 const Inbox = memo(ExceptionInbox)
 
 function App() {
@@ -300,6 +299,7 @@ function App() {
               <div hidden={page !== 'inbox'}>
                 <Inbox
                   refreshToken={lastUpdated}
+                  active={page === 'inbox'}
                   canOpenAdmin={access === null || access === 'admin'}
                 />
               </div>

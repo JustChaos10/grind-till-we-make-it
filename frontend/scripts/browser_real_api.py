@@ -1284,8 +1284,7 @@ def check_unseeded(browser, web_url, api_url, screenshots, axe_script, system_re
             if action:
                 expect(page.get_by_role('button', name=action, exact=True)).to_be_disabled()
 
-        assert set(requests) == {('GET', '/api/flow-board'), ('GET', '/api/catalog'),
-                                 ('GET', '/api/factory/metadata')}, requests
+        assert set(requests) == {('GET', '/api/flow-board'), ('GET', '/api/catalog')}, requests
         accessibility.detach()
         page.close()
         print(f'PASS: {device} ({width}×{height}), loading, empty screens, keyboard actions, refresh and outage recovery, live regions, forced colors, read-only API')

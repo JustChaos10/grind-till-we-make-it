@@ -232,13 +232,14 @@ async def batch_rejections(session, batch_id, *, offset, limit):
 
 async def dataset_origin(session):
     """Describe known origin without guessing the origin of pre-audit records."""
-    marker = (await session.scalars(select(ImportBatch).where(ImportBatch.source == "demo_seed")
-                                    .order_by(ImportBatch.received_at.desc()).limit(1))).first()
+    # Only the ID: a whole batch row carries its rejected rows.
+    marker_id = await session.scalar(select(ImportBatch.id).where(ImportBatch.source == "demo_seed")
+                                     .order_by(ImportBatch.received_at.desc()).limit(1))
     modified = await session.scalar(select(select(ImportBatch.id).where(
         ImportBatch.source != "demo_seed", (ImportBatch.created + ImportBatch.updated) > 0,
     ).exists()))
-    if marker:
-        return ("mixed" if modified else "synthetic"), marker.id
+    if marker_id is not None:
+        return ("mixed" if modified else "synthetic"), marker_id
     return ("import_activity" if modified else "unknown"), None
 
 

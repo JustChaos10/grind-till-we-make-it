@@ -21,6 +21,25 @@ describe('frontend data states', () => {
     expect(screen.getByText(/not production records or validated machine settings/)).toBeVisible()
   })
 
+  it('takes the dataset facts from the board without a request of their own', async () => {
+    const fetchMock = mockApi()
+    const answer = fetchMock.getMockImplementation()!
+    const dataset = { dataset_type: 'synthetic', dataset_profile: 'compact', seed_safe: true }
+    fetchMock.mockImplementation(async (input) =>
+      String(input).endsWith('/api/flow-board')
+        ? Response.json({ ...emptyBoard, dataset })
+        : answer(input),
+    )
+    render(<App />)
+
+    expect(await screen.findByText('Synthetic demo data · assumed values')).toBeVisible()
+    expect(screen.getByText(/not production records or validated machine settings/)).toBeVisible()
+    expect(fetchMock.mock.calls.map(([input]) => String(input)).sort()).toEqual([
+      '/api/catalog',
+      '/api/flow-board',
+    ])
+  })
+
   it('keeps a populated workspace readable without offering scheduling to a reviewer', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
     const fetchMock = vi.fn(async (input: RequestInfo | URL, _options?: RequestInit) => {
