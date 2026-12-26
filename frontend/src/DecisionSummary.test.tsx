@@ -1,31 +1,11 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { CheckedRules, DecisionSummary, MeasuresTable } from './DecisionSummary'
-import type { Metrics, SolverProvenance, TransportCheck } from './types'
+import type { TransportCheck } from './types'
+import { makeLateOrder, makeMetrics, makeProvenance } from './test/fixtures'
 
-const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
-  late_orders: 12,
-  avg_wip_age_hours: 40,
-  throughput: 30,
-  throughput_horizon_hours: 168,
-  furnace_batch_efficiency_pct: 14,
-  makespan_hours: 124,
-  bottleneck_resource_id: null,
-  resource_busy_hours: {},
-  weighted_tardiness_hours: 1400,
-  ...overrides,
-})
-
-const provenance: SolverProvenance = {
-  method: 'CP_SAT',
-  solver_status: 'FEASIBLE',
-  cp_sat_status: 'FEASIBLE',
-  feasible: true,
-  solve_elapsed_ms: 1800,
-  objective_profile: 'balanced',
-  objective_value: 1000,
-  optimality_gap_pct: 92.6,
-  solver_config: null,
+const metrics = makeMetrics
+const provenance = makeProvenance({
   validation: {
     passed: true,
     validator_version: 2,
@@ -46,7 +26,7 @@ const provenance: SolverProvenance = {
       },
     ],
   },
-}
+})
 
 afterEach(cleanup)
 
@@ -113,15 +93,7 @@ describe('DecisionSummary', () => {
   })
 
   it('says which orders become late, stay late and recover', () => {
-    const late = (wo_number: string, delay_hours: number, priority = 3) => ({
-      work_order_id: wo_number,
-      wo_number,
-      due_date_hours: 40,
-      completion_hours: 40 + delay_hours,
-      delay_hours,
-      priority,
-      explanation: 'Longest wait: 9 h for furnace F-1',
-    })
+    const late = makeLateOrder
     const onFocusOrder = vi.fn()
     render(
       <DecisionSummary

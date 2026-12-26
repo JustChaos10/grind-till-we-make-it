@@ -1,7 +1,5 @@
 import asyncio
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
-import json
 import sqlite3
 
 import pytest
@@ -11,6 +9,8 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 import main
 import schedule_expiration
 from models import Base, PlanDecision, ScheduleDispatch, ScheduleLifecycleEvent, ScheduleVersion
+from tests.helpers import lifespan_database
+from tests.helpers import use_named_admins
 
 
 @pytest.mark.parametrize("days,interval", [("", "1"), ("30", "8761"), ("30", "٣")])
@@ -31,25 +31,9 @@ def test_automatic_expiration_requires_opt_in_and_preserves_protected_history(mo
     monkeypatch.setattr(schedule_expiration, "BATCH_SIZE", 1)
 
     async def exercise():
-        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'expiration.db').as_posix()}")
-        sessions = async_sessionmaker(engine)
-        monkeypatch.setattr(main, "SessionLocal", sessions)
-
-        async def init_db():
-            async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
-
-        monkeypatch.setattr(main, "init_db", init_db)
-        finished = asyncio.Event()
-        expire_batch = main.expire_scheduled_batch
-
-        async def expire_then_signal(*args):
-            result = await expire_batch(*args)
-            if not result["has_more"]:
-                finished.set()
-            return result
-
-        monkeypatch.setattr(main, "expire_scheduled_batch", expire_then_signal)
+        engine, sessions, init_db, finished = lifespan_database(
+            monkeypatch, tmp_path / "expiration.db", "expire_scheduled_batch",
+        )
         try:
             await init_db()
             now = datetime.now(timezone.utc)
@@ -107,9 +91,7 @@ def test_expiration_protects_references_and_preserves_named_audit(client, monkey
     endpoint = '/api/admin/schedule-expiration'
     cutoff = {'archived_through': '2021-01-01T00:00:00Z'}
     token = 'a' * 64
-    admins = tmp_path / 'admins.json'
-    admins.write_text(json.dumps({'alice': sha256(token.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(admins))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner-test')
     planner_headers = {'Authorization': 'Bearer planner-test'}
     admin = {'Authorization': f'Bearer {token}'}

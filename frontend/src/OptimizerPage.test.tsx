@@ -1,7 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { emptyBoard, mockApi, makeCatalog, makeSimulation, makeOperations } from './test/fixtures'
+import { emptyBoard, mockApi, makeCatalog, makeOperations, stubFactory } from './test/fixtures'
+import type { Operation } from './workbench'
 
 afterEach(() => {
   cleanup()
@@ -11,11 +12,86 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
+/** Answers a run that can be pinned; `gate` holds back the saved steps of the first plan. */
+function stubPinRun(operation: Operation, gate?: Promise<void>) {
+  const metrics = {
+    late_orders: 0,
+    avg_wip_age_hours: 10,
+    throughput: 1,
+    throughput_horizon_hours: 168,
+    furnace_batch_efficiency_pct: 0,
+    makespan_hours: 1,
+    bottleneck_resource_id: null,
+    resource_busy_hours: {},
+    weighted_tardiness_hours: 0,
+  }
+  const optimizeBodies: string[] = []
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path.endsWith('/api/schedule/optimize')) optimizeBodies.push(String(init?.body))
+    if (path.endsWith('/api/schedules/proposed-1')) await gate
+    const body = path.endsWith('/api/flow-board')
+      ? { ...emptyBoard, total_wip_orders: 1 }
+      : path.endsWith('/api/catalog')
+        ? makeCatalog()
+        : path.endsWith('/api/schedule/optimize')
+          ? {
+              comparison: {
+                baseline: { ...metrics, schedule_version_id: 'baseline-1' },
+                optimized: {
+                  ...metrics,
+                  schedule_version_id: `proposed-${optimizeBodies.length}`,
+                },
+                delta: {
+                  late_orders: 0,
+                  avg_wip_age_hours: 0,
+                  throughput: 0,
+                  furnace_batch_efficiency_pct: 0,
+                },
+              },
+              gantt: { baseline: [operation], optimized: [operation] },
+              why_late: { baseline: [], optimized: [] },
+            }
+          : path.endsWith('/api/schedules/proposed-1')
+            ? {
+                operations: [
+                  {
+                    id: 'saved-op-7',
+                    work_order_id: operation.work_order_id,
+                    resource_id: operation.resource_id,
+                    stage: operation.stage,
+                    start_hour: operation.start_hour,
+                    end_hour: operation.end_hour,
+                    batch_id: null,
+                    modeled_wait_hours: 0,
+                  },
+                ],
+              }
+            : { message: 'ok' }
+    return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return { fetchMock, optimizeBodies }
+}
+
+/** Runs a comparison and pins the first operation of the proposed plan. */
+async function runAndPin() {
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Production flow overview' })
+  fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
+  await screen.findByRole('region', { name: 'Decision summary' })
+  fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
+  fireEvent.click(
+    await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
+  )
+}
+
 describe('schedule optimizer page', () => {
   it('explains why optimization is unavailable and returns to the board when there are no work orders', async () => {
     const fetchMock = mockApi()
     render(<App />)
     await screen.findByRole('heading', { name: 'No open work orders' })
+    expect(screen.getByRole('button', { name: 'Run comparison' })).toBeDisabled()
     fireEvent.click(screen.getByRole('button', { name: 'Schedule optimizer' }))
 
     expect(screen.getByRole('heading', { name: 'No work orders to schedule' })).toBeInTheDocument()
@@ -50,20 +126,7 @@ describe('schedule optimizer page', () => {
       gantt: { baseline: [], optimized: [] },
       why_late: { baseline: [], optimized: [] },
     }
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input)
-        const body = path.endsWith('/api/flow-board')
-          ? { ...emptyBoard, total_wip_orders: 1 }
-          : path.endsWith('/api/catalog')
-            ? makeCatalog()
-            : path.endsWith('/api/schedule/optimize')
-              ? comparison
-              : makeSimulation()
-        return Response.json(body)
-      }),
-    )
+    stubFactory({ optimize: () => Response.json(comparison) })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
@@ -100,15 +163,9 @@ describe('schedule optimizer page', () => {
   })
 
   it('reuses the optimization key after a failed request and starts a new key on request', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, _options?: RequestInit) => {
-      const path = String(input)
-      if (path.endsWith('/api/schedule/optimize'))
-        return Response.json({ detail: 'Try again' }, { status: 503 })
-      return Response.json(
-        path.endsWith('/api/flow-board') ? { ...emptyBoard, total_wip_orders: 1 } : makeCatalog(),
-      )
+    const fetchMock = stubFactory({
+      optimize: () => Response.json({ detail: 'Try again' }, { status: 503 }),
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
@@ -157,67 +214,10 @@ describe('schedule optimizer page', () => {
     ['from the saved run when an older answer has none', undefined, 1],
   ])('pins an operation and sends its saved ID %s', async (_, rowId, downloads) => {
     const operation = { ...makeOperations(1)[0], operation_id: rowId }
-    const metrics = {
-      late_orders: 0,
-      avg_wip_age_hours: 10,
-      throughput: 1,
-      throughput_horizon_hours: 168,
-      furnace_batch_efficiency_pct: 0,
-      makespan_hours: 1,
-      bottleneck_resource_id: null,
-      resource_busy_hours: {},
-      weighted_tardiness_hours: 0,
-    }
-    const optimizeBodies: string[] = []
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input)
-      if (path.endsWith('/api/schedule/optimize')) optimizeBodies.push(String(init?.body))
-      const body = path.endsWith('/api/flow-board')
-        ? { ...emptyBoard, total_wip_orders: 1 }
-        : path.endsWith('/api/catalog')
-          ? makeCatalog()
-          : path.endsWith('/api/schedule/optimize')
-            ? {
-                comparison: {
-                  baseline: { ...metrics, schedule_version_id: 'baseline-1' },
-                  optimized: { ...metrics, schedule_version_id: 'proposed-1' },
-                  delta: {
-                    late_orders: 0,
-                    avg_wip_age_hours: 0,
-                    throughput: 0,
-                    furnace_batch_efficiency_pct: 0,
-                  },
-                },
-                gantt: { baseline: [operation], optimized: [operation] },
-                why_late: { baseline: [], optimized: [] },
-              }
-            : path.endsWith('/api/schedules/proposed-1')
-              ? {
-                  operations: [
-                    {
-                      id: 'saved-op-7',
-                      work_order_id: operation.work_order_id,
-                      resource_id: operation.resource_id,
-                      stage: operation.stage,
-                      start_hour: operation.start_hour,
-                      end_hour: operation.end_hour,
-                      batch_id: null,
-                      modeled_wait_hours: 0,
-                    },
-                  ],
-                }
-              : { message: 'ok' }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    render(<App />)
-    await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
-    await screen.findByRole('region', { name: 'Decision summary' })
-    fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
-    )
+    const { fetchMock, optimizeBodies } = stubPinRun(operation)
+
+    await runAndPin()
+
     expect(
       await screen.findByText('Pinned. The next optimization keeps this machine and time.'),
     ).toBeTruthy()
@@ -232,75 +232,14 @@ describe('schedule optimizer page', () => {
 
   it('drops a timeline pin when the shown run changes while the saved run loads', async () => {
     const operation = makeOperations(1)[0]
-    const metrics = {
-      late_orders: 0,
-      avg_wip_age_hours: 10,
-      throughput: 1,
-      throughput_horizon_hours: 168,
-      furnace_batch_efficiency_pct: 0,
-      makespan_hours: 1,
-      bottleneck_resource_id: null,
-      resource_busy_hours: {},
-      weighted_tardiness_hours: 0,
-    }
-    const optimizeBodies: string[] = []
     let openGate: () => void = () => {}
     const detailGate = new Promise<void>((resolve) => {
       openGate = resolve
     })
-    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-      const path = String(input)
-      if (path.endsWith('/api/schedule/optimize')) optimizeBodies.push(String(init?.body))
-      if (path.endsWith('/api/schedules/proposed-1')) await detailGate
-      const body = path.endsWith('/api/flow-board')
-        ? { ...emptyBoard, total_wip_orders: 1 }
-        : path.endsWith('/api/catalog')
-          ? makeCatalog()
-          : path.endsWith('/api/schedule/optimize')
-            ? {
-                comparison: {
-                  baseline: { ...metrics, schedule_version_id: 'baseline-1' },
-                  optimized: {
-                    ...metrics,
-                    schedule_version_id: `proposed-${optimizeBodies.length}`,
-                  },
-                  delta: {
-                    late_orders: 0,
-                    avg_wip_age_hours: 0,
-                    throughput: 0,
-                    furnace_batch_efficiency_pct: 0,
-                  },
-                },
-                gantt: { baseline: [operation], optimized: [operation] },
-                why_late: { baseline: [], optimized: [] },
-              }
-            : path.endsWith('/api/schedules/proposed-1')
-              ? {
-                  operations: [
-                    {
-                      id: 'saved-op-7',
-                      work_order_id: operation.work_order_id,
-                      resource_id: operation.resource_id,
-                      stage: operation.stage,
-                      start_hour: operation.start_hour,
-                      end_hour: operation.end_hour,
-                      batch_id: null,
-                      modeled_wait_hours: 0,
-                    },
-                  ],
-                }
-              : { message: 'ok' }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
-    })
-    vi.stubGlobal('fetch', fetchMock)
-    render(<App />)
-    await screen.findByRole('heading', { name: 'Production flow overview' })
-    fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
-    await screen.findByRole('region', { name: 'Decision summary' })
-    fireEvent.click(screen.getAllByRole('button', { name: /WO-001/ })[0])
-    fireEvent.click(
-      await screen.findByRole('button', { name: 'Pin this machine and time for the next run' }),
-    )
+    const { optimizeBodies } = stubPinRun(operation, detailGate)
+
+    await runAndPin()
+
     // A second run replaces the shown plan before the first plan's saved steps arrive.
     fireEvent.click(screen.getByRole('button', { name: /^Run optimization$/ }))
     expect(await screen.findByText(/proposed-2/)).toBeInTheDocument()

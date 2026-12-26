@@ -1,4 +1,5 @@
 import { vi } from 'vitest'
+import type { LateOrder, Metrics, SolverProvenance } from '../types'
 import type { Operation } from '../workbench'
 
 export const emptyBoard = {
@@ -19,6 +20,33 @@ export function mockApi(datasetType = 'empty', seedSafe = true, datasetProfile?:
           ? { dataset_type: datasetType, dataset_profile: datasetProfile, seed_safe: seedSafe }
           : { message: 'Synthetic demo data loaded' }
     return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+  })
+  vi.stubGlobal('fetch', fetchMock)
+  return fetchMock
+}
+
+type Reply = (init?: RequestInit) => Response | Promise<Response>
+
+/** A factory with one open order. A test names only the answers it cares about. */
+export function stubFactory({
+  board = { ...emptyBoard, total_wip_orders: 1 },
+  catalog = makeCatalog(),
+  simulate = () => Response.json(makeSimulation()),
+  optimize,
+}: {
+  board?: object
+  catalog?: object | (() => object)
+  simulate?: Reply
+  optimize?: Reply
+} = {}) {
+  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = String(input)
+    if (path.endsWith('/api/flow-board')) return Response.json(board)
+    if (path.endsWith('/api/catalog'))
+      return Response.json(typeof catalog === 'function' ? catalog() : catalog)
+    if (path.endsWith('/api/schedule/simulate')) return simulate(init)
+    if (optimize && path.endsWith('/api/schedule/optimize')) return optimize(init)
+    return Response.json({ message: 'ok' })
   })
   vi.stubGlobal('fetch', fetchMock)
   return fetchMock
@@ -46,6 +74,48 @@ export function makeCatalog() {
         priority: 2,
       },
     ],
+  }
+}
+
+export function makeMetrics(overrides: Partial<Metrics> = {}): Metrics {
+  return {
+    late_orders: 12,
+    avg_wip_age_hours: 40,
+    throughput: 30,
+    throughput_horizon_hours: 168,
+    furnace_batch_efficiency_pct: 14,
+    makespan_hours: 124,
+    bottleneck_resource_id: null,
+    resource_busy_hours: {},
+    weighted_tardiness_hours: 1400,
+    ...overrides,
+  }
+}
+
+export function makeProvenance(overrides: Partial<SolverProvenance> = {}): SolverProvenance {
+  return {
+    method: 'CP_SAT',
+    solver_status: 'FEASIBLE',
+    cp_sat_status: 'FEASIBLE',
+    feasible: true,
+    solve_elapsed_ms: 1800,
+    objective_profile: 'balanced',
+    objective_value: 1000,
+    optimality_gap_pct: 92.6,
+    solver_config: null,
+    ...overrides,
+  }
+}
+
+export function makeLateOrder(wo_number: string, delay_hours: number, priority = 3): LateOrder {
+  return {
+    work_order_id: wo_number,
+    wo_number,
+    due_date_hours: 40,
+    completion_hours: 40 + delay_hours,
+    delay_hours,
+    priority,
+    explanation: 'Longest wait: 9 h for furnace F-1',
   }
 }
 

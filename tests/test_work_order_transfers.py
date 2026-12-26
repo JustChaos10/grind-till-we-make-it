@@ -1,32 +1,14 @@
-from hashlib import sha256
 import json
 import sqlite3
+from tests.helpers import use_named_admins
+from tests.test_transport_at_solve import build_route_factory, capacity_config
 
 
 def test_named_admin_previews_confirms_and_clears_queued_order_route(client, monkeypatch, tmp_path):
     assert client.post('/api/seed').status_code == 200
-    debinder = {
-        'resource_id': 'route-debinder', 'name': 'Route debinder', 'plant': 'Route A',
-        'stage': 'Debinding', 'capacity_units': 40, 'alloy_compatibility': ['MIM-316L'], 'recipe_compatibility': [],
-    }
-    furnace = {
-        **debinder, 'resource_id': 'route-furnace-a', 'name': 'Route furnace A',
-        'stage': 'Sintering', 'recipe_compatibility': ['ROUTE-RECIPE'],
-    }
-    rows = [debinder, furnace, {**furnace, 'resource_id': 'route-furnace-b', 'name': 'Route furnace B', 'plant': 'Route B'}]
-    assert client.post('/api/import/resources', json={'rows': rows}).json()['created'] == 3
-    data = (
-        'wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,'
-        'requires_machining,process_route,sintering_recipe_id,debinding_cycle_mins,sintering_cycle_mins,status\n'
-        'ROUTE-WO,ROUTE-SKU,Route A,Medical,MIM-316L,15,100,Debinding,false,'
-        'Debinding>Sintering,ROUTE-RECIPE,90,135,QUEUED\n'
-    )
-    source_timestamp = {'X-Source-Timestamp': '2026-03-01T00:00:00Z'}
-    assert client.post('/api/import/erp-csv', content=data, headers=source_timestamp).json()['created'] == 1
+    data = build_route_factory(client)
     token = 'a' * 64
-    file = tmp_path / 'admins.json'
-    file.write_text(json.dumps({'alice': sha256(token.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(file))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
     admin = {'Authorization': f'Bearer {token}'}
     path = '/api/admin/work-order-transfers'
@@ -119,11 +101,7 @@ def test_named_admin_previews_confirms_and_clears_queued_order_route(client, mon
     blocked = client.post(release_path, json=approval, headers=admin)
     assert blocked.status_code == 409, blocked.text
     assert 'capacity are not configured' in blocked.json()['detail']
-    capacity = {
-        'docks': [{'plant': plant, 'slots': 1} for plant in ('Route A', 'Route B')],
-        'lanes': [{'origin': 'Route A', 'destination': 'Route B', 'vehicles': 1,
-                   'loading_minutes': 15, 'unloading_minutes': 15}],
-    }
+    capacity = capacity_config()
     monkeypatch.setenv('INDOFLOW_TRANSPORT_CAPACITY', json.dumps(capacity))
     transport = client.post(capacity_path, params=schedule, headers=admin)
     assert transport.status_code == 200, transport.text

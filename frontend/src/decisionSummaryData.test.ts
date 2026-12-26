@@ -17,26 +17,8 @@ import {
   scoreNote,
   tradeoffRows,
 } from './decisionSummaryData'
-import type {
-  DueDateImpact,
-  LateOrder,
-  Metrics,
-  ScheduledOperation,
-  SolverProvenance,
-} from './types'
-
-const metrics = (overrides: Partial<Metrics> = {}): Metrics => ({
-  late_orders: 12,
-  avg_wip_age_hours: 40,
-  throughput: 30,
-  throughput_horizon_hours: 168,
-  furnace_batch_efficiency_pct: 14,
-  makespan_hours: 124,
-  bottleneck_resource_id: null,
-  resource_busy_hours: {},
-  weighted_tardiness_hours: 1400,
-  ...overrides,
-})
+import type { DueDateImpact, LateOrder, ScheduledOperation, SolverProvenance } from './types'
+import { makeMetrics, makeProvenance } from './test/fixtures'
 
 const op = (overrides: Partial<ScheduledOperation>): ScheduledOperation => ({
   work_order_id: 'wo-1',
@@ -54,18 +36,8 @@ const op = (overrides: Partial<ScheduledOperation>): ScheduledOperation => ({
   ...overrides,
 })
 
-const provenance = (overrides: Partial<SolverProvenance> = {}): SolverProvenance => ({
-  method: 'CP_SAT',
-  solver_status: 'FEASIBLE',
-  cp_sat_status: 'FEASIBLE',
-  feasible: true,
-  solve_elapsed_ms: 1800,
-  objective_profile: 'balanced',
-  objective_value: 1000,
-  optimality_gap_pct: 92.6,
-  solver_config: null,
-  ...overrides,
-})
+const metrics = makeMetrics
+const provenance = makeProvenance
 
 describe('lateVerdict', () => {
   it('states both lateness measures when they move in opposite directions', () => {

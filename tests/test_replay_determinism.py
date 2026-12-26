@@ -144,12 +144,13 @@ def test_deterministic_search_repeats_optimize_and_objective_results(client, mon
     try:
         assert client.post("/api/seed", params={"profile": "compact"}).status_code == 200
         monkeypatch.setenv("INDOFLOW_DETERMINISTIC_SEARCH", "true")
-        runs = [client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.5,
+        runs = [client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.2,
                                                            "objective_profile": "on_time_delivery"}).json()
                 for _ in range(2)]
         plans = [[(op["work_order_id"], op["stage"], op["resource_id"], op["start_hour"])
                   for op in run["gantt"]["optimized"]] for run in runs]
         assert plans[0] == plans[1]
+        assert runs[0]["comparison"]["optimized"]["cp_sat_status"] in ("OPTIMAL", "FEASIBLE")
         assert runs[0]["comparison"]["optimized"]["reproducible"] is True
         assert runs[0]["comparison"]["optimized"]["search_mode"] == "deterministic"
         comparisons = [client.post("/api/schedule/objectives", json={"time_limit_seconds": 0.3}).json()

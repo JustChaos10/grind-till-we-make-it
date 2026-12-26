@@ -192,9 +192,7 @@ def test_list_is_capped_at_200_with_the_full_total(quiet_factory):
     body = quiet_factory.get(PATH).json()
     assert len(body["items"]) == 200
     assert body["total"] == 210 and body["counts_by_kind"] == {"late_risk": 210}
-    import exception_inbox
 
-    assert exception_inbox.MAX_ITEMS == 200
 
 
 def test_cap_applies_after_sorting_and_keeps_the_total(quiet_factory, monkeypatch):

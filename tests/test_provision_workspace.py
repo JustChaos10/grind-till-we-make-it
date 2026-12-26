@@ -51,8 +51,8 @@ def test_provisioning_adds_validated_workspaces_with_working_credentials(tmp_pat
     # A workspace without administrators still gets the separate admin token production requires.
     south_env = _env(Path(south["env_file"]))
     assert len(south_env["INDOFLOW_ADMIN_TOKEN"]) == 64 and south["admins_file"] is None
-    for secret in (record["api_token"], *credentials["passwords"].values()):
-        assert secret not in tenants.read_text(encoding="utf-8").replace(record["api_token"], "") or secret == record["api_token"]
+    for secret in credentials["passwords"].values():
+        assert secret not in tenants.read_text(encoding="utf-8")
 
 
 def test_managed_sign_in_workspace_records_subjects_not_passwords(tmp_path):

@@ -1,7 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { emptyBoard, mockApi, makeCatalog, makeSimulation } from './test/fixtures'
+import { emptyBoard, mockApi, makeCatalog, makeSimulation, stubFactory } from './test/fixtures'
 
 afterEach(() => {
   cleanup()
@@ -59,20 +59,16 @@ describe('scenario lab page', () => {
 
   it('prevents submitting selections removed by a catalog refresh', async () => {
     let refreshed = false
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input)
-      if (path.endsWith('/api/schedule/simulate')) return Response.json(makeSimulation())
-      if (path.endsWith('/api/catalog')) {
+    const fetchMock = stubFactory({
+      catalog: () => {
         const catalog = makeCatalog()
         if (refreshed) {
           catalog.resources[0].status = 'DOWN'
           catalog.work_orders[0].id = 'wo-2'
         }
-        return Response.json(catalog)
-      }
-      return Response.json({ ...emptyBoard, total_wip_orders: 1 })
+        return catalog
+      },
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -106,26 +102,19 @@ describe('scenario lab page', () => {
     catalog.resources.push({ ...catalog.resources[0], id: 'res-2', name: 'Furnace 2' })
     catalog.work_orders.push({ ...catalog.work_orders[0], id: 'wo-2', wo_number: 'WO-002' })
     const requests: unknown[] = []
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
-        const path = String(input)
-        if (path.endsWith('/api/schedule/simulate')) {
-          requests.push(JSON.parse(String(init?.body)))
-          return Response.json(
-            {
-              detail: [
-                { loc: ['body', 'rush_order_ids', 1], msg: 'WO-002 is no longer available' },
-              ],
-            },
-            { status: 422 },
-          )
-        }
+    stubFactory({
+      board: { ...emptyBoard, total_wip_orders: 2 },
+      catalog,
+      simulate: (init) => {
+        requests.push(JSON.parse(String(init?.body)))
         return Response.json(
-          path.endsWith('/api/catalog') ? catalog : { ...emptyBoard, total_wip_orders: 2 },
+          {
+            detail: [{ loc: ['body', 'rush_order_ids', 1], msg: 'WO-002 is no longer available' }],
+          },
+          { status: 422 },
         )
-      }),
-    )
+      },
+    })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -181,28 +170,20 @@ describe('scenario lab page', () => {
   })
 
   it('associates scenario validation errors with controls and retains other errors', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input)
-        if (path.endsWith('/api/schedule/simulate')) {
-          return Response.json(
-            {
-              detail: [
-                { loc: ['body', 'demand_spike_pct'], msg: 'Invalid demand' },
-                { loc: ['body', 'down_resource_ids', 0], msg: 'Invalid machine' },
-                { loc: ['body', 'rush_order_ids', 0], msg: 'Invalid order' },
-                { loc: ['body', 'other'], msg: 'Other problem' },
-              ],
-            },
-            { status: 422 },
-          )
-        }
-        return Response.json(
-          path.endsWith('/api/catalog') ? makeCatalog() : { ...emptyBoard, total_wip_orders: 1 },
-        )
-      }),
-    )
+    stubFactory({
+      simulate: () =>
+        Response.json(
+          {
+            detail: [
+              { loc: ['body', 'demand_spike_pct'], msg: 'Invalid demand' },
+              { loc: ['body', 'down_resource_ids', 0], msg: 'Invalid machine' },
+              { loc: ['body', 'rush_order_ids', 0], msg: 'Invalid order' },
+              { loc: ['body', 'other'], msg: 'Other problem' },
+            ],
+          },
+          { status: 422 },
+        ),
+    })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -234,16 +215,7 @@ describe('scenario lab page', () => {
     const pending = new Promise<Response>((resolve) => {
       reply = resolve
     })
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input)
-        if (path.endsWith('/api/schedule/simulate')) return pending
-        return Response.json(
-          path.endsWith('/api/catalog') ? makeCatalog() : { ...emptyBoard, total_wip_orders: 1 },
-        )
-      }),
-    )
+    stubFactory({ simulate: () => pending })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -263,21 +235,13 @@ describe('scenario lab page', () => {
   })
 
   it('summarizes mapped validation errors without repeating inline messages', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input)
-        if (path.endsWith('/api/schedule/simulate')) {
-          return Response.json(
-            { detail: [{ loc: ['body', 'demand_spike_pct'], msg: 'Invalid demand' }] },
-            { status: 422 },
-          )
-        }
-        return Response.json(
-          path.endsWith('/api/catalog') ? makeCatalog() : { ...emptyBoard, total_wip_orders: 1 },
-        )
-      }),
-    )
+    stubFactory({
+      simulate: () =>
+        Response.json(
+          { detail: [{ loc: ['body', 'demand_spike_pct'], msg: 'Invalid demand' }] },
+          { status: 422 },
+        ),
+    })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -292,38 +256,30 @@ describe('scenario lab page', () => {
   })
 
   it('distinguishes returned scenario inputs from the submitted request', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input)
-      const body = path.endsWith('/api/flow-board')
-        ? { ...emptyBoard, total_wip_orders: 1 }
-        : path.endsWith('/api/catalog')
-          ? makeCatalog()
-          : path.endsWith('/api/schedule/simulate')
-            ? {
-                ...makeSimulation(),
-                reference_metrics: {
-                  late_orders: 1,
-                  avg_wip_age_hours: 12,
-                  throughput: 2,
-                  throughput_horizon_hours: 168,
-                },
-                scenario_metrics: {
-                  late_orders: 1,
-                  avg_wip_age_hours: 12,
-                  throughput: 3,
-                  throughput_horizon_hours: 72,
-                },
-                delta: { ...makeSimulation().delta, throughput: 1 },
-                scenario_inputs: {
-                  down_resource_ids: ['res-1', 'unknown-resource'],
-                  rush_order_ids: ['unknown-order'],
-                  demand_spike_pct: 10,
-                },
-              }
-            : { message: 'ok' }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    const fetchMock = stubFactory({
+      simulate: () =>
+        Response.json({
+          ...makeSimulation(),
+          reference_metrics: {
+            late_orders: 1,
+            avg_wip_age_hours: 12,
+            throughput: 2,
+            throughput_horizon_hours: 168,
+          },
+          scenario_metrics: {
+            late_orders: 1,
+            avg_wip_age_hours: 12,
+            throughput: 3,
+            throughput_horizon_hours: 72,
+          },
+          delta: { ...makeSimulation().delta, throughput: 1 },
+          scenario_inputs: {
+            down_resource_ids: ['res-1', 'unknown-resource'],
+            rush_order_ids: ['unknown-order'],
+            demand_spike_pct: 10,
+          },
+        }),
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -378,21 +334,9 @@ describe('scenario lab page', () => {
 
   it('announces scenario progress and completion on each run, and reports failures', async () => {
     let finish: ((response: Response) => void) | undefined
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        if (String(input).endsWith('/api/schedule/simulate')) {
-          return await new Promise<Response>((resolve) => {
-            finish = resolve
-          })
-        }
-        return Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : { ...emptyBoard, total_wip_orders: 1 },
-        )
-      }),
-    )
+    stubFactory({
+      simulate: () => new Promise<Response>((resolve) => (finish = resolve)),
+    })
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -424,21 +368,9 @@ describe('scenario lab page', () => {
 
   it('sends only one scenario request when Run is clicked repeatedly while pending', async () => {
     let finishSimulation: ((response: Response) => void) | undefined
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input)
-      if (path.endsWith('/api/schedule/simulate')) {
-        return await new Promise<Response>((resolve) => {
-          finishSimulation = resolve
-        })
-      }
-      const body = path.endsWith('/api/flow-board')
-        ? { ...emptyBoard, total_wip_orders: 1 }
-        : path.endsWith('/api/catalog')
-          ? makeCatalog()
-          : { message: 'ok' }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    const fetchMock = stubFactory({
+      simulate: () => new Promise<Response>((resolve) => (finishSimulation = resolve)),
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
     await screen.findByRole('heading', { name: 'Production flow overview' })
     openDisruption()
@@ -542,16 +474,7 @@ describe('scenario lab page', () => {
   function stubSimulation(reply: () => Response) {
     const catalog = makeCatalog()
     catalog.resources[0] = { ...catalog.resources[0], id: 'F-3', name: 'F-3', plant: 'Plant-B' }
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) => {
-        const path = String(input)
-        if (path.endsWith('/api/schedule/simulate')) return reply()
-        return Response.json(
-          path.endsWith('/api/catalog') ? catalog : { ...emptyBoard, total_wip_orders: 1 },
-        )
-      }),
-    )
+    stubFactory({ catalog, simulate: reply })
   }
 
   it('states what an outage costs and that moves elsewhere can come from the search', async () => {

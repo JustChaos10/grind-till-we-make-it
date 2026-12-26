@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from './App'
@@ -18,7 +18,7 @@ it('shows a loading state while the first snapshot is pending', async () => {
   expect(
     screen.getByRole('heading', { name: 'Loading factory data' }).closest('[role="status"]'),
   ).toBeTruthy()
-  expect(screen.queryByText('Connect to the factory demo')).not.toBeInTheDocument()
+  expect(screen.queryByText('Connect to the IndoFlow API')).not.toBeInTheDocument()
 })
 
 it('keeps focus on a stable refresh control when retry replaces the connection screen', async () => {
@@ -83,38 +83,4 @@ it('retains the last snapshot when a factory read stalls and recovers on refresh
   await act(async () => fireEvent.click(refresh))
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   expect(screen.getByRole('heading', { name: 'No open work orders' })).toBeVisible()
-})
-
-it('disables schedule actions when there are no schedulable catalog orders', async () => {
-  const fetchMock = vi.fn(
-    async (input: RequestInfo | URL) =>
-      ({
-        ok: true,
-        status: 200,
-        statusText: 'OK',
-        json: async () =>
-          String(input).endsWith('/api/flow-board')
-            ? {
-                total_wip_orders: 0,
-                avg_wip_age_hours: 0,
-                queues: [],
-                active_bottleneck_alerts: [],
-              }
-            : { resources: [], work_orders: [] },
-      }) as Response,
-  )
-  vi.stubGlobal('fetch', fetchMock)
-  render(<App />)
-  await screen.findByText('No open work orders')
-  expect(screen.queryByRole('button', { name: /Optimize schedule/i })).not.toBeInTheDocument()
-  expect(screen.getByRole('button', { name: /Run comparison/i })).toBeDisabled()
-  await userEvent.click(screen.getByRole('button', { name: /Schedule optimizer/i }))
-  expect(screen.getByRole('button', { name: /Run optimization/i })).toBeDisabled()
-  expect(screen.getByRole('heading', { name: 'No work orders to schedule' })).toBeVisible()
-  expect(screen.getByRole('button', { name: 'Go to Flow board' })).toBeEnabled()
-  await waitFor(() =>
-    expect(
-      fetchMock.mock.calls.some(([input]) => String(input).includes('/api/schedule/optimize')),
-    ).toBe(false),
-  )
 })

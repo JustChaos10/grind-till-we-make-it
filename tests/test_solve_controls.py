@@ -51,7 +51,6 @@ def test_concurrent_retry_has_one_committed_pair(client):
     assert counts(client) == (before[0] + 2, before[1] + 1)
 
 
-@pytest.mark.asyncio
 async def test_cancelled_waiter_keeps_physical_worker_slot():
     pool = SolvePool(1)
     entered = threading.Event()

@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import json
 import sqlite3
 
 from sqlalchemy import event
 
 from database import engine
+from tests.helpers import use_named_admins
 
 
 def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path):
@@ -19,12 +19,8 @@ def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path)
         return response.json()['comparison']
 
     comparison = optimize()
-    administrator = 'a' * 64
-    path = tmp_path / 'admins.json'
-    path.write_text(json.dumps({'alice': sha256(administrator.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(path))
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
-    admin = {'Authorization': f'Bearer {administrator}'}
+    admin = use_named_admins(monkeypatch, tmp_path)['alice']
     legacy = {'Authorization': 'Bearer legacy-token'}
     integration = {'Authorization': 'Bearer ' + 'b' * 64}
     approvals = '/api/admin/schedule-dispatch'
@@ -108,14 +104,10 @@ def test_releasing_a_rejected_plan_needs_a_stated_override(client, monkeypatch, 
     optimized = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
     assert optimized.status_code == 200, optimized.text
     schedule_id = optimized.json()['comparison']['optimized']['schedule_version_id']
-    administrator = 'a' * 64
-    path = tmp_path / 'admins.json'
-    path.write_text(json.dumps({'alice': sha256(administrator.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(path))
     monkeypatch.setenv('INDOFLOW_API_TOKEN', 'planner-token')
     monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'test-mes')
     monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'b' * 64)
-    admin = {'Authorization': f'Bearer {administrator}'}
+    admin = use_named_admins(monkeypatch, tmp_path)['alice']
     integration = {'Authorization': 'Bearer ' + 'b' * 64}
     approvals = '/api/admin/schedule-dispatch'
     approval = {'schedule_version_id': schedule_id, 'planning_origin': '2026-12-03T08:00:00-06:00'}

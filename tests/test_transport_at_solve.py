@@ -4,9 +4,8 @@ import sqlite3
 import pytest
 
 
-@pytest.fixture
-def cross_plant_factory(client):
-    assert client.post('/api/seed').status_code == 200
+def build_route_factory(client):
+    """A queued two-step order at Route A and a furnace at each plant. Returns the order's CSV."""
     debinder = {
         'resource_id': 'route-debinder', 'name': 'Route debinder', 'plant': 'Route A',
         'stage': 'Debinding', 'capacity_units': 40, 'alloy_compatibility': ['MIM-316L'], 'recipe_compatibility': [],
@@ -26,6 +25,13 @@ def cross_plant_factory(client):
     assert client.post('/api/import/erp-csv', content=data, headers={
         'X-Source-Timestamp': '2026-03-01T00:00:00Z',
     }).json()['created'] == 1
+    return data
+
+
+@pytest.fixture
+def cross_plant_factory(client):
+    assert client.post('/api/seed').status_code == 200
+    build_route_factory(client)
     transfer = {'Sintering': {'plant': 'Route B', 'hours': 2, 'loading_minutes': 15, 'unloading_minutes': 15}}
     with sqlite3.connect(client.app.state.database_path) as db:
         db.execute("UPDATE work_orders SET stage_transfers = ? WHERE wo_number = 'ROUTE-WO'", (json.dumps(transfer),))

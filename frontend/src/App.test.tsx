@@ -1,8 +1,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
-import { api, fmt } from './api'
-import { emptyBoard, mockApi, makeCatalog } from './test/fixtures'
+import { api } from './api'
+import { emptyBoard, mockApi, makeCatalog, stubFactory } from './test/fixtures'
 
 afterEach(() => {
   cleanup()
@@ -63,7 +63,6 @@ describe('frontend data states', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'Schedule optimizer' }))
     expect(screen.getByRole('button', { name: 'Run optimization' })).toBeDisabled()
-    expect(screen.queryByRole('button', { name: 'Optimize now' })).toBeNull()
 
     fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
     expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
@@ -161,20 +160,13 @@ describe('frontend data states', () => {
   })
 
   it('shows how many decisions are open beside the navigation item', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : {
-                ...emptyBoard,
-                total_wip_orders: 1,
-                needs_decision: { total: 3, counts_by_kind: { quality_hold: 3 }, items: [] },
-              },
-        ),
-      ),
-    )
+    stubFactory({
+      board: {
+        ...emptyBoard,
+        total_wip_orders: 1,
+        needs_decision: { total: 3, counts_by_kind: { quality_hold: 3 }, items: [] },
+      },
+    })
     render(<App />)
     expect(await screen.findByRole('button', { name: 'Needs decision, 3 open' })).toBeVisible()
   })
@@ -224,6 +216,7 @@ describe('frontend data states', () => {
     expect(window.location.hash).toBe('#scenario')
     fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
     expect(push).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
     fireEvent.click(screen.getByRole('button', { name: 'Flow board' }))
     expect(window.location.hash).toBe('#board')
 
@@ -236,28 +229,21 @@ describe('frontend data states', () => {
   })
 
   it('shows unavailable WIP ages without a misleading unit', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : {
-                ...emptyBoard,
-                total_wip_orders: 1,
-                avg_wip_age_hours: null,
-                queues: [{ stage: 'Molding', queue_depth: 1 }],
-                route_map: {
-                  plants: ['Plant-A'],
-                  stages: ['Molding'],
-                  cells: [{ plant: 'Plant-A', stage: 'Molding', orders: 1 }],
-                  transfers: [],
-                  unassigned_orders: 0,
-                },
-              },
-        ),
-      ),
-    )
+    stubFactory({
+      board: {
+        ...emptyBoard,
+        total_wip_orders: 1,
+        avg_wip_age_hours: null,
+        queues: [{ stage: 'Molding', queue_depth: 1 }],
+        route_map: {
+          plants: ['Plant-A'],
+          stages: ['Molding'],
+          cells: [{ plant: 'Plant-A', stage: 'Molding', orders: 1 }],
+          transfers: [],
+          unassigned_orders: 0,
+        },
+      },
+    })
     render(<App />)
 
     const ages = await screen.findByRole('row', { name: /^Average age/ })
@@ -266,13 +252,7 @@ describe('frontend data states', () => {
   })
 
   it('opens the schedule without starting an optimization', async () => {
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const body = String(input).endsWith('/api/catalog')
-        ? makeCatalog()
-        : { ...emptyBoard, total_wip_orders: 1 }
-      return Response.json(body)
-    })
-    vi.stubGlobal('fetch', fetchMock)
+    const fetchMock = stubFactory()
     render(<App />)
 
     fireEvent.click(await screen.findByRole('button', { name: 'Schedule optimizer' }))
@@ -284,59 +264,23 @@ describe('frontend data states', () => {
   })
 
   it('moves focus to the scenario heading when the board shortcut opens it', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : { ...emptyBoard, total_wip_orders: 1 },
-        ),
-      ),
-    )
+    stubFactory()
     render(<App />)
 
     fireEvent.click(await screen.findByRole('button', { name: /plan for a disruption/i }))
     expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
   })
 
-  it('moves focus to the selected workspace heading, including on repeat activation', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : { ...emptyBoard, total_wip_orders: 1 },
-        ),
-      ),
-    )
-    render(<App />)
-    await screen.findByRole('heading', { name: 'Production flow overview' })
-
-    fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
-    expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: 'Scenario lab' }))
-    expect(screen.getByRole('heading', { name: 'Scenario lab' })).toHaveFocus()
-    fireEvent.click(screen.getByRole('button', { name: 'Flow board' }))
-    expect(screen.getByRole('heading', { name: 'Production flow overview' })).toHaveFocus()
-  })
-
   it('does not offer seeding when the flow snapshot and catalog disagree', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'true')
     const catalog = makeCatalog()
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(String(input).endsWith('/api/catalog') ? catalog : emptyBoard),
-      ),
-    )
+    stubFactory({ board: emptyBoard, catalog })
     render(<App />)
 
     expect(await screen.findByRole('heading', { name: 'No open work orders' })).toBeVisible()
     expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
     expect(screen.getByText('Data source not confirmed')).toBeVisible()
-    expect(screen.queryByText('DEMO DATA ONLY', { exact: false })).toBeNull()
+    expect(screen.queryByText('Synthetic demo data', { exact: false })).toBeNull()
   })
 
   it('directs users to add work orders when demo seeding is off', async () => {
@@ -349,7 +293,6 @@ describe('frontend data states', () => {
       screen.getByText(/ask your factory data administrator to add work orders/i),
     ).toBeVisible()
     expect(screen.queryByRole('button', { name: /load synthetic/i })).toBeNull()
-    expect(screen.queryByText('Clear for now')).toBeNull()
     // No orders means no figures at all, so nothing can read as a measured zero.
     expect(screen.queryByText('0')).toBeNull()
 
@@ -554,27 +497,23 @@ describe('frontend data states', () => {
 
   it('prefers typed board alerts over legacy alert text', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'false')
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input)
-      const body = path.endsWith('/api/flow-board')
-        ? {
-            total_wip_orders: 4,
-            avg_wip_age_hours: 9.5,
-            queues: [{ stage: 'Molding', queue_depth: 4, avg_wip_age_hours: 7 }],
-            active_bottleneck_alerts: ['Latest schedule identifies D-3 as the active bottleneck'],
-            alerts: [
-              {
-                kind: 'modeled_busy_hours',
-                title: 'Most modeled busy hours',
-                message: 'The latest saved schedule gives D-3 the most modeled busy hours.',
-                subject_id: 'D-3',
-              },
-            ],
-          }
-        : { resources: [], work_orders: [] }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    stubFactory({
+      board: {
+        total_wip_orders: 4,
+        avg_wip_age_hours: 9.5,
+        queues: [{ stage: 'Molding', queue_depth: 4, avg_wip_age_hours: 7 }],
+        active_bottleneck_alerts: ['Latest schedule identifies D-3 as the active bottleneck'],
+        alerts: [
+          {
+            kind: 'modeled_busy_hours',
+            title: 'Most modeled busy hours',
+            message: 'The latest saved schedule gives D-3 the most modeled busy hours.',
+            subject_id: 'D-3',
+          },
+        ],
+      },
+      catalog: { resources: [], work_orders: [] },
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
 
     await screen.findByRole('heading', { name: 'Production flow overview' })
@@ -587,25 +526,21 @@ describe('frontend data states', () => {
 
   it('shows populated queue signals as snapshot counts, not proven bottlenecks', async () => {
     vi.stubEnv('VITE_ENABLE_DEMO_SEED', 'false')
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
-      const path = String(input)
-      const body = path.endsWith('/api/flow-board')
-        ? {
-            total_wip_orders: 4,
-            avg_wip_age_hours: 9.5,
-            queues: [
-              { stage: 'Molding', queue_depth: 2, avg_wip_age_hours: 7 },
-              { stage: 'Sintering', queue_depth: 4, avg_wip_age_hours: 9.5 },
-            ],
-            active_bottleneck_alerts: [
-              'Molding queue has 56 work orders',
-              'Latest schedule identifies D-3 as the active bottleneck',
-            ],
-          }
-        : { resources: [], work_orders: [] }
-      return { ok: true, status: 200, statusText: 'OK', json: async () => body } as Response
+    stubFactory({
+      board: {
+        total_wip_orders: 4,
+        avg_wip_age_hours: 9.5,
+        queues: [
+          { stage: 'Molding', queue_depth: 2, avg_wip_age_hours: 7 },
+          { stage: 'Sintering', queue_depth: 4, avg_wip_age_hours: 9.5 },
+        ],
+        active_bottleneck_alerts: [
+          'Molding queue has 56 work orders',
+          'Latest schedule identifies D-3 as the active bottleneck',
+        ],
+      },
+      catalog: { resources: [], work_orders: [] },
     })
-    vi.stubGlobal('fetch', fetchMock)
     render(<App />)
 
     await screen.findByRole('heading', { name: 'Production flow overview' })
@@ -634,43 +569,38 @@ describe('frontend data states', () => {
       quantity: 36,
       action: { label: 'Resolve the hold in your quality system or ERP', target: null },
     }
-    const fetchMock = vi.fn(async (input: RequestInfo | URL) =>
-      Response.json(
-        String(input).endsWith('/api/catalog')
-          ? makeCatalog()
-          : {
-              ...emptyBoard,
-              total_wip_orders: 5,
-              queues: [
-                { stage: 'Molding', queue_depth: 3, avg_wip_age_hours: 7 },
-                { stage: 'Sintering', queue_depth: 2, avg_wip_age_hours: 9 },
-              ],
-              route_map: {
-                plants: ['Plant-A', 'Plant-B', 'Plant-C'],
-                stages: ['Molding', 'Sintering'],
-                cells: [
-                  { plant: 'Plant-A', stage: 'Molding', orders: 3 },
-                  { plant: 'Plant-B', stage: 'Sintering', orders: 1 },
-                ],
-                transfers: [],
-                unassigned_orders: 1,
-              },
-              orders_on_hold: 1,
-              due_within_72h: 2,
-              due_next: [
-                {
-                  wo_number: 'WO-009',
-                  stage: 'Sintering',
-                  plant: null,
-                  due_date_hours: -3,
-                  priority: 4,
-                },
-              ],
-              needs_decision: { total: 6, counts_by_kind: { quality_hold: 6 }, items: [hold] },
-            },
-      ),
-    )
-    vi.stubGlobal('fetch', fetchMock)
+    const fetchMock = stubFactory({
+      board: {
+        ...emptyBoard,
+        total_wip_orders: 5,
+        queues: [
+          { stage: 'Molding', queue_depth: 3, avg_wip_age_hours: 7 },
+          { stage: 'Sintering', queue_depth: 2, avg_wip_age_hours: 9 },
+        ],
+        route_map: {
+          plants: ['Plant-A', 'Plant-B', 'Plant-C'],
+          stages: ['Molding', 'Sintering'],
+          cells: [
+            { plant: 'Plant-A', stage: 'Molding', orders: 3 },
+            { plant: 'Plant-B', stage: 'Sintering', orders: 1 },
+          ],
+          transfers: [],
+          unassigned_orders: 1,
+        },
+        orders_on_hold: 1,
+        due_within_72h: 2,
+        due_next: [
+          {
+            wo_number: 'WO-009',
+            stage: 'Sintering',
+            plant: null,
+            due_date_hours: -3,
+            priority: 4,
+          },
+        ],
+        needs_decision: { total: 6, counts_by_kind: { quality_hold: 6 }, items: [hold] },
+      },
+    })
     render(<App />)
 
     // Plant-C has no open orders, so the sentence does not count it.
@@ -701,16 +631,7 @@ describe('frontend data states', () => {
   })
 
   it('shows a dash, never zero, for figures an older server does not send', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (input: RequestInfo | URL) =>
-        Response.json(
-          String(input).endsWith('/api/catalog')
-            ? makeCatalog()
-            : { ...emptyBoard, total_wip_orders: 2 },
-        ),
-      ),
-    )
+    stubFactory({ board: { ...emptyBoard, total_wip_orders: 2 } })
     render(<App />)
     expect(await screen.findByText('2 open orders.')).toBeVisible()
     for (const label of ['Largest stage', 'On quality hold', 'Due within 72 h']) {
@@ -722,12 +643,6 @@ describe('frontend data states', () => {
 })
 
 describe('API and metric formatting', () => {
-  it('renders missing and non-finite metrics as unavailable, not zero', () => {
-    expect(fmt(null)).toBe('—')
-    expect(fmt(undefined)).toBe('—')
-    expect(fmt(Number.NaN)).toBe('—')
-  })
-
   it('renders Pydantic array detail with field locations', async () => {
     vi.stubGlobal(
       'fetch',

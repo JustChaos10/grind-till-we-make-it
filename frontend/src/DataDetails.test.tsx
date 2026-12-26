@@ -71,9 +71,6 @@ const answers: Record<string, (path: string) => unknown> = {
   '/api/stage-queue-history': () => page([]),
   '/api/schedules': (path) => page([version(path.includes('archived') ? 'old' : 'run-1')]),
   '/api/schedules/run-1': () => ({ ...version('run-1'), operations, time_origin: 'Hour 0.' }),
-  '/api/factory/readiness': () => {
-    throw new Error('not opened in these tests')
-  },
   '/api/import/freshness': () => ({
     limit: 100,
     batches: [
@@ -178,7 +175,8 @@ it('shows an order in words, its route on request, and searches all orders', asy
 it('opens and focuses the schedule named in the address, and leaves it for the list', async () => {
   window.history.replaceState(null, '', '/?schedule=run-1#data')
   show()
-  expect(await screen.findByRole('heading', { name: 'Proposed plan' })).toHaveFocus()
+  const heading = await screen.findByRole('heading', { name: 'Proposed plan' })
+  await waitFor(() => expect(heading).toHaveFocus())
   const table = screen.getByRole('region', { name: 'Saved schedule operations' })
   // Known records show their names; a record that is no longer loaded keeps its id.
   expect(within(table).getAllByText('WO-1')).toHaveLength(2)
@@ -295,7 +293,8 @@ it('names an order the plan still knows after it closed, and opens an earlier pl
   fireEvent.click(screen.getByRole('button', { name: 'Open the earlier plan' }))
   await waitFor(() => expect(paths()).toContain('/api/schedules/run-1'))
   expect(window.location.search).toBe('?schedule=run-1')
-  expect(await screen.findByRole('heading', { name: 'Proposed plan' })).toHaveFocus()
+  const heading = await screen.findByRole('heading', { name: 'Proposed plan' })
+  await waitFor(() => expect(heading).toHaveFocus())
 })
 
 it('keeps the page buttons when the list became shorter than the page shown', async () => {
