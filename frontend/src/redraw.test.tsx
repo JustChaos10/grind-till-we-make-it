@@ -56,8 +56,8 @@ function api(openOrders = 1) {
     if (path.endsWith('/api/exceptions'))
       return Response.json({
         items: [],
-        total: 0,
-        counts_by_kind: {},
+        total: state.orders - 1,
+        counts_by_kind: { late_risk: state.orders - 1 },
         dataset_type: 'synthetic',
         generated_at: '2026-12-22T17:00:00Z',
       })
@@ -108,10 +108,22 @@ it('keeps a hidden page as it was and brings it up to date when it is shown', as
   state.orders = 7
   const readsBefore = inboxReads()
   fireEvent.click(screen.getByRole('button', { name: 'Refresh data' }))
-  // The inbox is not on screen, and still reads again, as it did before.
-  await waitFor(() => expect(inboxReads()).toBe(readsBefore + 1))
+  await waitFor(() => expect(screen.queryByText('Refreshing data…')).toBeNull())
+  await act(async () => {})
+  // The inbox is not on screen, so it is not read.
+  expect(inboxReads()).toBe(readsBefore)
   // The board is not on screen either, and is left as it was.
   expect(screen.getByText('Open orders').parentElement).toHaveTextContent('1')
+
+  // Shown again, the inbox reads once and lists what a reload while hidden would have listed.
+  openPage('Needs decision')
+  await screen.findByRole('heading', { name: '6 orders late or at risk need a decision.' })
+  expect(inboxReads()).toBe(readsBefore + 1)
+  // Without another Refresh, a second visit reads nothing.
+  openPage('Scenario lab')
+  openPage('Needs decision')
+  await act(async () => {})
+  expect(inboxReads()).toBe(readsBefore + 1)
 
   openPage('Flow board')
   expect(screen.getByText('Open orders').parentElement).toHaveTextContent('7')

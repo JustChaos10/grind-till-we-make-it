@@ -53,11 +53,14 @@ function Action({ item, canOpenAdmin }: { item: ExceptionItem; canOpenAdmin: boo
 export function ExceptionInbox({
   headingRef,
   refreshToken,
+  active = true,
   canOpenAdmin,
 }: {
   headingRef?: Ref<HTMLHeadingElement>
   /** Changing this value reloads the list, so the shared Refresh button updates the inbox. */
   refreshToken?: unknown
+  /** False while another page is shown: a Refresh is then read when this page is opened again. */
+  active?: boolean
   canOpenAdmin: boolean
 }) {
   const [data, setData] = useState<ExceptionsResponse | null>(null)
@@ -65,6 +68,8 @@ export function ExceptionInbox({
   const [error, setError] = useState('')
   const [filter, setFilter] = useState<ExceptionKind | 'all'>('all')
   const [attempt, setAttempt] = useState(0)
+  const [token, setToken] = useState(refreshToken)
+  if (active && token !== refreshToken) setToken(refreshToken)
 
   useEffect(() => {
     const controller = new AbortController()
@@ -103,7 +108,7 @@ export function ExceptionInbox({
       window.clearTimeout(timeout)
       controller.abort()
     }
-  }, [refreshToken, attempt])
+  }, [token, attempt])
 
   const heading = (
     <div className="page-heading">
@@ -169,7 +174,13 @@ export function ExceptionInbox({
             No hold, late order, stopped machine or missing receipt was found in the current
             records.
           </p>
-          {datasetLabel && <p className="inbox-dataset">{datasetLabel}</p>}
+          {loading ? (
+            <p className="inbox-dataset" role="status">
+              Refreshing…
+            </p>
+          ) : (
+            datasetLabel && <p className="inbox-dataset">{datasetLabel}</p>
+          )}
         </section>
       ) : (
         <section className="panel inbox-panel" aria-labelledby="inbox-list-heading">
