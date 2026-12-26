@@ -321,10 +321,12 @@ def test_the_machine_in_the_release_decides_the_plant(client, cross_plant_releas
     dispatch_id, order_id, operations = cross_plant_release
     receipt(client, dispatch_id, operations['CNC Machining'], 'IN_PROGRESS', 'cnc-started')
     with sqlite3.connect(client.app.state.database_path) as database:
-        # An ERP file that lags the shop floor: the lot is still at the old plant, and its route is gone.
-        database.execute("UPDATE work_orders SET plant = 'Plant-A', stage_transfers = NULL WHERE id = ?", (order_id,))
+        # An ERP file that lags the shop floor: the lot is at the old plant, and its new route skips the move made.
+        database.execute("UPDATE work_orders SET plant = 'Plant-A', stage_transfers = ? WHERE id = ?",
+                         (json.dumps({'Finishing': {'plant': 'Plant-B', 'hours': 1.0}}), order_id))
     after = apply_wip(client, dispatch_id)['after']
     assert (after['plant'], after['locked_resource_id']) == ('Plant-B', operations['CNC Machining']['resource_id'])
+    assert after['stage_transfers'] is None, 'the lot is already where that move would take it'
     plan_factory(client, order_id)
 
 

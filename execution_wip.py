@@ -54,6 +54,16 @@ def _state(order: WorkOrder) -> dict:
     }
 
 
+def _moves_ahead(plant: str, stages: list[str], order: WorkOrder) -> dict | None:
+    """The order's transfers for these stages, without a move to the plant where the lot already is."""
+    moves = {}
+    for stage in stages:
+        move = (order.stage_transfers or {}).get(stage)
+        if move and move["plant"] != plant:
+            moves[stage], plant = move, move["plant"]
+    return moves or None
+
+
 async def _model_offset_hours(session, release: ScheduleDispatch, grid: PlanningGrid) -> float:
     """Hours from the release's planning origin to the current model hour zero."""
     resources = (await session.scalars(select(Resource))).all()
@@ -122,12 +132,9 @@ async def preview_execution_wip(session, dispatch_id: int, grid: PlanningGrid = 
         operation, event = max(active, key=lambda pair: (route.index(pair[0]["stage"]), pair[1].id))
         stage_index = route.index(operation["stage"])
         before = _state(order)
-        located = {
-            "plant": plants.get(operation["resource_id"])
-            or stage_plants(order.plant, route, order.stage_transfers)[operation["stage"]],
-            "stage_transfers": {stage: move for stage, move in (order.stage_transfers or {}).items()
-                                if stage in route[stage_index + 1:]} or None,
-        }
+        plant = (plants.get(operation["resource_id"])
+                 or stage_plants(order.plant, route, order.stage_transfers)[operation["stage"]])
+        located = {"plant": plant, "stage_transfers": _moves_ahead(plant, route[stage_index + 1:], order)}
         if event.status == "IN_PROGRESS":
             until = round(operation["end_hour"] - offset, 6)
             if until <= 0:
