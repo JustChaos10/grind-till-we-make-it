@@ -1,6 +1,7 @@
 """Optional same-origin planner boundary. Run uvicorn planner_web:app behind TLS."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -11,6 +12,7 @@ import re
 import time
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -94,6 +96,18 @@ LARGE_IMPORT_ROUTES = {
 }
 
 
+# How many requests may wait, without a place under the sign-in limits, for one password check.
+MAX_WAITING_SIGN_INS = 16
+
+
+@dataclass
+class PasswordCheck:
+    """One password check under way, shared by requests that send the same credential."""
+    encoded: str
+    answer: asyncio.Future
+    waiting: int = 0
+
+
 def password_hash(password: str, salt: bytes | None = None) -> str:
     """Create a salted hash for a unique planner password; never store plaintext."""
     salt = salt or os.urandom(16)
@@ -133,6 +147,9 @@ class PlannerWeb:
         # At most one record per configured account plus one shared unknown-user bucket.
         self.login_attempts = {}
         self.verifications_inflight = 0
+        # By credential fingerprint. A page's parallel requests wait for one check instead of each
+        # running its own and being refused by the limit of two.
+        self.password_checks: dict[bytes, PasswordCheck] = {}
         # One short-lived credential fingerprint per approved account. The initial
         # HTML login warms this cache before browsers fan out asset/API requests.
         self.verified_credentials = {}
@@ -306,22 +323,46 @@ class PlannerWeb:
         attempt = self.login_attempts.setdefault(bucket, [now, 0, 0])
         if now - attempt[0] >= 60:
             attempt[0], attempt[1] = now, 0
-        # Reserve before awaiting: parallel requests cannot bypass the verification cap.
-        if attempt[1] + attempt[2] >= 5 or attempt[2] >= 2 or self.verifications_inflight >= 8:
+        # A request takes a place under the limits whenever one is free, also when it only waits for
+        # another request's check, so wrong passwords are counted as if each had been checked. Without a
+        # place it can only wait for the same credential, and learns nothing unless that one is right.
+        limited = attempt[1] + attempt[2] >= 5 or attempt[2] >= 2 or self.verifications_inflight >= 8
+        check = self.password_checks.get(fingerprint)
+        if limited and (check is None or check.waiting >= MAX_WAITING_SIGN_INS):
             return await reject(429, "Too many sign-in attempts; retry after 60 seconds")
-        attempt[2] += 1
-        self.verifications_inflight += 1
+        own_check = check is None
+        if own_check:
+            check = self.password_checks[fingerprint] = PasswordCheck(
+                self.users.get(username, self.dummy_hash), asyncio.get_running_loop().create_future(),
+            )
+        # Reserve before awaiting: parallel requests cannot bypass the verification cap.
+        if limited:
+            check.waiting += 1
+        else:
+            attempt[2] += 1
+            self.verifications_inflight += 1
         valid = False
         try:
-            valid = await run_in_threadpool(verify_password, password, self.users.get(username, self.dummy_hash))
+            if own_check:
+                valid = await run_in_threadpool(verify_password, password, check.encoded)
+            else:
+                valid = await asyncio.shield(check.answer)
+            # The account may have been removed or given a new password while this request waited.
+            valid = valid and self.users.get(username) == check.encoded
         finally:
-            attempt[2] -= 1
-            self.verifications_inflight -= 1
-            if not valid or username not in self.users:
-                attempt[1] += 1
-        if not valid or username not in self.users:
+            if own_check:
+                del self.password_checks[fingerprint]
+                check.answer.set_result(valid)
+            if not limited:
+                attempt[2] -= 1
+                self.verifications_inflight -= 1
+                if not valid:
+                    attempt[1] += 1
+        if not valid:
+            if limited:
+                return await reject(429, "Too many sign-in attempts; retry after 60 seconds")
             return await reject(401, "Planner sign-in required", True)
-        self.verified_credentials[username] = (now + 60, fingerprint, self.users[username])
+        self.verified_credentials[username] = (now + 60, fingerprint, check.encoded)
         return await self.serve_authenticated(scope, receive, secure_send, headers, reject, username)
 
     async def serve_authenticated(self, scope, receive, secure_send, headers, reject, username):
