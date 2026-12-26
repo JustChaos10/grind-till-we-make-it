@@ -414,6 +414,11 @@ export function useWorkbench() {
     setPinLoading(true)
     try {
       let rows = savedOperations.current.get(scheduleId)
+      const shown = optimization?.gantt[scheduleTab] ?? []
+      // Rows that carry their saved IDs need no download of the saved run.
+      if (!rows && shown.every((row) => row.operation_id)) {
+        rows = shown.map((row) => ({ ...row, id: row.operation_id! }))
+      }
       if (!rows) {
         const detail = await api<{ operations: Omit<OperationPin, 'scheduleId'>[] }>(
           `/api/schedules/${encodeURIComponent(scheduleId)}`,

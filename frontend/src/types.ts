@@ -164,6 +164,8 @@ export type WorkOrderTrace = {
 }
 
 export type ScheduledOperation = {
+  /** The saved row's ID, on optimizer timelines. Older retry receipts omit it. */
+  operation_id?: string
   operation_key?: string | null
   work_order_id: string
   wo_number: string

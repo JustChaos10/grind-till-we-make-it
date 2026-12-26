@@ -9,7 +9,7 @@ import type { Resource, WorkOrder } from './types'
 import { WorkOrderList } from './WorkOrderList'
 import './DataDetails.css'
 
-export type OperationPin = Operation & { scheduleId: string }
+export type OperationPin = Omit<Operation, 'modeled_wait_hours'> & { scheduleId: string }
 export type FreezeWindow = { scheduleId: string; beforeHour: number }
 
 const sections = [

@@ -2547,7 +2547,11 @@ def _order_specs(work_orders: list[WorkOrder]) -> list[OrderSpec]:
     ) for order in work_orders]
 
 
-def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: list[Resource]) -> list[dict]:
+def _timeline(
+    result, orders: list[WorkOrder], parts: list[Part], resources: list[Resource],
+    operation_ids: list[str] | None = None,
+) -> list[dict]:
+    """Rows for the page; `operation_ids` are the saved IDs of `result.operations`, in the same order."""
     order_map = {order.id: order for order in orders}
     part_map = {part.id: part for part in parts}
     resource_map = {resource.id: resource for resource in resources}
@@ -2559,9 +2563,13 @@ def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: lis
         identity = (*order_stage, operation.operation_key)
         if identities[identity] != 1 or (operation.operation_key is None and stage_counts[order_stage] != 1):
             return None
-        return sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()
+        # Only matches rows between timelines, so 64 bits are plenty.
+        return sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()[:16]
 
+    rows = zip(result.operations, operation_ids or [None] * len(result.operations), strict=True)
     return [{
+        # Saved plans only: pinning a row of one needs no second request.
+        **({"operation_id": operation_id} if operation_id else {}),
         "operation_key": operation_key(operation),
         "work_order_id": operation.work_order_id,
         "wo_number": order_map[operation.work_order_id].wo_number,
@@ -2575,7 +2583,9 @@ def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: lis
         "batch_id": operation.batch_id,
         "is_late": operation.is_late,
         "delay_reason": operation.delay_reason,
-    } for operation in sorted(result.operations, key=lambda op: (op.start_hour, op.stage, op.work_order_id))]
+    } for operation, operation_id in sorted(
+        rows, key=lambda row: (row[0].start_hour, row[0].stage, row[0].work_order_id),
+    )]
 
 
 def _why_late(result, orders: list[WorkOrder]) -> list[dict]:
@@ -2603,7 +2613,10 @@ def _planning_origin_at(provenance: dict) -> datetime | None:
     return None
 
 
-async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, mode: str | None = None) -> str:
+async def _persist_schedule(
+    session: AsyncSession, result, provenance: dict, *, mode: str | None = None,
+) -> tuple[str, list[str]]:
+    """Add the run; returns its ID and one operation ID per `result.operations`."""
     version_id = f"sv-{uuid.uuid4().hex}"
     version = ScheduleVersion(
         id=version_id,
@@ -2618,8 +2631,9 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
         provenance=provenance,
     )
     session.add(version)
+    operation_ids = [f"op-{uuid.uuid4().hex}" for _ in result.operations]
     session.add_all([ScheduledOperation(
-        id=f"op-{uuid.uuid4().hex}",
+        id=operation_id,
         schedule_version_id=version_id,
         work_order_id=operation.work_order_id,
         resource_id=operation.resource_id,
@@ -2629,8 +2643,8 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
         batch_id=operation.batch_id,
         is_late=operation.is_late,
         delay_reason=operation.delay_reason,
-    ) for operation in result.operations])
-    return version_id
+    ) for operation_id, operation in zip(operation_ids, result.operations, strict=True)])
+    return version_id, operation_ids
 
 
 def _validate_generated_schedule(
@@ -2856,8 +2870,8 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
         for provenance in (baseline_provenance, optimized_provenance):
             provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
-    baseline_id = await _persist_schedule(session, baseline_result, baseline_provenance)
-    optimized_id = await _persist_schedule(session, optimized_result, optimized_provenance)
+    baseline_id, baseline_operation_ids = await _persist_schedule(session, baseline_result, baseline_provenance)
+    optimized_id, optimized_operation_ids = await _persist_schedule(session, optimized_result, optimized_provenance)
 
     comparison = {
         "baseline": {**baseline_result.metrics, "schedule_version_id": baseline_id, "provenance": baseline_provenance},
@@ -2888,8 +2902,8 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> dict
     return {
         "comparison": comparison,
         "gantt": {
-            "baseline": _timeline(baseline_result, work_orders, parts, resources),
-            "optimized": _timeline(optimized_result, work_orders, parts, resources),
+            "baseline": _timeline(baseline_result, work_orders, parts, resources, baseline_operation_ids),
+            "optimized": _timeline(optimized_result, work_orders, parts, resources, optimized_operation_ids),
         },
         "why_late": {
             "baseline": _why_late(baseline_result, work_orders),
@@ -3579,10 +3593,10 @@ async def _simulate_run(
     if request.save_name is not None:
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
         input_provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
-        reference_id = await _persist_schedule(
+        reference_id, _ = await _persist_schedule(
             session, reference, {**input_provenance, **reference_provenance}, mode="SCENARIO_REFERENCE",
         )
-        scenario_id = await _persist_schedule(
+        scenario_id, _ = await _persist_schedule(
             session, scenario, {
                 **input_provenance,
                 **scenario_provenance,

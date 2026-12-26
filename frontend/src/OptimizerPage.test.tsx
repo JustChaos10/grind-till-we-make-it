@@ -152,8 +152,11 @@ describe('schedule optimizer page', () => {
     })
   })
 
-  it('pins a timeline operation and sends its saved operation ID with the next run', async () => {
-    const operation = makeOperations(1)[0]
+  it.each([
+    ['from the timeline row, without a download', 'saved-op-7', 0],
+    ['from the saved run when an older answer has none', undefined, 1],
+  ])('pins an operation and sends its saved ID %s', async (_, rowId, downloads) => {
+    const operation = { ...makeOperations(1)[0], operation_id: rowId }
     const metrics = {
       late_orders: 0,
       avg_wip_age_hours: 10,
@@ -222,6 +225,9 @@ describe('schedule optimizer page', () => {
     fireEvent.click(screen.getByRole('button', { name: /^Run optimization$/ }))
     await waitFor(() => expect(optimizeBodies).toHaveLength(2))
     expect(JSON.parse(optimizeBodies[1]).pin_operation_ids).toEqual(['saved-op-7'])
+    expect(
+      fetchMock.mock.calls.filter(([path]) => String(path).endsWith('/api/schedules/proposed-1')),
+    ).toHaveLength(downloads)
   })
 
   it('drops a timeline pin when the shown run changes while the saved run loads', async () => {

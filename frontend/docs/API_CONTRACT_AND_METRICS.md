@@ -167,6 +167,7 @@ type Metrics = {
 }
 
 type ScheduledOperation = {
+  operation_id?: string
   operation_key?: string | null
   work_order_id: string
   wo_number: string
@@ -182,7 +183,7 @@ type ScheduledOperation = {
   delay_reason: string | null
 }
 
-`operation_key` identifies the same logical operation across timeline refreshes and is independent of its assigned resource and times. Repeated stages require distinct operation keys from their producer. Older saved scenarios may omit this field. Use saved operation IDs for pinning and dispatch.
+`operation_key` identifies the same logical operation across timeline refreshes and is independent of its assigned resource and times. Repeated stages require distinct operation keys from their producer. Older saved scenarios may omit this field. It is 16 hexadecimal characters (64 in older retry receipts). Use saved operation IDs for pinning and dispatch. `operation_id` is that ID on the rows of `POST /api/schedule/optimize`; scenario and promise rows have none, and older retry receipts omit it, so read `GET /api/schedules/{id}` then.
 
 type LateOrder = {
   work_order_id: string
