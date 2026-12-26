@@ -1131,6 +1131,11 @@ def test_production_event_import_validates_references_and_timezone(client):
     invalid_second = {**event, "external_event_id": "evt-invalid-stage", "stage": "Unregistered Stage"}
     invalid_stage = client.post("/api/import/production-events", json={"events": [valid_first, invalid_second]})
     assert invalid_stage.status_code == 422
+    # The part has no route of its own, and the default route has no inspection stage.
+    inspected = {**event, "external_event_id": "evt-inspection", "stage": "Quality Inspection"}
+    unplanned = client.post("/api/import/production-events", json={"events": [inspected]})
+    assert unplanned.status_code == 422, unplanned.text
+    assert "not in the registered route" in unplanned.json()["detail"]
     assert client.get("/api/work-orders/NOT-A-WO/traceability").status_code == 404
     with sqlite3.connect(client.app.state.database_path) as connection:
         assert connection.execute("SELECT COUNT(*) FROM production_events").fetchone()[0] == 0
@@ -1250,6 +1255,18 @@ def test_production_events_follow_planned_transfers_and_reject_extreme_times(cli
     accepted = client.post(path, json={"events": [event]})
     assert accepted.status_code == 200, accepted.text
     elsewhere = client.post(path, json={"events": [{**event, "external_event_id": "cnc-2", "resource_id": origin}]})
+    assert elsewhere.status_code == 422 and "another plant" in elsewhere.json()["detail"]
+
+    # The move is done and its transfer is dropped. Events from before it may still arrive or be sent again.
+    with sqlite3.connect(client.app.state.database_path) as db:
+        db.execute("UPDATE work_orders SET current_stage = 'CNC Machining', plant = 'Plant-B', stage_transfers = NULL "
+                   "WHERE wo_number = ?", (number,))
+        furnace, = db.execute("SELECT id FROM resources WHERE stage = 'Sintering' AND plant = ?", (plant,)).fetchone()
+    late = {**event, "external_event_id": "sintering-1", "stage": "Sintering", "resource_id": furnace}
+    batch = client.post(path, json={"events": [late, {**event, "external_event_id": "cnc-3"}, event]})
+    assert batch.status_code == 200, batch.text
+    assert (batch.json()["accepted_count"], batch.json()["duplicate_count"]) == (2, 1)
+    elsewhere = client.post(path, json={"events": [{**event, "external_event_id": "cnc-4", "resource_id": origin}]})
     assert elsewhere.status_code == 422 and "another plant" in elsewhere.json()["detail"]
 
     for event_at in ("0001-01-01T00:00:00+05:00", "9999-12-31T23:00:00-05:00", "2026-01-01T00:00:00"):

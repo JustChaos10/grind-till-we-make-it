@@ -31,6 +31,7 @@ from pydantic import (
 )
 from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.exc import IntegrityError
 
@@ -91,6 +92,8 @@ ERP_SYNC_LOCK = 449010103323
 RETENTION_BATCH_SIZE = 50
 RETENTION_BATCHES_PER_PASS = 20
 MAX_ERP_CSV_ROWS = 10_000
+# One process answers every request, so a large import lets the others run after this many rows.
+IMPORT_TURN_ROWS = 200
 # The import history keeps every rejected row and its reasons; the log only needs enough to notice the problem.
 LOGGED_REJECTIONS = 5
 MAX_OPERATION_PINS = 100
@@ -315,6 +318,8 @@ class FlowBoardResponse(StrictModel):
     due_within_72h: int = 0
     due_next: list[DueOrder] = []
     needs_decision: NeedsDecision | None = None
+    # The body of GET /api/factory/metadata, so the page needs no third request.
+    dataset: dict | None = None
 
 
 class FreezeWindow(StrictModel):
@@ -608,7 +613,7 @@ def dispatch_summary(row: ScheduleDispatch) -> dict:
         "released_by": row.actor_id,
         "released_at": utc_timestamp(row.released_at),
         "planning_origin": utc_timestamp(row.planning_origin),
-        "operation_count": len(row.manifest["operations"]),
+        "operation_count": len(row.manifest["operations"]) if row.operation_count is None else row.operation_count,
     }
 
 
@@ -745,6 +750,7 @@ async def approve_schedule_dispatch(
     release = ScheduleDispatch(
         schedule_version_id=version.id, source=source, actor_id=actor_id,
         released_at=datetime.now(timezone.utc), planning_origin=planning_origin, manifest=manifest,
+        operation_count=len(operations),
     )
     session.add(release)
     await session.commit()
@@ -794,9 +800,13 @@ async def dispatch_feed(
         manifest = {key: value for key, value in release.manifest.items() if key != "decision_override"}
         return {**dispatch_summary(release), **manifest}
     releases = (await session.scalars(
-        statement.where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
+        statement.options(defer(ScheduleDispatch.manifest))  # Each file can be megabytes; a summary needs none.
+        .where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
     )).all()
     page = releases[:50]
+    for release in page:
+        if release.operation_count is None:  # Saved without the count, so this file must be read after all.
+            await session.refresh(release, ["manifest"])
     return {
         "items": [dispatch_summary(release) for release in page],
         "next_after_id": page[-1].id if page else after_id,
@@ -1330,6 +1340,12 @@ async def _reconcile_erp_csv(
     imported = created = updated = unchanged = 0
     rejected = []
     for row_number, raw in enumerate(rows, start=2):
+        if row_number % IMPORT_TURN_ROWS == 0:
+            # Saving in parts matters as much: 10,000 changed orders saved at once also block. The commit
+            # stays at the end, so nobody sees half an import and a failure saves nothing.
+            if batch is not None:
+                await session.flush()
+            await asyncio.sleep(0)
         row = {
             key.strip().casefold(): str(value or "").strip()
             for key, value in raw.items() if key is not None
@@ -1518,15 +1534,20 @@ async def _reconcile_erp_csv(
         locations = {}
         if plant and stage in selected_route:
             remaining_route = selected_route[selected_route.index(stage):]
+            # The lot has finished the stage before and has not left yet: the row repeats what is recorded.
+            waiting = bool(existing_order and (existing_order.stage_transfers or {}).get(stage)
+                           and (existing_order.current_stage, existing_order.plant) == (stage, plant))
             try:
-                if existing_order and existing_order.stage_transfers and existing_order.current_stage in selected_route:
+                if (not waiting and existing_order and existing_order.stage_transfers
+                        and existing_order.current_stage in selected_route):
                     previous_route = selected_route[selected_route.index(existing_order.current_stage):]
                     expected_plant = stage_plants(
                         existing_order.plant, previous_route, existing_order.stage_transfers
                     ).get(stage)
                     if expected_plant and expected_plant != plant:
                         raise ValueError(f"Work order must be reported at {expected_plant} for {stage}")
-                transfers = erp_transfers(row.get("stage_transfers"), remaining_route, plant, known_plants, existing_order)
+                transfers = erp_transfers(row.get("stage_transfers"), remaining_route, plant, known_plants,
+                                          existing_order, waiting=waiting)
                 locations = stage_plants(plant, remaining_route, transfers)
             except ValueError as exc:
                 errors.append(str(exc))
@@ -2090,14 +2111,14 @@ async def import_batch_rejections(
 
 @app.get("/api/factory/metadata", dependencies=[Depends(require_api_access)])
 async def factory_metadata(session: AsyncSession = Depends(get_session)) -> dict:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     return await factory_import.dataset_metadata(session)
 
 
 @app.get("/api/factory/readiness", dependencies=[Depends(require_api_access)])
 async def factory_readiness_report(session: AsyncSession = Depends(get_session)) -> dict:
     """Read-only input coverage and consistency review for the current factory snapshot."""
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     resources = list((await session.scalars(select(Resource).order_by(Resource.id))).all())
     parts = list((await session.scalars(select(Part).order_by(Part.sku_code))).all())
     orders = list((await session.scalars(select(WorkOrder).order_by(WorkOrder.wo_number))).all())
@@ -2107,7 +2128,7 @@ async def factory_readiness_report(session: AsyncSession = Depends(get_session))
 
 @app.get("/api/flow-board", response_model=FlowBoardResponse, dependencies=[Depends(require_api_access)])
 async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardResponse:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     open_orders = list((await session.scalars(open_work_orders())).all())
     resources = list((await session.scalars(select(Resource))).all())
     total = len(open_orders)
@@ -2159,8 +2180,10 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
             ))
     active = [order for order in open_orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     due_next = sorted(active, key=lambda order: (order.due_date_hours, order.wo_number))
-    decisions = await build_exceptions(session, resources, open_orders)
+    dataset = await factory_import.dataset_metadata(session)
+    decisions = await build_exceptions(session, resources, open_orders, dataset_type=dataset["dataset_type"])
     return FlowBoardResponse(
+        dataset=dataset,
         total_wip_orders=total,
         orders_on_hold=total - len(active),
         due_within_72h=sum(order.due_date_hours <= 72 for order in active),
@@ -2212,7 +2235,7 @@ async def _route_map(session, open_orders, resources, stage_order) -> RouteMap:
 
 @app.get("/api/catalog", dependencies=[Depends(require_api_access)])
 async def catalog(session: AsyncSession = Depends(get_session)) -> dict:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     """Return the public IDs and labels needed to configure what-if runs."""
     resources = list((await session.scalars(select(Resource).order_by(Resource.stage, Resource.name))).all())
     parts = {part.id: part for part in (await session.scalars(select(Part))).all()}
@@ -2324,9 +2347,7 @@ async def import_production_events(
         if part is None:
             raise HTTPException(status_code=409, detail=f"Event {index}: work order '{order.wo_number}' references a missing part master.")
         if order.id not in route_by_order:
-            route_by_order[order.id] = tuple(part.process_route) if part.process_route else tuple(
-                stage for stage in STAGES if part.requires_machining or stage != "CNC Machining"
-            )
+            route_by_order[order.id] = tuple(part.process_route or default_route(part.requires_machining))
         if event.stage not in route_by_order[order.id]:
             raise HTTPException(
                 status_code=422,
@@ -2338,7 +2359,10 @@ async def import_production_events(
                 raise HTTPException(status_code=422, detail=f"Event {index}: unknown resource_id '{event.resource_id}'.")
             if resource.stage != event.stage:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' is not a {event.stage} resource.")
-            plant = stage_plants(order.plant, route_by_order[order.id], order.stage_transfers)[event.stage]
+            # The order holds its present plant and the moves still ahead, so nothing says where a finished stage ran.
+            route = route_by_order[order.id]
+            ahead = route[route.index(order.current_stage):] if order.current_stage in route else route
+            plant = stage_plants(order.plant, ahead, order.stage_transfers).get(event.stage)
             if plant and resource.plant != plant:
                 raise HTTPException(status_code=422, detail=f"Event {index}: resource '{resource.name}' belongs to another plant.")
         if event.quantity is not None and event.quantity > order.quantity:
@@ -2539,7 +2563,11 @@ def _order_specs(work_orders: list[WorkOrder]) -> list[OrderSpec]:
     ) for order in work_orders]
 
 
-def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: list[Resource]) -> list[dict]:
+def _timeline(
+    result, orders: list[WorkOrder], parts: list[Part], resources: list[Resource],
+    operation_ids: list[str] | None = None,
+) -> list[dict]:
+    """Rows for the page; `operation_ids` are the saved IDs of `result.operations`, in the same order."""
     order_map = {order.id: order for order in orders}
     part_map = {part.id: part for part in parts}
     resource_map = {resource.id: resource for resource in resources}
@@ -2551,9 +2579,13 @@ def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: lis
         identity = (*order_stage, operation.operation_key)
         if identities[identity] != 1 or (operation.operation_key is None and stage_counts[order_stage] != 1):
             return None
-        return sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()
+        # Only matches rows between timelines, so 64 bits are plenty.
+        return sha256(json.dumps(identity, ensure_ascii=True).encode("ascii")).hexdigest()[:16]
 
+    rows = zip(result.operations, operation_ids or [None] * len(result.operations), strict=True)
     return [{
+        # Saved plans only: pinning a row of one needs no second request.
+        **({"operation_id": operation_id} if operation_id else {}),
         "operation_key": operation_key(operation),
         "work_order_id": operation.work_order_id,
         "wo_number": order_map[operation.work_order_id].wo_number,
@@ -2567,7 +2599,9 @@ def _timeline(result, orders: list[WorkOrder], parts: list[Part], resources: lis
         "batch_id": operation.batch_id,
         "is_late": operation.is_late,
         "delay_reason": operation.delay_reason,
-    } for operation in sorted(result.operations, key=lambda op: (op.start_hour, op.stage, op.work_order_id))]
+    } for operation, operation_id in sorted(
+        rows, key=lambda row: (row[0].start_hour, row[0].stage, row[0].work_order_id),
+    )]
 
 
 def _why_late(result, orders: list[WorkOrder]) -> list[dict]:
@@ -2595,7 +2629,10 @@ def _planning_origin_at(provenance: dict) -> datetime | None:
     return None
 
 
-async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, mode: str | None = None) -> str:
+async def _persist_schedule(
+    session: AsyncSession, result, provenance: dict, *, mode: str | None = None,
+) -> tuple[str, list[str]]:
+    """Add the run; returns its ID and one operation ID per `result.operations`."""
     version_id = f"sv-{uuid.uuid4().hex}"
     version = ScheduleVersion(
         id=version_id,
@@ -2610,8 +2647,9 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
         provenance=provenance,
     )
     session.add(version)
+    operation_ids = [f"op-{uuid.uuid4().hex}" for _ in result.operations]
     session.add_all([ScheduledOperation(
-        id=f"op-{uuid.uuid4().hex}",
+        id=operation_id,
         schedule_version_id=version_id,
         work_order_id=operation.work_order_id,
         resource_id=operation.resource_id,
@@ -2621,8 +2659,8 @@ async def _persist_schedule(session: AsyncSession, result, provenance: dict, *, 
         batch_id=operation.batch_id,
         is_late=operation.is_late,
         delay_reason=operation.delay_reason,
-    ) for operation in result.operations])
-    return version_id
+    ) for operation_id, operation in zip(operation_ids, result.operations, strict=True)])
+    return version_id, operation_ids
 
 
 def _validate_generated_schedule(
@@ -2905,8 +2943,8 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> tupl
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
         for provenance in (baseline_provenance, optimized_provenance):
             provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
-    baseline_id = await _persist_schedule(session, baseline_result, baseline_provenance)
-    optimized_id = await _persist_schedule(session, optimized_result, optimized_provenance)
+    baseline_id, baseline_operation_ids = await _persist_schedule(session, baseline_result, baseline_provenance)
+    optimized_id, optimized_operation_ids = await _persist_schedule(session, optimized_result, optimized_provenance)
 
     comparison = {
         "baseline": {**baseline_result.metrics, "schedule_version_id": baseline_id, "provenance": baseline_provenance},
@@ -2937,8 +2975,8 @@ async def _optimize_run(request: OptimizeRequest, session: AsyncSession) -> tupl
     response = {
         "comparison": comparison,
         "gantt": {
-            "baseline": _timeline(baseline_result, work_orders, parts, resources),
-            "optimized": _timeline(optimized_result, work_orders, parts, resources),
+            "baseline": _timeline(baseline_result, work_orders, parts, resources, baseline_operation_ids),
+            "optimized": _timeline(optimized_result, work_orders, parts, resources, optimized_operation_ids),
         },
         "why_late": {
             "baseline": _why_late(baseline_result, work_orders),
@@ -3627,10 +3665,10 @@ async def _simulate_run(
     if request.save_name is not None:
         await save_replay_snapshot(session, input_snapshot_id, snapshot_payload)
         input_provenance["replay_snapshot_version"] = REPLAY_SNAPSHOT_VERSION
-        reference_id = await _persist_schedule(
+        reference_id, _ = await _persist_schedule(
             session, reference, {**input_provenance, **reference_provenance}, mode="SCENARIO_REFERENCE",
         )
-        scenario_id = await _persist_schedule(
+        scenario_id, _ = await _persist_schedule(
             session, scenario, {
                 **input_provenance,
                 **scenario_provenance,

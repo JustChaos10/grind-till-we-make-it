@@ -210,6 +210,7 @@ def _sort_key(item: ExceptionItem) -> tuple[int, float, float, str]:
 
 async def build_exceptions(
     session: AsyncSession, resources: list[Resource], orders: list[WorkOrder], now: datetime | None = None,
+    *, dataset_type: str | None = None,
 ) -> ExceptionsResponse:
     """Build the inbox from records the caller has read; their order does not matter."""
     now = now or datetime.now(timezone.utc)
@@ -224,7 +225,8 @@ async def build_exceptions(
     counts: dict[str, int] = {}
     for item in items:
         counts[item.kind] = counts.get(item.kind, 0) + 1
-    dataset_type = (await factory_import.dataset_metadata(session))["dataset_type"]
+    if dataset_type is None:
+        dataset_type = (await factory_import.dataset_metadata(session))["dataset_type"]
     return ExceptionsResponse(
         items=items[:MAX_ITEMS], total=len(items), counts_by_kind=counts, dataset_type=dataset_type,
         generated_at=now.isoformat(),
@@ -233,7 +235,7 @@ async def build_exceptions(
 
 @router.get("/api/exceptions", response_model=ExceptionsResponse)
 async def exceptions(session: AsyncSession = Depends(get_session)) -> ExceptionsResponse:
-    await factory_import.lock_factory(session)
+    await factory_import.snapshot_factory(session)
     resources = list((await session.scalars(select(Resource))).all())
     orders = list((await session.scalars(open_work_orders())).all())
     return await build_exceptions(session, resources, orders)

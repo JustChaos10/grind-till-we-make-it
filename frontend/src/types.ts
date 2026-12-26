@@ -1,4 +1,6 @@
 /** API response types mirror frontend/docs/API_CONTRACT_AND_METRICS.md. */
+import type { FactoryMetadata } from './workbench'
+
 export type Queue = {
   stage: string
   queue_depth: number
@@ -26,6 +28,8 @@ export type Board = {
   due_next?: DueOrder[]
   /** First items of GET /api/exceptions, so the board agrees with the Needs decision page. */
   needs_decision?: NeedsDecision | null
+  /** The body of GET /api/factory/metadata. Older APIs omit it. */
+  dataset?: FactoryMetadata | null
 }
 
 export type DueOrder = {
@@ -160,6 +164,8 @@ export type WorkOrderTrace = {
 }
 
 export type ScheduledOperation = {
+  /** The saved row's ID, on optimizer timelines. Older retry receipts omit it. */
+  operation_id?: string
   operation_key?: string | null
   work_order_id: string
   wo_number: string

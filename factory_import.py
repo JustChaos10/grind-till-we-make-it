@@ -57,6 +57,20 @@ async def lock_factory(session, *, write=False):
         raise HTTPException(status_code=503, detail="Factory locking is not supported by this database")
 
 
+async def snapshot_factory(session):
+    """One unchanging view of the factory for a page that only reads; call it before any query.
+
+    PostgreSQL queues a new shared lock behind a waiting writer. With lock_factory, an import that
+    waited for a running plan therefore held up every page load until the plan was done. A
+    repeatable-read snapshot needs no lock: it shows the factory as it was before a save or after it,
+    never part of one. Requests that solve or save must keep using lock_factory.
+    """
+    if session.get_bind().dialect.name == "postgresql":
+        await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+    else:
+        await lock_factory(session)
+
+
 async def require_fresh_import_timestamp(session, source, timestamp, *, write=False):
     stamp = parse_timestamp(timestamp)
     if not stamp and os.getenv("APP_ENV", "development").lower() == "production":
@@ -218,13 +232,14 @@ async def batch_rejections(session, batch_id, *, offset, limit):
 
 async def dataset_origin(session):
     """Describe known origin without guessing the origin of pre-audit records."""
-    marker = (await session.scalars(select(ImportBatch).where(ImportBatch.source == "demo_seed")
-                                    .order_by(ImportBatch.received_at.desc()).limit(1))).first()
+    # Only the ID: a whole batch row carries its rejected rows.
+    marker_id = await session.scalar(select(ImportBatch.id).where(ImportBatch.source == "demo_seed")
+                                     .order_by(ImportBatch.received_at.desc()).limit(1))
     modified = await session.scalar(select(select(ImportBatch.id).where(
         ImportBatch.source != "demo_seed", (ImportBatch.created + ImportBatch.updated) > 0,
     ).exists()))
-    if marker:
-        return ("mixed" if modified else "synthetic"), marker.id
+    if marker_id is not None:
+        return ("mixed" if modified else "synthetic"), marker_id
     return ("import_activity" if modified else "unknown"), None
 
 

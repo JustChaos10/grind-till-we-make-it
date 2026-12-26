@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import { ChevronRight, Info } from 'lucide-react'
 import { objectiveLabels, solverSummary } from './api'
 import { comparableHorizons, throughputCaption } from './appHelpers'
@@ -113,7 +113,8 @@ export function ScenarioRefusal({
 }
 
 /** What one scenario does to the plan: verdict, measures, affected orders and timeline. */
-export function ScenarioResults({
+// Memoized: typing in the scenario form must not redraw the last result and its timeline.
+export const ScenarioResults = memo(function ScenarioResults({
   simulation,
   submittedInputs,
   resources,
@@ -538,4 +539,4 @@ export function ScenarioResults({
       </div>
     </section>
   )
-}
+})

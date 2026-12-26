@@ -8,7 +8,7 @@ Run from the repository root with the project virtual environment and PostgreSQL
 
 The script initializes a temporary cluster on localhost. It inserts linked synthetic records at `0001_initial`, an import batch at `0005_import_batches`, solve receipts at `0006_solve_requests`, and a lifecycle event at `0014_schedule_lifecycle`. It checks that later migrations preserve the legacy records and apply the expected defaults.
 
-At the latest revision it adds manufacturing records, observed activity, a published plan, a replay snapshot, a continuous furnace, and a part with an approved Debinding recipe. It also adds inspection evidence, a dispatch with an execution receipt, lot-split and route-change audits, and an expiration event for a deleted schedule. It restores a custom-format `pg_dump` to a second database, compares all fields in the 18 application tables and the Alembic revision, and inserts a lifecycle event to check the restored ID sequence. The script stops the server and removes the temporary cluster and dump.
+At the latest revision it adds manufacturing records, observed activity, a published plan, a replay snapshot, a continuous furnace, and a part with an approved Debinding recipe. It also adds inspection evidence, a dispatch with an execution receipt, lot-split, route-change and master-data audits, a plan decision, a production event with a measurement, an archived scheduling runtime, and an expiration event for a deleted schedule. It restores a custom-format `pg_dump` to a second database, compares all fields in the 23 application tables and the Alembic revision, and inserts a lifecycle event to check the restored ID sequence. The script stops the server and removes the temporary cluster and dump.
 
 This checks migration and recovery mechanics, not plant-data acceptance. The records are synthetic fixtures, not historical MIM data. It does not validate every possible legacy dataset, PostgreSQL version, backup policy, access control, or production recovery time. The nullable plant field requires a real-data backfill before active orders can be scheduled; see the README.
 
@@ -23,3 +23,5 @@ Verified on 2026-12-02 with PostgreSQL 16.16. The populated `0001_initial` datab
 Verified on 2026-12-02 with PostgreSQL 16.16. The populated `0001_initial` database upgraded through `0021_continuous_furnace`. All 13 application tables and the revision matched after restore. The next lifecycle event used the correct ID.
 
 Verified on 2026-12-03 with PostgreSQL 16.16. The populated `0001_initial` database upgraded through `0027_debinding_recipe`. All 18 application tables and the revision matched after restore. The next lifecycle event used the correct ID.
+
+Verified on 2026-12-25 with PostgreSQL 18.1. The populated `0001_initial` database upgraded through `0032_runtime_archives`. All 23 application tables and the revision matched after restore. The next lifecycle event used the correct ID.

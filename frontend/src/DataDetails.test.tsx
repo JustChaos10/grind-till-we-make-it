@@ -2,7 +2,13 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { api } from './api'
 import { DataDetails } from './DataDetails'
+import { hourNumber } from './format'
 
+// Every table row writes three hours, so these calls count the rows drawn.
+vi.mock('./format', async (original) => {
+  const actual = await original<typeof import('./format')>()
+  return { ...actual, hourNumber: vi.fn(actual.hourNumber) }
+})
 vi.mock('./api', async (original) => ({
   ...(await original<typeof import('./api')>()),
   api: vi.fn(),
@@ -303,4 +309,35 @@ it('keeps the page buttons when the list became shorter than the page shown', as
   await waitFor(() => expect(back).toBeEnabled())
   fireEvent.click(back)
   expect(await screen.findByRole('button', { name: 'WO-1' })).toBeVisible()
+})
+
+it('redraws only the pinned row, and the other rows still use the newest handler', async () => {
+  answers['/api/schedules/run-long'] = () => ({
+    ...version('run-long'),
+    operations: Array.from({ length: 60 }, (_, index) =>
+      operation(`op-${index}`, `wo-${index}`, 'Molding'),
+    ),
+    time_origin: 'Hour 0.',
+  })
+  window.history.replaceState(null, '', '/?schedule=run-long#data')
+  const { props, view } = show()
+  const first = await screen.findByRole('button', { name: 'Pin Molding for wo-2' })
+  expect(first).toHaveAttribute('aria-pressed', 'false')
+
+  // The app hands over a new handler and a new list of pins on every change.
+  const newest = vi.fn()
+  vi.mocked(hourNumber).mockClear()
+  view.rerender(
+    <DataDetails
+      {...props}
+      pins={[{ ...operation('op-2', 'wo-2', 'Molding'), scheduleId: 'run-long' }]}
+      onTogglePin={(group) => newest(group)}
+    />,
+  )
+  expect(first).toHaveAttribute('aria-pressed', 'true')
+  // All 60 rows would write 180.
+  expect(vi.mocked(hourNumber).mock.calls.length).toBeLessThan(30)
+  fireEvent.click(screen.getByRole('button', { name: 'Pin Molding for wo-3' }))
+  expect(newest).toHaveBeenCalledTimes(1)
+  expect(props.onTogglePin).not.toHaveBeenCalled()
 })

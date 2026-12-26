@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 import subprocess
@@ -8,6 +9,8 @@ from contextlib import closing
 
 from alembic.config import Config
 from alembic.script import ScriptDirectory
+
+from scripts.verify_postgres_recovery import ALL_TABLES
 
 
 def test_fresh_database_migrates_to_head(tmp_path):
@@ -32,6 +35,8 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert "resource_utilization_windows" in tables
     assert "schedule_lifecycle_events" in tables
     assert {"plan_decisions", "production_events"} <= tables
+    # The PostgreSQL recovery check compares exactly these tables, so a new migration must add its own.
+    assert {name for name in tables if not name.startswith("sqlite_")} == {*ALL_TABLES, "alembic_version"}
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
@@ -103,3 +108,30 @@ def test_migrated_schema_matches_the_models(tmp_path):
     finally:
         engine.dispose()
     assert differences == [], "Add an Alembic migration for these model changes"
+
+
+def test_dispatch_count_migration_counts_releases_already_saved(tmp_path):
+    database_path = tmp_path / "dispatch-count.db"
+    env = {**os.environ, "APP_ENV": "development", "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}"}
+
+    def migrate(*args):
+        result = subprocess.run([sys.executable, "-m", "alembic", *args], capture_output=True, text=True, env=env)
+        assert result.returncode == 0, result.stdout + result.stderr
+
+    migrate("upgrade", "0032_runtime_archives")
+    # An override reason may hold any character, including NUL.
+    manifests = [{"operations": []}, {"operations": [{"id": "a"}] * 3, "decision_override": {"reason": "a\x00b"}}]
+    with closing(sqlite3.connect(database_path)) as connection, connection:
+        connection.executemany(
+            "INSERT INTO schedule_dispatches (schedule_version_id, source, actor_id, released_at, planning_origin,"
+            " manifest) VALUES (?, 'mes', 'a', '2026-12-01 00:00:00', '2026-12-01 00:00:00', ?)",
+            [(f"plan-{number}", json.dumps(manifest)) for number, manifest in enumerate(manifests)],
+        )
+
+    migrate("upgrade", "head")
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("SELECT operation_count FROM schedule_dispatches ORDER BY id").fetchall() == [(0,), (3,)]
+
+    migrate("downgrade", "0032_runtime_archives")
+    with closing(sqlite3.connect(database_path)) as connection:
+        assert connection.execute("SELECT count(*) FROM schedule_dispatches").fetchone() == (2,)

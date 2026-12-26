@@ -167,6 +167,7 @@ type Metrics = {
 }
 
 type ScheduledOperation = {
+  operation_id?: string
   operation_key?: string | null
   work_order_id: string
   wo_number: string
@@ -182,7 +183,7 @@ type ScheduledOperation = {
   delay_reason: string | null
 }
 
-`operation_key` identifies the same logical operation across timeline refreshes and is independent of its assigned resource and times. Repeated stages require distinct operation keys from their producer. Older saved scenarios may omit this field. Use saved operation IDs for pinning and dispatch.
+`operation_key` identifies the same logical operation across timeline refreshes and is independent of its assigned resource and times. Repeated stages require distinct operation keys from their producer. Older saved scenarios may omit this field. It is 16 hexadecimal characters (64 in older retry receipts). Use saved operation IDs for pinning and dispatch. `operation_id` is that ID on the rows of `POST /api/schedule/optimize`; scenario and promise rows have none, and older retry receipts omit it, so read `GET /api/schedules/{id}` then.
 
 type LateOrder = {
   work_order_id: string
@@ -352,7 +353,7 @@ Send the request without `preview_token` to inspect the `before` and `after` val
 - `GET /api/published-schedules?schedule_id=…` lists plans for the run’s input fingerprint. `GET /api/published-schedules/{plan_id}/compare?schedule_id=…` returns coverage counts and paginated order results. Both routes accept `offset` and `limit`.
 - Completion is the last operation end per order. The delta subtracts the published completion hour from the optimized completion hour. A delta is available only when the stage counts match for the order. Orders with missing or mismatched coverage have separate statuses.
 
-`GET /api/flow-board` also returns `orders_on_hold`, `due_within_72h` and `due_next` (both leave out held orders) and `needs_decision`, the total, counts and first three items of `GET /api/exceptions`. Exception items about an order carry `due_date_hours`, `priority` and `quantity`; `action.target` is null when the next step happens outside IndoFlow. Run provenance, quotes and objective comparisons report `reproducible`: false means the clock ended the search, so the same inputs may give another plan. `due_date_impact` lists every order whose completion or due date moves by 0.25 h or more, with its plant and priority.
+`GET /api/flow-board` also returns `orders_on_hold`, `due_within_72h` and `due_next` (both leave out held orders) and `needs_decision`, the total, counts and first three items of `GET /api/exceptions`. Its `dataset` is the body of `GET /api/factory/metadata`; the page calls that route only when an older API sends no `dataset`. Exception items about an order carry `due_date_hours`, `priority` and `quantity`; `action.target` is null when the next step happens outside IndoFlow. Run provenance, quotes and objective comparisons report `reproducible`: false means the clock ended the search, so the same inputs may give another plan. `due_date_impact` lists every order whose completion or due date moves by 0.25 h or more, with its plant and priority.
 
 ### Solver objective and optimality gap
 

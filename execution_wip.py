@@ -17,8 +17,9 @@ stage, stages missing from the route, and locks whose planned end has already pa
 are listed as skipped with their reason and left unchanged.
 
 Moves between plants up to the receipted stage are done: the order is recorded at that
-stage's plant and those transfers are dropped. A move to the next stage is still ahead,
-so it stays on the order and planning counts its travel time from model hour zero.
+stage's plant and those transfers are dropped. The machine in the release says which plant
+that was. A move to the next stage is still ahead, so it stays on the order and planning
+counts its travel time from model hour zero.
 """
 
 from collections import defaultdict
@@ -53,6 +54,16 @@ def _state(order: WorkOrder) -> dict:
     }
 
 
+def _moves_ahead(plant: str, stages: list[str], order: WorkOrder) -> dict | None:
+    """The order's transfers for these stages, without a move to the plant where the lot already is."""
+    moves = {}
+    for stage in stages:
+        move = (order.stage_transfers or {}).get(stage)
+        if move and move["plant"] != plant:
+            moves[stage], plant = move, move["plant"]
+    return moves or None
+
+
 async def _model_offset_hours(session, release: ScheduleDispatch, grid: PlanningGrid) -> float:
     """Hours from the release's planning origin to the current model hour zero."""
     resources = (await session.scalars(select(Resource))).all()
@@ -85,6 +96,10 @@ async def preview_execution_wip(session, dispatch_id: int, grid: PlanningGrid = 
     parts = {part.id: part for part in (await session.scalars(
         select(Part).where(Part.id.in_({order.part_id for order in orders.values()})),
     )).all()} if orders else {}
+    machines = {operation["resource_id"] for operations in by_order.values() for operation in operations}
+    plants = dict((await session.execute(
+        select(Resource.id, Resource.plant).where(Resource.id.in_(machines)),
+    )).all()) if machines else {}
     offset = await _model_offset_hours(session, release, grid)
 
     changes, unchanged, skipped = [], [], []
@@ -117,19 +132,21 @@ async def preview_execution_wip(session, dispatch_id: int, grid: PlanningGrid = 
         operation, event = max(active, key=lambda pair: (route.index(pair[0]["stage"]), pair[1].id))
         stage_index = route.index(operation["stage"])
         before = _state(order)
-        located = {
-            "plant": stage_plants(order.plant, route, order.stage_transfers)[operation["stage"]],
-            "stage_transfers": {stage: move for stage, move in (order.stage_transfers or {}).items()
-                                if stage in route[stage_index + 1:]} or None,
-        }
+        plant = (plants.get(operation["resource_id"])
+                 or stage_plants(order.plant, route, order.stage_transfers)[operation["stage"]])
+        located = {"plant": plant, "stage_transfers": _moves_ahead(plant, route[stage_index + 1:], order)}
         if event.status == "IN_PROGRESS":
             until = round(operation["end_hour"] - offset, 6)
             if until <= 0:
                 skip(f"The planned end of {operation['stage']} has passed on the current model clock; "
                      "record the remaining time from the MES")
-                continue
-            after = {**before, **located, "status": "IN_PROGRESS", "current_stage": operation["stage"],
-                     "locked_resource_id": operation["resource_id"], "locked_until_hour": until}
+                if order.current_stage != operation["stage"] or before == {**before, **located}:
+                    continue
+                # The lock is unknown, but the lot has arrived: its travel time must not be planned again.
+                after = {**before, **located}
+            else:
+                after = {**before, **located, "status": "IN_PROGRESS", "current_stage": operation["stage"],
+                         "locked_resource_id": operation["resource_id"], "locked_until_hour": until}
         elif stage_index + 1 < len(route):
             after = {**before, **located, "status": "QUEUED", "current_stage": route[stage_index + 1],
                      "locked_resource_id": None, "locked_until_hour": 0.0,
