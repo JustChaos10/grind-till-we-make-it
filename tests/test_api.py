@@ -298,10 +298,14 @@ def test_admin_token_does_not_open_or_authorize_normal_api(client, monkeypatch):
     ).status_code == 401
 
 
-def test_seed_api_is_disabled_in_production(client, monkeypatch):
+@pytest.mark.parametrize("legacy_override", [False, True])
+def test_seed_api_is_disabled_in_production(client, monkeypatch, legacy_override):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
-    monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")  # An old override that must stay without effect.
+    if legacy_override:
+        monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")
+    else:
+        monkeypatch.delenv("ENABLE_PRODUCTION_SEED", raising=False)
     seed_database = AsyncMock()
     monkeypatch.setattr(main, "seed_database", seed_database)
     response = client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"})

@@ -39,7 +39,10 @@ def test_order_promise_quotes_a_finish_and_the_orders_it_delays_without_saving(c
     assert body['planned_completion_hours'] > 0
     assert body['on_time'] == (body['planned_completion_hours'] <= 48)
     assert body['late_by_hours'] == pytest.approx(max(0, body['planned_completion_hours'] - 48), abs=0.01)
+    assert isinstance(body['reproducible'], bool)
     existing = body['existing_orders']
+    assert existing['newly_late'] <= existing['late_after']
+    assert len(existing['delayed']) == existing['delayed_count']
     late_flags = [row['becomes_late'] for row in existing['delayed']]
     assert late_flags == sorted(late_flags, reverse=True), 'newly late orders come first'
     assert all(row['delay_hours'] > 0 for row in existing['delayed'])

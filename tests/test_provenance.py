@@ -28,7 +28,9 @@ def test_drill_down_and_schedule_history(client, monkeypatch):
     assert detail['provenance']['feasible'] is True
     assert detail['provenance']['time_origin'] == 'planning_snapshot_relative_hours'
     assert detail['provenance'] == result.json()['comparison']['optimized']['provenance']
+    assert detail['provenance']['solve_elapsed_ms'] >= 0
     assert detail['operations']
+    assert all(op['modeled_wait_hours'] >= 0 for op in detail['operations'])
     numbers = {item['id']: item['wo_number'] for item in client.get('/api/work-orders?limit=200').json()['items']}
     assert all(op['wo_number'] == numbers[op['work_order_id']] for op in detail['operations'])
     assert client.get('/api/schedules/missing').status_code == 404

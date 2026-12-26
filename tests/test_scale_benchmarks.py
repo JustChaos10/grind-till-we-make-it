@@ -8,3 +8,4 @@ def test_scale_benchmark_runs_all_profiles_and_independently_validates():
     assert len(entry["objectives"]) == 5
     assert entry["fifo_reference"]["validation_passed"]
     assert all(item["validation_passed"] for item in entry["objectives"].values())
+    assert all(item["elapsed_seconds"] >= 0 for item in entry["objectives"].values())
