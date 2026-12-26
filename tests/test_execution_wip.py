@@ -1,8 +1,10 @@
 """Execution receipts become work-in-progress updates only after a named administrator confirms them."""
 
 import asyncio
+import csv
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+import io
 import json
 import sqlite3
 from dataclasses import replace
@@ -278,6 +280,69 @@ def test_work_after_a_move_is_recorded_at_the_destination(client, cross_plant_re
     assert location(client, order_id) == ('Plant-B', None)
     rows, _ = plan_factory(client, order_id)
     assert [row['Finishing']['plant'] for row in rows] == ['Plant-B', 'Plant-B']
+
+
+def erp_row(client, order_id, day, **cells):
+    """Import the order as the ERP sees it: its recorded facts, with some cells changed."""
+    with sqlite3.connect(client.app.state.database_path) as database:
+        database.row_factory = sqlite3.Row
+        row = dict(database.execute(
+            'SELECT wo_number, sku_code, plant, segment, alloy_family, quantity, due_date_hours, current_stage '
+            'FROM work_orders JOIN parts ON parts.id = part_id WHERE work_orders.id = ?', (order_id,)).fetchone())
+    content = io.StringIO()
+    writer = csv.DictWriter(content, list(row | cells))
+    writer.writeheader()
+    writer.writerow(row | cells)
+    response = client.post('/api/import/erp-csv', content=content.getvalue(), headers={
+        'X-Source-Timestamp': f'2036-01-{day:02}T00:00:00Z', **ADMIN})
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def test_the_erp_can_report_and_hold_a_lot_that_waits_for_its_move(client, cross_plant_release):
+    dispatch_id, order_id, operations = cross_plant_release
+    receipt(client, dispatch_id, operations['Sintering'], 'COMPLETED', 'sintered')
+    apply_wip(client, dispatch_id)
+
+    held = erp_row(client, order_id, 1, status='QUALITY_HOLD')
+    assert held['updated'] == 1, held
+    assert order_state(client, order_id)[:2] == ('QUALITY_HOLD', 'CNC Machining')
+    assert location(client, order_id) == ('Plant-A', CNC_MOVE), 'a hold does not move the lot'
+
+    finishing = {'Finishing': {'plant': 'Plant-A', 'hours': 1.0}}
+    changed = erp_row(client, order_id, 2, status='QUEUED', stage_transfers=json.dumps(finishing))
+    assert changed['updated'] == 1, changed
+    assert location(client, order_id) == ('Plant-A', CNC_MOVE | finishing), 'a plan for later stages keeps the move'
+    assert erp_row(client, order_id, 3, plant='Plant-B')['updated'] == 1
+    assert location(client, order_id) == ('Plant-B', finishing), 'the arrival ends the move'
+
+
+def test_the_machine_in_the_release_decides_the_plant(client, cross_plant_release):
+    dispatch_id, order_id, operations = cross_plant_release
+    receipt(client, dispatch_id, operations['CNC Machining'], 'IN_PROGRESS', 'cnc-started')
+    with sqlite3.connect(client.app.state.database_path) as database:
+        # An ERP file that lags the shop floor: the lot is still at the old plant, and its route is gone.
+        database.execute("UPDATE work_orders SET plant = 'Plant-A', stage_transfers = NULL WHERE id = ?", (order_id,))
+    after = apply_wip(client, dispatch_id)['after']
+    assert (after['plant'], after['locked_resource_id']) == ('Plant-B', operations['CNC Machining']['resource_id'])
+    plan_factory(client, order_id)
+
+
+def test_a_late_start_after_a_move_still_records_the_arrival(client, cross_plant_release):
+    dispatch_id, order_id, operations = cross_plant_release
+    receipt(client, dispatch_id, operations['Sintering'], 'COMPLETED', 'sintered')
+    apply_wip(client, dispatch_id)
+    receipt(client, dispatch_id, operations['CNC Machining'], 'IN_PROGRESS', 'cnc-late')
+    late = datetime.now(timezone.utc) + timedelta(hours=operations['CNC Machining']['end_hour'] + 1)
+    with sqlite3.connect(client.app.state.database_path) as database:
+        database.execute("UPDATE resources SET calendar_coverage = json_object('model_hour_zero', ?, "
+                         "'coverage_hours', 1000)", (late.isoformat(),))
+    preview = client.post(WIP, json={'dispatch_id': dispatch_id}, headers=ADMIN).json()
+    assert 'planned end' in preview['skipped'][0]['reason'], 'the time left is still unknown'
+    after = apply_wip(client, dispatch_id)['after']
+    assert (after['status'], after['locked_resource_id']) == ('QUEUED', None)
+    assert location(client, order_id) == ('Plant-B', None)
+    assert client.post(WIP, json={'dispatch_id': dispatch_id}, headers=ADMIN).json()['changes'] == []
 
 
 @pytest.mark.parametrize('method', ['cp_sat', 'dispatch', 'reference'])
