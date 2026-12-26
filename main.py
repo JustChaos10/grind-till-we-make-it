@@ -2653,7 +2653,8 @@ async def _persist_schedule(
     await session.flush()
     operation_ids = [f"op-{uuid.uuid4().hex}" for _ in result.operations]
     # Plain rows: one object per operation takes about four times as long, and every other request waits for it.
-    await session.execute(insert(ScheduledOperation), [{
+    # render_nulls: without it, a new statement starts whenever batch_id or delay_reason changes to or from None.
+    await session.execute(insert(ScheduledOperation).execution_options(render_nulls=True), [{
         "id": operation_id,
         "schedule_version_id": version_id,
         "work_order_id": operation.work_order_id,
