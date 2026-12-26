@@ -29,7 +29,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import (
     BaseModel, ConfigDict, Field, StringConstraints, ValidationError, model_validator,
 )
-from sqlalchemy import func, or_, select, text, tuple_, update
+from sqlalchemy import func, insert, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
@@ -2650,19 +2650,21 @@ async def _persist_schedule(
         provenance=provenance,
     )
     session.add(version)
+    await session.flush()
     operation_ids = [f"op-{uuid.uuid4().hex}" for _ in result.operations]
-    session.add_all([ScheduledOperation(
-        id=operation_id,
-        schedule_version_id=version_id,
-        work_order_id=operation.work_order_id,
-        resource_id=operation.resource_id,
-        stage=operation.stage,
-        start_hour=operation.start_hour,
-        end_hour=operation.end_hour,
-        batch_id=operation.batch_id,
-        is_late=operation.is_late,
-        delay_reason=operation.delay_reason,
-    ) for operation_id, operation in zip(operation_ids, result.operations, strict=True)])
+    # Plain rows: one object per operation takes about four times as long, and every other request waits for it.
+    await session.execute(insert(ScheduledOperation), [{
+        "id": operation_id,
+        "schedule_version_id": version_id,
+        "work_order_id": operation.work_order_id,
+        "resource_id": operation.resource_id,
+        "stage": operation.stage,
+        "start_hour": operation.start_hour,
+        "end_hour": operation.end_hour,
+        "batch_id": operation.batch_id,
+        "is_late": operation.is_late,
+        "delay_reason": operation.delay_reason,
+    } for operation_id, operation in zip(operation_ids, result.operations, strict=True)])
     return version_id, operation_ids
 
 
