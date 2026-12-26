@@ -3,6 +3,10 @@ from hashlib import sha256
 import json
 import sqlite3
 
+from sqlalchemy import event
+
+from database import engine
+
 
 def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path):
     assert client.post('/api/seed').status_code == 200
@@ -58,6 +62,9 @@ def test_named_release_and_source_bound_execution(client, monkeypatch, tmp_path)
     assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T14:00:00Z'}, headers=admin).json() == release
     assert client.post(approvals, json={**approval, 'planning_origin': '2026-12-03T15:00:00Z'}, headers=admin).status_code == 409
 
+    with sqlite3.connect(client.app.state.database_path) as database:
+        stored = database.execute('SELECT operation_count FROM schedule_dispatches WHERE id = ?', (release['id'],))
+        assert stored.fetchone() == (release['operation_count'],)
     releases = client.get(feed, headers=integration).json()
     assert releases['items'] == [release]
     assert client.get(feed, params={'after_id': releases['next_after_id']}, headers=integration).json()['items'] == []
@@ -150,3 +157,33 @@ def test_releasing_a_rejected_plan_needs_a_stated_override(client, monkeypatch, 
                           headers=integration).json()
     assert manifest['operations'] and 'decision_override' not in manifest
     assert client.post(approvals, json=approval, headers=admin).json() == released.json()
+
+
+def test_feed_lists_releases_without_reading_their_files(client, monkeypatch):
+    monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'count-mes')
+    monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'c' * 64)
+    ids = [9001, 9002, 9003]
+    # The last one was saved without a count, so the feed must count its file.
+    releases = list(zip(ids, ([{'id': 'a'}] * 3, [], [{'id': 'a'}] * 2), (3, 0, None)))
+    with sqlite3.connect(client.app.state.database_path) as database:
+        database.executemany(
+            'INSERT INTO schedule_dispatches (id, schedule_version_id, source, actor_id, released_at,'
+            ' planning_origin, manifest, operation_count) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            [(key, f'count-plan-{key}', 'count-mes', 'alice', '2026-12-03 14:00:00', '2026-12-03 14:00:00',
+              json.dumps({'operations': operations}), count) for key, operations, count in releases])
+    statements = []
+
+    def record(_connection, _cursor, statement, parameters, _context, _many):
+        statements.append(statement)
+
+    event.listen(engine.sync_engine, 'before_cursor_execute', record)
+    try:
+        listed = client.get('/api/integration/schedule-dispatch', headers={'Authorization': 'Bearer ' + 'c' * 64})
+    finally:
+        event.remove(engine.sync_engine, 'before_cursor_execute', record)
+        with sqlite3.connect(client.app.state.database_path) as database:
+            database.execute("DELETE FROM schedule_dispatches WHERE source = 'count-mes'")
+
+    assert [item['operation_count'] for item in listed.json()['items']] == [3, 0, 2]
+    assert len(statements) == 2  # the list, then the one file without a stored count
+    assert 'manifest' not in statements[0].split('FROM')[0]

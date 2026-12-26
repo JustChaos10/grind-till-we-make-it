@@ -30,6 +30,7 @@ from pydantic import (
 )
 from sqlalchemy import func, or_, select, text, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import defer
 from sqlalchemy.orm.attributes import flag_modified
 from sqlalchemy.exc import IntegrityError
 
@@ -594,7 +595,7 @@ def dispatch_summary(row: ScheduleDispatch) -> dict:
         "released_by": row.actor_id,
         "released_at": utc_timestamp(row.released_at),
         "planning_origin": utc_timestamp(row.planning_origin),
-        "operation_count": len(row.manifest["operations"]),
+        "operation_count": len(row.manifest["operations"]) if row.operation_count is None else row.operation_count,
     }
 
 
@@ -731,6 +732,7 @@ async def approve_schedule_dispatch(
     release = ScheduleDispatch(
         schedule_version_id=version.id, source=source, actor_id=actor_id,
         released_at=datetime.now(timezone.utc), planning_origin=planning_origin, manifest=manifest,
+        operation_count=len(operations),
     )
     session.add(release)
     await session.commit()
@@ -780,9 +782,13 @@ async def dispatch_feed(
         manifest = {key: value for key, value in release.manifest.items() if key != "decision_override"}
         return {**dispatch_summary(release), **manifest}
     releases = (await session.scalars(
-        statement.where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
+        statement.options(defer(ScheduleDispatch.manifest))  # Each file can be megabytes; a summary needs none.
+        .where(ScheduleDispatch.id > after_id).order_by(ScheduleDispatch.id).limit(51)
     )).all()
     page = releases[:50]
+    for release in page:
+        if release.operation_count is None:  # Saved without the count, so this file must be read after all.
+            await session.refresh(release, ["manifest"])
     return {
         "items": [dispatch_summary(release) for release in page],
         "next_after_id": page[-1].id if page else after_id,
