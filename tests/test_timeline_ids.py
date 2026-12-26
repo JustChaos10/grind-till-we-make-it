@@ -12,7 +12,7 @@ def placements(rows, id_field):
 def test_timeline_rows_carry_the_saved_ids(client):
     assert client.post("/api/seed", params={"profile": "compact"}).status_code == 200
     headers = {"Idempotency-Key": uuid.uuid4().hex}
-    body = {"time_limit_seconds": 1}
+    body = {"time_limit_seconds": 0.2}
     run = client.post("/api/schedule/optimize", json=body, headers=headers).json()
     for plan, rows in run["gantt"].items():
         version = run["comparison"][plan]["schedule_version_id"]

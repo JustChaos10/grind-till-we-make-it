@@ -7,60 +7,25 @@ import subprocess
 import sys
 from contextlib import closing
 
+from alembic import command
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+import database
 from scripts.verify_postgres_recovery import ALL_TABLES
 
 
-def test_fresh_database_migrates_to_head(tmp_path):
-    database_path = tmp_path / "migration-check.db"
-    env = os.environ.copy()
-    env["APP_ENV"] = "development"
-    env["DATABASE_URL"] = f"sqlite+aiosqlite:///{database_path.as_posix()}"
-    result = subprocess.run(
-        [sys.executable, "-m", "alembic", "upgrade", "head"],
-        check=False,
-        capture_output=True,
-        text=True,
-        env=env,
-    )
-    assert result.returncode == 0, result.stdout + result.stderr
-    with sqlite3.connect(database_path) as connection:
-        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
-        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-    assert revision == ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
-    assert {"resources", "parts", "work_orders", "schedule_versions", "scheduled_operations"} <= tables
-    assert "stage_queue_visits" in tables
-    assert "resource_utilization_windows" in tables
-    assert "schedule_lifecycle_events" in tables
-    assert {"plan_decisions", "production_events"} <= tables
-    # The PostgreSQL recovery check compares exactly these tables, so a new migration must add its own.
-    assert {name for name in tables if not name.startswith("sqlite_")} == {*ALL_TABLES, "alembic_version"}
-    with sqlite3.connect(database_path) as connection:
-        resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
-        part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
-        work_order_columns = {row[1] for row in connection.execute("PRAGMA table_info(work_orders)")}
-        schedule_columns = {row[1] for row in connection.execute("PRAGMA table_info(schedule_versions)")}
-    assert {"blackout_windows", "calendar_coverage"} <= resource_columns
-    assert "tool_id" in part_columns
-    assert "process_route" in part_columns
-    assert {"locked_resource_id", "locked_until_hour", "queue_entered_at"} <= work_order_columns
-    assert "plant" in work_order_columns
-    assert "archived_at" in schedule_columns
-    assert "planning_origin_at" in schedule_columns
-    with sqlite3.connect(database_path) as connection:
-        event_columns = {row[1] for row in connection.execute("PRAGMA table_info(production_events)")}
-    assert {"source", "external_event_id", "payload_hash", "event_at", "received_at", "readings"} <= event_columns
+def migrator(monkeypatch, path):
+    """Run Alembic commands on one database. In this process, so the app is not imported again for each."""
+    monkeypatch.setattr(database, "DATABASE_URL", f"sqlite+aiosqlite:///{path.as_posix()}")
+    config = Config()  # Without alembic.ini, whose logging set-up would silence loggers for later tests.
+    config.set_main_option("script_location", "migrations")
+    return lambda direction, revision: getattr(command, direction)(config, revision)
 
 
-def test_archive_migration_preserves_existing_history(tmp_path):
+def test_archive_migration_preserves_existing_history(tmp_path, monkeypatch):
     database_path = tmp_path / "archive-upgrade.db"
-    env = {**os.environ, "APP_ENV": "development", "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}"}
-
-    def migrate(*args):
-        result = subprocess.run([sys.executable, "-m", "alembic", *args], capture_output=True, text=True, env=env)
-        assert result.returncode == 0, result.stdout + result.stderr
+    migrate = migrator(monkeypatch, database_path)
 
     migrate("upgrade", "0008_published_schedules")
     with closing(sqlite3.connect(database_path)) as connection, connection:
@@ -100,6 +65,12 @@ def test_migrated_schema_matches_the_models(tmp_path):
         [sys.executable, "-m", "alembic", "upgrade", "head"], check=False, capture_output=True, text=True, env=env,
     )
     assert result.returncode == 0, result.stdout + result.stderr
+    with closing(sqlite3.connect(database_path)) as connection:
+        revision = connection.execute("SELECT version_num FROM alembic_version").fetchone()[0]
+        tables = {row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+    assert revision == ScriptDirectory.from_config(Config("alembic.ini")).get_current_head()
+    # The PostgreSQL recovery check compares exactly these tables, so a new migration must add its own.
+    assert {name for name in tables if not name.startswith("sqlite_")} == {*ALL_TABLES, "alembic_version"}
     engine = sa.create_engine(f"sqlite:///{database_path.as_posix()}")
     try:
         with engine.connect() as connection:
@@ -110,13 +81,9 @@ def test_migrated_schema_matches_the_models(tmp_path):
     assert differences == [], "Add an Alembic migration for these model changes"
 
 
-def test_dispatch_count_migration_counts_releases_already_saved(tmp_path):
+def test_dispatch_count_migration_counts_releases_already_saved(tmp_path, monkeypatch):
     database_path = tmp_path / "dispatch-count.db"
-    env = {**os.environ, "APP_ENV": "development", "DATABASE_URL": f"sqlite+aiosqlite:///{database_path.as_posix()}"}
-
-    def migrate(*args):
-        result = subprocess.run([sys.executable, "-m", "alembic", *args], capture_output=True, text=True, env=env)
-        assert result.returncode == 0, result.stdout + result.stderr
+    migrate = migrator(monkeypatch, database_path)
 
     migrate("upgrade", "0032_runtime_archives")
     # An override reason may hold any character, including NUL.

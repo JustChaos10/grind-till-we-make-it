@@ -36,6 +36,7 @@ for prefix in ("INDOFLOW_MACHINE_ACTIVITY", "INDOFLOW_QUEUE_VISITS", "INDOFLOW_D
 from database import engine  # noqa: E402
 from kept_plans import kept_plans  # noqa: E402
 from main import app  # noqa: E402
+import solver  # noqa: E402
 from solve_controls import search_turns  # noqa: E402
 app.state.database_path = str(_test_directory / "api.db")
 
@@ -45,6 +46,22 @@ def forget_kept_plans():
     """Many tests plan the same seeded factory; none may be answered with a plan from another test."""
     search_turns.stop_early()
     kept_plans.clear()
+
+
+# These judge plan quality, or check a saved plan against a second process that uses the normal budget.
+FULL_SEARCH_MODULES = {
+    "test_furnace_grouping", "test_indoflow", "test_realworld_chaos", "test_runtime_archive", "test_solver",
+}
+
+
+@pytest.fixture(autouse=True)
+def quick_dispatch(request):
+    """Dispatch rules spend most of their time trying to combine furnace runs. Elsewhere a few tries do."""
+    # Not the monkeypatch fixture: asking for it here would undo every test's patches after its own clean-up.
+    with pytest.MonkeyPatch.context() as patch:
+        if request.module.__name__.rsplit(".", 1)[-1] not in FULL_SEARCH_MODULES:
+            patch.setattr(solver, "FURNACE_SHARING_ORDER_BUDGET", 600)
+        yield
 
 
 @pytest.fixture(scope="session")
