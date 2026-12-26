@@ -169,3 +169,33 @@ it('keeps a selected bar usable from the keyboard across a visit to another page
   expect(screen.queryByRole('region', { name: 'Selected operation details' })).toBeNull()
   await waitFor(() => expect(bar).toHaveFocus())
 })
+
+it('starts the elapsed time again when a run left behind has finished', async () => {
+  const { fetchMock } = api()
+  const answer = fetchMock.getMockImplementation()!
+  const finish: (() => void)[] = []
+  fetchMock.mockImplementation(async (input) => {
+    if (String(input).endsWith('/api/schedule/optimize'))
+      await new Promise<void>((resolve) => finish.push(resolve))
+    return answer(input)
+  })
+  const progress = () => document.querySelector('.solve-progress')
+  render(<App />)
+  await screen.findByRole('heading', { name: 'Production flow overview' })
+  fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
+  expect(progress()).toBeInTheDocument()
+
+  // The planner looks at the board while the search ends on the page they left.
+  openPage('Flow board')
+  await waitFor(() => expect(finish).toHaveLength(1))
+  finish[0]()
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Run comparison' })).toBeEnabled())
+  // Its counter must go, or the next run would carry on from the old time.
+  expect(progress()).toBeNull()
+
+  fireEvent.click(screen.getByRole('button', { name: 'Run comparison' }))
+  expect(progress()).toHaveTextContent('0 s elapsed')
+  await waitFor(() => expect(finish).toHaveLength(2))
+  finish[1]()
+  await screen.findByRole('region', { name: 'Decision summary' })
+})

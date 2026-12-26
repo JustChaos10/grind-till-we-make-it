@@ -69,12 +69,20 @@ const pages: { id: Page; label: string; icon: LucideIcon; purpose: string }[] = 
 /**
  * A page stays mounted once opened. While it is hidden it keeps its last drawing, so typing on one
  * page does not redraw the others; it catches up in the same update that shows it again.
+ * A search that starts or ends is drawn at once, or its elapsed time would run on into the next one.
  */
 const PageSlot = memo(
-  function PageSlot({ active, children }: { active: boolean; children: ReactNode }) {
+  function PageSlot({
+    active,
+    children,
+  }: {
+    active: boolean
+    busy: string | null
+    children: ReactNode
+  }) {
     return <div hidden={!active}>{children}</div>
   },
-  (before, after) => !before.active && !after.active,
+  (before, after) => !before.active && !after.active && before.busy === after.busy,
 )
 
 // The inbox reads again on Refresh even while hidden, so it is skipped only when nothing it takes
@@ -284,7 +292,7 @@ function App() {
             )}
 
             {board && visited.has('board') && (
-              <PageSlot active={page === 'board'}>
+              <PageSlot active={page === 'board'} busy={busy}>
                 <BoardPage w={w} board={board} />
               </PageSlot>
             )}
@@ -297,17 +305,17 @@ function App() {
               </div>
             )}
             {board && visited.has('optimizer') && (
-              <PageSlot active={page === 'optimizer'}>
+              <PageSlot active={page === 'optimizer'} busy={busy}>
                 <OptimizerPage w={w} />
               </PageSlot>
             )}
             {board && visited.has('scenario') && (
-              <PageSlot active={page === 'scenario'}>
+              <PageSlot active={page === 'scenario'} busy={busy}>
                 <ScenarioPage w={w} />
               </PageSlot>
             )}
             {board && visited.has('trace') && (
-              <PageSlot active={page === 'trace'}>
+              <PageSlot active={page === 'trace'} busy={busy}>
                 <OrderTrace
                   orders={orders}
                   heldOrders={heldOrders}
@@ -317,7 +325,7 @@ function App() {
               </PageSlot>
             )}
             {board && visited.has('data') && (
-              <PageSlot active={page === 'data'}>
+              <PageSlot active={page === 'data'} busy={busy}>
                 <div className="page-heading">
                   <div>
                     <h1 tabIndex={-1}>Factory data</h1>
