@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ArrowLeft, ChevronRight, Download } from 'lucide-react'
 import { fmt, furnaceCycleKey, objectiveLabels, solverSummary } from './api'
 import { verifiableReplay } from './appHelpers'
@@ -177,6 +177,69 @@ function KeepInNextPlan({
   )
 }
 
+type OperationRow = {
+  operation: Operation
+  order: string
+  machine: string
+  stage: string
+  /** The furnace load, or the single operation, that one pin keeps. */
+  group?: Operation[]
+  isLoad: boolean
+}
+
+/** One operation. Memoized: a pin changes its own row or load, not thousands of others. */
+const OperationTableRow = memo(function OperationTableRow({
+  row: { operation, order, machine, stage, group, isLoad },
+  provenance,
+  canPin,
+  pinned,
+  pinDisabled,
+  onPin,
+}: {
+  row: OperationRow
+  provenance: ScheduleDetail['provenance']
+  canPin: boolean
+  pinned: boolean
+  pinDisabled: boolean
+  onPin: (group: Operation[]) => void
+}) {
+  return (
+    <tr>
+      <th scope="row">{order}</th>
+      <td>{stage}</td>
+      <td>{machine}</td>
+      <td className="numeric">{hourNumber(operation.start_hour)}</td>
+      <td className="numeric">{hourNumber(operation.end_hour)}</td>
+      {provenance?.resource_calendar_timezones && (
+        <td>
+          <LocalOperationTime provenance={provenance} operation={operation} />
+        </td>
+      )}
+      <td className="numeric">{hourNumber(operation.modeled_wait_hours)}</td>
+      {canPin && (
+        <td>
+          {group && (
+            <button
+              type="button"
+              className="pin-button"
+              aria-label={
+                isLoad
+                  ? `Pin furnace load for ${order} (${plural(group.length, 'operation')})`
+                  : `Pin ${operation.stage} for ${order}`
+              }
+              aria-pressed={pinned}
+              disabled={pinDisabled}
+              onClick={() => onPin(group)}
+            >
+              {pinned ? 'Pinned' : isLoad ? 'Pin load' : 'Pin'}
+            </button>
+          )}
+        </td>
+      )}
+    </tr>
+  )
+})
+
 function OperationsTable({
   detail,
   names,
@@ -188,24 +251,55 @@ function OperationsTable({
   canPin: boolean
   actions: Pick<PlanActions, 'pins' | 'freezeWindow' | 'canEditPins' | 'onTogglePin'>
 }) {
-  const { provenance } = detail
-  const furnaceLoads = useMemo(() => {
+  const { provenance, operations } = detail
+  const rows = useMemo(() => {
     const loads = new Map<string, Operation[]>()
-    for (const operation of detail.operations) {
+    for (const operation of operations) {
       const key = furnaceCycleKey(operation)
       if (key === null) continue
       const members = loads.get(key)
       if (members) members.push(operation)
       else loads.set(key, [operation])
     }
-    return loads
-  }, [detail])
+    return operations.map((operation): OperationRow => {
+      const load = furnaceCycleKey(operation)
+      const continuous = provenance?.continuous_furnace_resource_ids?.includes(
+        operation.resource_id,
+      )
+      return {
+        operation,
+        order: names.order(operation.work_order_id),
+        machine: names.machine(operation.resource_id),
+        stage: continuous ? `${operation.stage} (continuous feed)` : operation.stage,
+        group:
+          load !== null
+            ? loads.get(load)
+            : (operation.stage !== 'Sintering' || continuous) && operation.batch_id === null
+              ? [operation]
+              : undefined,
+        isLoad: load !== null,
+      }
+    })
+  }, [operations, provenance, names])
   const pinnedIds = new Set(pins.map((pin) => pin.id))
+  const pinsClosed =
+    !canEditPins || freezeWindow !== null || (pins.length > 0 && pins[0].scheduleId !== detail.id)
+
+  // The rows keep one handler for good; it calls the newest one it was given.
+  const togglePin = useRef(onTogglePin)
+  useEffect(() => {
+    togglePin.current = onTogglePin
+  }, [onTogglePin])
+  const onPin = useCallback(
+    (group: Operation[]) =>
+      togglePin.current(group.map((member) => ({ ...member, scheduleId: detail.id }))),
+    [detail.id],
+  )
 
   return (
     <section className="data-subsection" aria-labelledby="operations-heading">
       <h3 id="operations-heading">
-        {plural(detail.operations.length, 'planned operation')}
+        {plural(operations.length, 'planned operation')}
         <span className="sr-only"> in this plan</span>
       </h3>
       <p>
@@ -238,63 +332,18 @@ function OperationsTable({
             </tr>
           </thead>
           <tbody>
-            {detail.operations.map((operation) => {
-              const load = furnaceCycleKey(operation)
-              const continuous = provenance?.continuous_furnace_resource_ids?.includes(
-                operation.resource_id,
-              )
-              const group =
-                load !== null
-                  ? furnaceLoads.get(load)
-                  : (operation.stage !== 'Sintering' || continuous) && operation.batch_id === null
-                    ? [operation]
-                    : undefined
-              const missing = group?.filter((member) => !pinnedIds.has(member.id)).length
-              const pinned = missing === 0
-              const order = names.order(operation.work_order_id)
+            {rows.map((row) => {
+              const missing = row.group?.filter((member) => !pinnedIds.has(member.id)).length ?? 0
               return (
-                <tr key={operation.id}>
-                  <th scope="row">{order}</th>
-                  <td>{continuous ? `${operation.stage} (continuous feed)` : operation.stage}</td>
-                  <td>{names.machine(operation.resource_id)}</td>
-                  <td className="numeric">{hourNumber(operation.start_hour)}</td>
-                  <td className="numeric">{hourNumber(operation.end_hour)}</td>
-                  {provenance?.resource_calendar_timezones && (
-                    <td>
-                      <LocalOperationTime provenance={provenance} operation={operation} />
-                    </td>
-                  )}
-                  <td className="numeric">{hourNumber(operation.modeled_wait_hours)}</td>
-                  {canPin && (
-                    <td>
-                      {group && missing !== undefined && (
-                        <button
-                          type="button"
-                          className="pin-button"
-                          aria-label={
-                            load
-                              ? `Pin furnace load for ${order} (${plural(group.length, 'operation')})`
-                              : `Pin ${operation.stage} for ${order}`
-                          }
-                          aria-pressed={pinned}
-                          disabled={
-                            !canEditPins ||
-                            freezeWindow !== null ||
-                            (pins.length > 0 && pins[0].scheduleId !== detail.id) ||
-                            pins.length + missing > MAX_OPERATION_PINS
-                          }
-                          onClick={() =>
-                            onTogglePin(
-                              group.map((member) => ({ ...member, scheduleId: detail.id })),
-                            )
-                          }
-                        >
-                          {pinned ? 'Pinned' : load ? 'Pin load' : 'Pin'}
-                        </button>
-                      )}
-                    </td>
-                  )}
-                </tr>
+                <OperationTableRow
+                  key={row.operation.id}
+                  row={row}
+                  provenance={provenance}
+                  canPin={canPin}
+                  pinned={row.group !== undefined && missing === 0}
+                  pinDisabled={pinsClosed || pins.length + missing > MAX_OPERATION_PINS}
+                  onPin={onPin}
+                />
               )
             })}
           </tbody>
