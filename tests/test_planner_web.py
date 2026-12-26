@@ -371,10 +371,15 @@ def test_browser_admin_routes_keep_named_api_credentials_server_side(tmp_path):
     assert web.put(detail, auth=admin_auth, json={"archived": False}, headers={"Origin": origin}).status_code == 200
     assert web.post("/api/schedule/optimize", auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 403
     assert web.get("/api/catalog", auth=admin_auth).headers["X-IndoFlow-Access"] == "admin"
+    posted = ("/api/admin/quality/transfer-receipts", "/api/admin/master-data-change")
+    for path in posted:
+        assert web.post(path, auth=planner_auth, json={}, headers={"Origin": origin}).status_code == 404
+        assert web.post(path, auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 200
     assert calls == [
         (preview, f"Bearer {admin_token}", b"sku", timestamp),
         (detail, f"Bearer {admin_token}", b'{"archived":false}', None),
         ("/api/catalog", "Bearer planner-token", b"", None),
+        *((path, f"Bearer {admin_token}", b"{}", None) for path in posted),
     ]
 
 
@@ -410,7 +415,9 @@ def test_real_built_ui_and_api(client, monkeypatch):
     assert web.post("/api/schedule/optimize", json={}).status_code == 403
 
 
-def test_invalid_login_throttle_is_bounded(web, monkeypatch):
+@pytest.fixture
+def verify_calls(monkeypatch):
+    """One entry for every password the gateway really checks."""
     import planner_web
 
     calls = []
@@ -421,6 +428,11 @@ def test_invalid_login_throttle_is_bounded(web, monkeypatch):
         return real_verify(password, encoded)
 
     monkeypatch.setattr(planner_web, "verify_password", counted_verify)
+    return calls
+
+
+def test_invalid_login_throttle_is_bounded(web, monkeypatch, verify_calls):
+
     for _ in range(5):
         assert web.get("/", auth=("test-planner", "wrong")).status_code == 401
     for _ in range(3):
@@ -428,30 +440,20 @@ def test_invalid_login_throttle_is_bounded(web, monkeypatch):
         assert result.status_code == 429
         assert result.headers["retry-after"] == "60"
         assert result.headers["x-request-id"]
-    assert len(calls) == 5
+    assert len(verify_calls) == 5
     for index in range(100):
         result = web.get("/", auth=(f"unknown-{index}", "wrong"))
         assert result.status_code == (401 if index < 5 else 429)
-    assert len(calls) == 10
+    assert len(verify_calls) == 10
     assert len(web.app.login_attempts) == 2
     attempt = web.app.login_attempts["test-planner"]
     attempt[0] -= 61
     assert web.get("/", auth=("test-planner", "test-secret")).status_code == 200
 
 
-def test_authenticated_browser_fanout_and_cache_expiry(web, monkeypatch):
+def test_authenticated_browser_fanout_and_cache_expiry(web, monkeypatch, verify_calls):
     import asyncio
-    import httpx
-    import planner_web
 
-    calls = []
-    real_verify = planner_web.verify_password
-
-    def counted_verify(password, encoded):
-        calls.append(1)
-        return real_verify(password, encoded)
-
-    monkeypatch.setattr(planner_web, "verify_password", counted_verify)
     assert web.get("/", auth=("test-planner", "test-secret")).status_code == 200
 
     async def fanout():
@@ -463,13 +465,13 @@ def test_authenticated_browser_fanout_and_cache_expiry(web, monkeypatch):
             assert all(response.status_code == 200 for response in responses)
 
     asyncio.run(fanout())
-    assert len(calls) == 1
+    assert len(verify_calls) == 1
     assert web.get("/", auth=("test-planner", "wrong")).status_code == 401
-    assert len(calls) == 2
+    assert len(verify_calls) == 2
     expires, fingerprint, encoded = web.app.verified_credentials["test-planner"]
     web.app.verified_credentials["test-planner"] = (expires - 61, fingerprint, encoded)
     assert web.get("/", auth=("test-planner", "test-secret")).status_code == 200
-    assert len(calls) == 3
+    assert len(verify_calls) == 3
     assert len(web.app.verified_credentials) == 1
     web.app.users["test-planner"] = password_hash("replacement-secret")
     assert web.get("/", auth=("test-planner", "test-secret")).status_code == 401
@@ -509,32 +511,6 @@ def test_every_admin_and_import_route_is_allowlisted_or_explicitly_excluded():
     assert missing == [], "Add these routes to the planner gateway or to NOT_BROWSER_EXPOSED with a reason"
     stale = sorted(route for route in NOT_BROWSER_EXPOSED if route not in routes or reachable(*route))
     assert stale == []
-
-
-def test_admin_gateway_forwards_quality_transfer_receipts_and_master_data_changes(tmp_path):
-    (tmp_path / "index.html").write_text("<html>Planner build</html>")
-    planner_auth = ("planner", "plan-secret")
-    admin_auth = ("admin", "admin-secret")
-    users = {name: {"role": name, "password_hash": password_hash(secret)} for name, secret in (planner_auth, admin_auth)}
-    admin_token = "b" * 64
-    calls = []
-
-    async def backend(scope, receive, send):
-        await receive()
-        calls.append((scope["method"], scope["path"], httpx.Headers(scope["headers"])["authorization"]))
-        await JSONResponse({"ok": True})(scope, receive, send)
-
-    origin = "https://planner.test"
-    app = PlannerWeb(origin=origin, users=users, token="planner-token",
-                     admin_tokens={"admin": admin_token}, static_dir=tmp_path, backend=backend)
-    web = TestClient(app, base_url=origin)
-    for path in ("/api/admin/quality/transfer-receipts", "/api/admin/master-data-change"):
-        assert web.post(path, auth=planner_auth, json={}, headers={"Origin": origin}).status_code == 404
-        assert web.post(path, auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 200
-    assert calls == [
-        ("POST", "/api/admin/quality/transfer-receipts", f"Bearer {admin_token}"),
-        ("POST", "/api/admin/master-data-change", f"Bearer {admin_token}"),
-    ]
 
 
 def test_reviewer_sessions_forward_the_read_only_reviewer_token(tmp_path):

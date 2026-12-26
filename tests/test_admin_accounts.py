@@ -12,14 +12,12 @@ from fastapi.testclient import TestClient
 from database import get_session
 from main import app
 from models import ScheduleVersion
+from tests.helpers import use_named_admins
 
 
 def test_named_admins_authenticate_and_attribute_lifecycle(client, monkeypatch, tmp_path):
-    path = tmp_path / "admins.json"
     first, second = "a" * 64, "b" * 64
-    path.write_text(json.dumps({"alice": sha256(first.encode()).hexdigest(),
-                                "bob": sha256(second.encode()).hexdigest()}), encoding="utf-8")
-    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
+    use_named_admins(monkeypatch, tmp_path, alice=first, bob=second)
     query = "/api/admin/schedule-lifecycle?schedule_id=named-account-test"
 
     async def save_versions():
@@ -53,10 +51,8 @@ def test_named_admins_authenticate_and_attribute_lifecycle(client, monkeypatch, 
 
 
 def test_factory_imports_attribute_the_authenticated_admin(client, monkeypatch, tmp_path):
-    path = tmp_path / "admins.json"
     token = "a" * 64
-    path.write_text(json.dumps({"alice": sha256(token.encode()).hexdigest()}), encoding="utf-8")
-    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "legacy-admin")
     monkeypatch.setenv("INDOFLOW_API_TOKEN", "planner-test")
     alice = {"Authorization": f"Bearer {token}", "X-Actor-Id": "forged"}
@@ -85,12 +81,8 @@ def test_factory_imports_attribute_the_authenticated_admin(client, monkeypatch, 
 
 def test_quality_release_requires_latest_passing_inspection_and_preserves_evidence(client, monkeypatch, tmp_path):
     assert client.post("/api/seed").status_code == 200
-    path = tmp_path / "admins.json"
-    token = "a" * 64
-    path.write_text(json.dumps({"alice": sha256(token.encode()).hexdigest()}), encoding="utf-8")
-    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
     monkeypatch.setenv("INDOFLOW_QUALITY_RELEASE_CODES", "qa-approved")
-    admin = {"Authorization": f"Bearer {token}"}
+    admin = use_named_admins(monkeypatch, tmp_path)["alice"]
     number = "QA-LOCAL-01"
     columns = ("wo_number,sku_code,plant,segment,alloy_family,quantity,due_date_hours,current_stage,status,"
                "process_route,finishing_cycle_mins,quality_inspection_cycle_mins\n")
@@ -149,13 +141,10 @@ def test_quality_transfer_waits_for_audited_arrival_and_preserves_the_remaining_
     ]
     assert client.post("/api/import/resources", json={"rows": rows}).json()["created"] == 3
     tokens = {"alice": "a" * 64, "bob": "b" * 64}
-    path = tmp_path / "admins.json"
-    path.write_text(json.dumps({name: sha256(token.encode()).hexdigest() for name, token in tokens.items()}), encoding="utf-8")
-    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
+    headers = use_named_admins(monkeypatch, tmp_path, **tokens)
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "legacy-token")
     monkeypatch.setenv("INDOFLOW_QUALITY_RELEASE_CODES", "qa-approved")
-    alice = {"Authorization": f"Bearer {tokens['alice']}"}
-    bob = {"Authorization": f"Bearer {tokens['bob']}"}
+    alice, bob = headers["alice"], headers["bob"]
     number = "QA-TRANSFER-01"
     pending_route = {"Site: PACK": {"plant": "QA B", "hours": 1}, "Site: LABEL": {"plant": "QA C", "hours": 2}}
     body = io.StringIO()

@@ -5,10 +5,10 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import select
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 import main
-from models import Base, ScheduleLifecycleEvent, ScheduleVersion
+from models import ScheduleLifecycleEvent, ScheduleVersion
+from tests.helpers import lifespan_database
 
 
 @pytest.mark.parametrize("days,interval", [("30", ""), ("0", "1"), ("30", "8761"), ("٣٠", "1")])
@@ -30,25 +30,9 @@ def test_automatic_retention_archives_old_versions_in_batches_on_startup(tmp_pat
     monkeypatch.setattr(main, "RETENTION_BATCH_SIZE", 1)
 
     async def exercise():
-        engine = create_async_engine(f"sqlite+aiosqlite:///{(tmp_path / 'retention.db').as_posix()}")
-        sessions = async_sessionmaker(engine)
-        monkeypatch.setattr(main, "SessionLocal", sessions)
-
-        async def init_db():
-            async with engine.begin() as connection:
-                await connection.run_sync(Base.metadata.create_all)
-
-        monkeypatch.setattr(main, "init_db", init_db)
-        finished = asyncio.Event()
-        archive_batch = main.archive_retention_batch
-
-        async def archive_then_signal(*args, **kwargs):
-            result = await archive_batch(*args, **kwargs)
-            if not result["has_more"]:
-                finished.set()
-            return result
-
-        monkeypatch.setattr(main, "archive_retention_batch", archive_then_signal)
+        engine, sessions, init_db, finished = lifespan_database(
+            monkeypatch, tmp_path / "retention.db", "archive_retention_batch",
+        )
         try:
             await init_db()
             now = datetime.now(timezone.utc)

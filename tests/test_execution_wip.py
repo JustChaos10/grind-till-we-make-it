@@ -3,7 +3,6 @@
 import asyncio
 import csv
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
 import io
 import json
 import sqlite3
@@ -17,6 +16,7 @@ from domain import DEFAULT_PLANNING_GRID
 from tests.test_seed_profiles import _compact_specs
 from transport_capacity import configured_transport_capacity, plan_capacity, scheduled_trips
 from validator import ScheduleValidationError, validate_schedule_rows
+from tests.helpers import use_named_admins
 
 ADMIN = {'Authorization': 'Bearer ' + 'a' * 64}
 INTEGRATION = {'Authorization': 'Bearer ' + 'b' * 64}
@@ -27,9 +27,7 @@ def released_schedule(client, monkeypatch, tmp_path, origin='2026-12-03T08:00:00
     assert client.post('/api/seed', params={'profile': profile}).status_code == 200
     optimized = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
     assert optimized.status_code == 200, optimized.text
-    path = tmp_path / 'admins.json'
-    path.write_text(json.dumps({'alice': sha256(('a' * 64).encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(path))
+    use_named_admins(monkeypatch, tmp_path)
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
     monkeypatch.setenv('INDOFLOW_DISPATCH_SOURCE', 'test-mes')
     monkeypatch.setenv('INDOFLOW_DISPATCH_TOKEN', 'b' * 64)

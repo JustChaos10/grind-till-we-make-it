@@ -64,7 +64,6 @@ def test_only_failed_health_checks_are_logged(caplog):
     assert [line[2] for line in kept] == [False, False, True, True, True], kept
 
 
-@pytest.mark.asyncio
 async def test_production_rejects_shared_privileged_credential(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("INDOFLOW_API_TOKEN", "same")
@@ -74,7 +73,6 @@ async def test_production_rejects_shared_privileged_credential(monkeypatch):
             pass
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("weak", ["INDOFLOW_API_TOKEN", "INDOFLOW_ADMIN_TOKEN"])
 async def test_production_rejects_short_bearer_tokens(monkeypatch, weak):
     monkeypatch.setenv("APP_ENV", "production")
@@ -87,7 +85,6 @@ async def test_production_rejects_short_bearer_tokens(monkeypatch, weak):
             pass
 
 
-@pytest.mark.asyncio
 async def test_production_rejects_a_reviewer_token_that_repeats_another_credential(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://user:pass@db.invalid/indoflow")

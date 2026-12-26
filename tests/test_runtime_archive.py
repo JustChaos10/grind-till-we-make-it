@@ -11,6 +11,7 @@ import pytest
 
 from replay_verification import solver_runtime
 from runtime_archive import check_runtime_archive, runtime_sources
+from tests.helpers import use_named_admins
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -20,9 +21,7 @@ def save_and_export(client, monkeypatch, tmp_path, name):
                         headers={'Idempotency-Key': f'archive-{name}'})
     assert saved.status_code == 200, saved.text
     secret = 'a' * 64
-    accounts = tmp_path / 'admins.json'
-    accounts.write_text(json.dumps({'alice': sha256(secret.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(accounts))
+    use_named_admins(monkeypatch, tmp_path, alice=secret)
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'shared')
     response = client.get('/api/admin/schedule-replay-bundle',
                           params={'schedule_id': saved.json()['saved_scenario']['id']},

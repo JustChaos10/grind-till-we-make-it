@@ -1,6 +1,5 @@
-from hashlib import sha256
-import json
 import sqlite3
+from tests.helpers import use_named_admins
 
 
 def test_split_and_resplit_queued_orders_preserves_history_and_erp_identity(client, monkeypatch, tmp_path):
@@ -29,9 +28,7 @@ def test_split_and_resplit_queued_orders_preserves_history_and_erp_identity(clie
 
     assert import_row(row, 1)['created'] == 1
     token = 'a' * 64
-    file = tmp_path / 'admins.json'
-    file.write_text(json.dumps({'alice': sha256(token.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(file))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'legacy-token')
     admin = {'Authorization': f'Bearer {token}'}
     path = '/api/admin/work-order-lot-split'
@@ -118,9 +115,7 @@ def in_process_setup(client, monkeypatch, tmp_path, *, stage='Molding', lock='ip
             "WHERE wo_number = 'IP-SOURCE'", (lock, until),
         )
     token = 'a' * 64
-    file = tmp_path / 'admins.json'
-    file.write_text(json.dumps({'alice': sha256(token.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(file))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     return {'Authorization': f'Bearer {token}'}
 
 

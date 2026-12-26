@@ -1,17 +1,15 @@
 import json
 import sqlite3
-from hashlib import sha256
 
 import pytest
+from tests.helpers import use_named_admins
 
 
 @pytest.fixture
 def master_admin(client, monkeypatch, tmp_path):
     assert client.post("/api/seed").status_code == 200
     token = "a" * 64
-    path = tmp_path / "admins.json"
-    path.write_text(json.dumps({"alice": sha256(token.encode()).hexdigest()}), encoding="utf-8")
-    monkeypatch.setenv("INDOFLOW_ADMIN_USERS_FILE", str(path))
+    use_named_admins(monkeypatch, tmp_path, alice=token)
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "legacy-admin")
     yield {"Authorization": f"Bearer {token}", "X-Actor-Id": "ignored"}
     with sqlite3.connect(client.app.state.database_path) as db:

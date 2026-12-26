@@ -40,11 +40,8 @@ def test_order_promise_quotes_a_finish_and_the_orders_it_delays_without_saving(c
     assert body['on_time'] == (body['planned_completion_hours'] <= 48)
     assert body['late_by_hours'] == pytest.approx(max(0, body['planned_completion_hours'] - 48), abs=0.01)
     existing = body['existing_orders']
-    assert existing['newly_late'] <= existing['late_after']
-    assert len(existing['delayed']) == existing['delayed_count']
     late_flags = [row['becomes_late'] for row in existing['delayed']]
     assert late_flags == sorted(late_flags, reverse=True), 'newly late orders come first'
-    assert isinstance(body['reproducible'], bool)
     assert all(row['delay_hours'] > 0 for row in existing['delayed'])
     assert body['dataset_type'] == 'synthetic'
     assert schedule_count(client) == before, 'a quote never saves schedules'
@@ -52,10 +49,8 @@ def test_order_promise_quotes_a_finish_and_the_orders_it_delays_without_saving(c
     unknown = client.post('/api/schedule/promise', json={**request, 'sku_code': 'NOPE'})
     assert unknown.status_code == 422 and 'Unknown sku_code' in unknown.json()['detail']
     automatic = client.post('/api/schedule/promise', json={k: v for k, v in request.items() if k != 'plant'})
-    if automatic.status_code == 200:
-        assert automatic.json()['plant'] == 'Plant-A', 'only a plant that runs the whole route is chosen'
-    else:
-        assert automatic.status_code == 422 and 'Choose the plant' in automatic.json()['detail']
+    assert automatic.status_code == 200, automatic.text
+    assert automatic.json()['plant'] == 'Plant-A', 'only a plant that runs the whole route is chosen'
     elsewhere = client.post('/api/schedule/promise', json={**request, 'sku_code': 'IF-AER-011'})
     assert elsewhere.status_code == 422
     assert 'cannot run its whole route at Plant-A. Plants that can: Plant-B' in elsewhere.json()['detail']

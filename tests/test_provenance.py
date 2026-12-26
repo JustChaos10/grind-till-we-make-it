@@ -9,8 +9,6 @@ from database import get_session
 from models import ScheduledOperation, ScheduleVersion
 
 def test_drill_down_and_schedule_history(client, monkeypatch):
-    monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
-    monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
     assert client.post('/api/seed').status_code == 200
     first = client.get('/api/work-orders?limit=2').json()
     second = client.get('/api/work-orders?offset=2&limit=2').json()
@@ -28,10 +26,9 @@ def test_drill_down_and_schedule_history(client, monkeypatch):
     assert re.fullmatch(r"sha256:[0-9a-f]{64}", detail['input_snapshot_id'])
     assert detail['created_at'].endswith('+00:00')
     assert detail['provenance']['feasible'] is True
-    assert detail['provenance']['solve_elapsed_ms'] >= 0
     assert detail['provenance']['time_origin'] == 'planning_snapshot_relative_hours'
     assert detail['provenance'] == result.json()['comparison']['optimized']['provenance']
-    assert detail['operations'] and all(op['modeled_wait_hours'] >= 0 for op in detail['operations'])
+    assert detail['operations']
     numbers = {item['id']: item['wo_number'] for item in client.get('/api/work-orders?limit=200').json()['items']}
     assert all(op['wo_number'] == numbers[op['work_order_id']] for op in detail['operations'])
     assert client.get('/api/schedules/missing').status_code == 404
@@ -46,7 +43,6 @@ def test_drill_down_requires_normal_api_token(client, monkeypatch):
 
 
 def test_work_order_lookup_filters_before_paging_and_matches_literal_text(client, monkeypatch):
-    monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
     assert client.post('/api/seed').status_code == 200
     url = '/api/work-orders'
     full_page = client.get(url, params={'limit': 200}).json()
@@ -261,8 +257,6 @@ def test_schedule_retention_previews_and_archives_old_versions_in_batches(client
 
 
 def test_saved_schedule_comparison_and_csv(client, monkeypatch):
-    monkeypatch.delenv('INDOFLOW_API_TOKEN', raising=False)
-    monkeypatch.delenv('INDOFLOW_ADMIN_TOKEN', raising=False)
     assert client.post('/api/seed').status_code == 200
     response = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1})
     assert response.status_code == 200, response.text

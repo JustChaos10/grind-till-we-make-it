@@ -5,14 +5,14 @@ import pytest
 
 import solver
 from seed import (
-    COMPACT_ORDER_COUNT, COMPACT_SEED, PLANT_A, PLANT_B, make_compact_resources, make_compact_work_orders,
+    COMPACT_ORDER_COUNT, COMPACT_SEED, make_compact_resources, make_compact_work_orders,
     make_parts, make_resources,
 )
 from domain import OrderSpec
 
 
-def _compact_specs():
-    rng = random.Random(COMPACT_SEED)
+def _compact_specs(seed=COMPACT_SEED):
+    rng = random.Random(seed)
     parts = make_parts(rng)
     resources = make_compact_resources()
     orders = make_compact_work_orders(parts, rng, resources)
@@ -28,8 +28,8 @@ def _compact_specs():
 
 
 def test_synthetic_plants_use_neutral_names():
-    assert {resource.plant for resource in make_resources()} == {PLANT_A, PLANT_B}
-    assert {resource.plant for resource in make_compact_resources()} == {PLANT_A, PLANT_B}
+    assert {resource.plant for resource in make_resources()} == {"Plant-A", "Plant-B"}
+    assert {resource.plant for resource in make_compact_resources()} == {"Plant-A", "Plant-B"}
 
 
 def test_compact_profile_is_deterministic_and_exercises_demo_constraints():

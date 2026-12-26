@@ -11,9 +11,9 @@ import sys
 from scripts.export_shadow_replay import load_report
 
 
-def test_local_shadow_export_reads_only_and_reports_actual_execution(tmp_path):
-    database = tmp_path / "factory.db"
-    with sqlite3.connect(database) as connection:
+def _dispatch_database(path):
+    """An empty database with the two tables the export reads."""
+    with sqlite3.connect(path) as connection:
         connection.executescript("""
             CREATE TABLE schedule_dispatches (
               id INTEGER PRIMARY KEY, released_at TEXT, planning_origin TEXT, manifest TEXT
@@ -23,6 +23,12 @@ def test_local_shadow_export_reads_only_and_reports_actual_execution(tmp_path):
               status TEXT, occurred_at TEXT
             );
         """)
+    return path
+
+
+def test_local_shadow_export_reads_only_and_reports_actual_execution(tmp_path):
+    database = _dispatch_database(tmp_path / "factory.db")
+    with sqlite3.connect(database) as connection:
         connection.execute(
             "INSERT INTO schedule_dispatches VALUES (?, ?, ?, ?)",
             (7, "2026-12-07T08:00:00+00:00", "2026-12-07T08:00:00+00:00",
@@ -49,10 +55,7 @@ def test_local_shadow_export_reads_only_and_reports_actual_execution(tmp_path):
 
 
 def test_local_shadow_export_refuses_unknown_release(tmp_path):
-    database = tmp_path / "empty.db"
-    with sqlite3.connect(database) as connection:
-        connection.execute("CREATE TABLE schedule_dispatches (id INTEGER PRIMARY KEY, released_at TEXT, planning_origin TEXT, manifest TEXT)")
-        connection.execute("CREATE TABLE schedule_execution_events (id INTEGER PRIMARY KEY, dispatch_id INTEGER, operation_id TEXT, status TEXT, occurred_at TEXT)")
+    database = _dispatch_database(tmp_path / "empty.db")
     try:
         load_report(database, 404, 15)
     except ValueError as exc:
@@ -62,15 +65,13 @@ def test_local_shadow_export_refuses_unknown_release(tmp_path):
 
 
 def test_readme_command_starts_and_gives_each_order_one_alias(tmp_path):
-    database = tmp_path / "factory.db"
+    database = _dispatch_database(tmp_path / "factory.db")
     operations = [
         {"id": f"op-{index}", "work_order_number": number, "stage": "Molding", "resource_id": "M-1",
          "start_hour": index, "end_hour": index + 1}
         for index, number in enumerate(["WO-1", "WO-2", "WO-1"])
     ]
     with sqlite3.connect(database) as connection:
-        connection.execute("CREATE TABLE schedule_dispatches (id INTEGER PRIMARY KEY, released_at TEXT, planning_origin TEXT, manifest TEXT)")
-        connection.execute("CREATE TABLE schedule_execution_events (id INTEGER PRIMARY KEY, dispatch_id INTEGER, operation_id TEXT, status TEXT, occurred_at TEXT)")
         connection.execute(
             "INSERT INTO schedule_dispatches VALUES (?, ?, ?, ?)",
             (7, "2026-12-07T08:00:00+00:00", "2026-12-07T08:00:00+00:00", json.dumps({"operations": operations})),

@@ -16,9 +16,9 @@ from ortools.sat.python import cp_model
 import baseline
 import solver
 from domain import ALLOYS, OperationResult, OrderSpec, PlanningGrid
-from seed import make_compact_resources, make_compact_work_orders, make_parts
 from solver import OBJECTIVE_WEIGHTS, _closed_windows, _solve_scale_fallback, schedule_objective_value, solve
 from validator import validate_schedule_rows
+from tests.test_seed_profiles import _compact_specs
 
 GRID = PlanningGrid(15)
 
@@ -157,23 +157,9 @@ def test_a_proven_plan_matches_exhaustive_search(seed, objective):
         assert result.metrics["objective_value"] == best
 
 
-def _random_compact_factory(seed):
-    rng = random.Random(seed)
-    parts, resources = make_parts(rng), make_compact_resources()
-    orders = [
-        OrderSpec(
-            order.id, order.wo_number, order.part_id, order.quantity, order.due_date_hours, order.priority,
-            order.current_stage, order.wip_age_hours, order.status, order.locked_resource_id,
-            order.locked_until_hour, order.plant, order.stage_transfers,
-        )
-        for order in make_compact_work_orders(parts, rng, resources)
-    ]
-    return orders, resources, {part.id: part for part in parts}
-
-
 @pytest.mark.parametrize("seed, objective", list(enumerate(OBJECTIVE_WEIGHTS)))
 def test_the_returned_plan_is_never_worse_than_the_best_dispatch_plan(seed, objective):
-    orders, resources, parts = _random_compact_factory(seed)
+    orders, resources, parts = _compact_specs(seed)
     live = [order for order in orders if order.status != "QUALITY_HOLD"]
     dispatch = _solve_scale_fallback(live, resources, parts, time_limit_seconds=1, objective_profile=objective)
     result = solve(orders, resources, parts, time_limit_seconds=0.5, objective_profile=objective)
@@ -182,7 +168,7 @@ def test_the_returned_plan_is_never_worse_than_the_best_dispatch_plan(seed, obje
 
 
 def test_a_search_that_runs_out_of_time_returns_the_dispatch_plan(monkeypatch):
-    orders, resources, parts = _random_compact_factory(3)
+    orders, resources, parts = _compact_specs(3)
     live = [order for order in orders if order.status != "QUALITY_HOLD"]
     monkeypatch.setattr(cp_model.CpSolver, "Solve", lambda self, model: cp_model.UNKNOWN)
     monkeypatch.setattr(cp_model.CpSolver, "WallTime", lambda self: 0.0)
@@ -209,7 +195,7 @@ def test_a_lock_and_a_closure_on_one_machine_can_overlap():
 
 def test_the_search_starts_from_a_complete_feasible_plan(monkeypatch):
     """The hint makes a first plan available before the search improves on it."""
-    orders, resources, parts = _random_compact_factory(5)
+    orders, resources, parts = _compact_specs(5)
     solve_model, checked = cp_model.CpSolver.Solve, []
 
     def solve_hint_only(self, model, *args, **kwargs):
@@ -237,9 +223,9 @@ def test_a_repeatable_search_survives_the_safety_clock():
     """OR-Tools 9.15 aborted the whole process when a search stopped just after its first plan."""
     script = """
 import solver
-from tests.test_furnace_grouping import _random_compact_factory
+from tests.test_seed_profiles import _compact_specs
 
-orders, resources, parts = _random_compact_factory(1)
+orders, resources, parts = _compact_specs(1)
 solver.DETERMINISTIC_MIN_WALL_SECONDS = 0
 cut_short = 0
 for factor in (0.05, 0.15, 0.25, 0.4, 0.6):
@@ -285,7 +271,7 @@ def test_only_the_furnace_goal_trades_lateness_for_a_run(objective, expected_run
 
 @pytest.mark.parametrize("seed", range(6))
 def test_combining_furnace_runs_keeps_every_rule_and_never_scores_worse(monkeypatch, seed):
-    orders, resources, parts = _random_compact_factory(seed + 20)
+    orders, resources, parts = _compact_specs(seed + 20)
     live = [order for order in orders if order.status != "QUALITY_HOLD"]
     for objective in ("balanced", "fewer_furnace_runs"):
         def dispatch():

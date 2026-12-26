@@ -66,22 +66,40 @@ describe('Gantt controls', () => {
   })
 
   it('shows the order number on bars and the stage in details for narrow operations', () => {
-    const narrow = { ...first, end_hour: 0.1 }
-    render(<Gantt operations={[narrow]} maxHour={24} />)
-    const bar = screen.getByRole('button', { name: /^Sintering · WO-1, A,/ })
+    // One hour near the end of a two-month plan.
+    const narrow = {
+      ...first,
+      start_hour: 1438,
+      end_hour: 1439,
+      is_late: true,
+      delay_reason: 'Capacity constraint',
+    }
+    render(<Gantt operations={[narrow]} maxHour={1440} />)
+    const bar = screen.getByRole('button', {
+      name: /^Sintering · WO-1, A,.*late.*Capacity constraint/,
+    })
     expect(bar.textContent).toBe('1')
+    expect(Number.parseFloat(bar.style.width)).toBeCloseTo(0.0694, 3)
+    expect(Number.parseFloat(bar.style.left)).toBeCloseTo(99.8611, 3)
+    expect(bar.querySelector('span')).toHaveAttribute('aria-hidden', 'true')
     fireEvent.mouseEnter(bar)
     expect(document.querySelector('.gantt-hover')).toHaveTextContent('Sintering on Furnace')
     fireEvent.click(bar)
-    expect(screen.getByRole('region', { name: 'Selected operation details' })).toHaveTextContent(
-      'Sintering',
-    )
+    const detail = screen.getByRole('region', { name: 'Selected operation details' })
+    expect(detail).toHaveTextContent('Sintering')
+    expect(detail).toHaveTextContent('Capacity constraint')
   })
 
   it('shows dismissible hover details without moving focus or replacing an activated selection', async () => {
     render(<Gantt operations={[first, second]} maxHour={24} />)
     const firstBar = screen.getByRole('button', { name: /· WO-1, A,/ })
     const secondBar = screen.getByRole('button', { name: /· WO-2, B,/ })
+    expect(screen.getByRole('region', { name: /schedule timeline/i })).toHaveAttribute(
+      'tabindex',
+      '0',
+    )
+    expect(firstBar).toHaveAccessibleName(/on time.*load code B1/i)
+    expect(firstBar).toHaveAttribute('aria-expanded', 'false')
     openFilters()
     const status = screen.getByLabelText('Status')
     status.focus()
@@ -101,6 +119,8 @@ describe('Gantt controls', () => {
     expect(detail).toHaveTextContent('Furnace load code: B1')
     expect(detail).toHaveTextContent('A step in this model, not a committed production order.')
     expect(detail).toHaveFocus()
+    expect(firstBar).toHaveAttribute('aria-expanded', 'true')
+    expect(firstBar).toHaveAttribute('aria-controls', detail.id)
     expect(detail).toHaveAccessibleDescription(
       'Order WO-1 A Step Sintering on Furnace Plant A Time Hour 0 to 10 Day 1, 10 h Order finishes On time Hour 10, day 1',
     )

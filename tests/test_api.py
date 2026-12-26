@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
-from hashlib import sha256
-import json
 import sqlite3
 from unittest.mock import AsyncMock, Mock
 
@@ -14,6 +12,7 @@ import main
 from models import WorkOrder
 import seed
 from verify_replay_bundle import verify_bundle
+from tests.helpers import use_named_admins
 
 
 def test_scenario_changes_an_order_without_changing_the_reference_or_database(client, monkeypatch):
@@ -156,12 +155,8 @@ def test_named_admin_can_download_and_verify_archived_replay(client, monkeypatch
     )
     assert saved.status_code == 200, saved.text
     scenario = saved.json()['saved_scenario']
-    secret = 'a' * 64
-    accounts = tmp_path / 'admins.json'
-    accounts.write_text(json.dumps({'alice': sha256(secret.encode()).hexdigest()}), encoding='utf-8')
-    monkeypatch.setenv('INDOFLOW_ADMIN_USERS_FILE', str(accounts))
     monkeypatch.setenv('INDOFLOW_ADMIN_TOKEN', 'shared')
-    admin = {'Authorization': f'Bearer {secret}'}
+    admin = use_named_admins(monkeypatch, tmp_path)['alice']
     endpoint = '/api/admin/schedule-replay-bundle'
     query = {'schedule_id': scenario['id']}
     assert client.get(endpoint, params=query).status_code == 403
@@ -274,9 +269,6 @@ def test_configured_api_token_and_seed_admin_token(client, monkeypatch):
         headers={"Authorization": "Bearer test-api-token"},
     ).status_code == 403
     assert client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"}).status_code == 200
-    monkeypatch.delenv("INDOFLOW_API_TOKEN")
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
-
 
 
 def test_reviewer_token_reads_but_cannot_run_or_save_schedules(client, monkeypatch):
@@ -296,29 +288,20 @@ def test_reviewer_token_reads_but_cannot_run_or_save_schedules(client, monkeypat
     assert client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1},
                        headers=planner).status_code not in {401, 403}
     assert client.post("/api/seed", headers=reviewer).status_code == 403
-    monkeypatch.delenv("INDOFLOW_API_TOKEN")
-    monkeypatch.delenv("INDOFLOW_REVIEWER_TOKEN")
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
 
 
 def test_admin_token_does_not_open_or_authorize_normal_api(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
     assert client.get("/api/flow-board").status_code == 401
     assert client.get(
         "/api/flow-board", headers={"Authorization": "Bearer test-admin-token"}
     ).status_code == 401
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN")
 
 
-@pytest.mark.parametrize("legacy_override", [False, True])
-def test_seed_api_is_disabled_in_production(client, monkeypatch, legacy_override):
+def test_seed_api_is_disabled_in_production(client, monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("INDOFLOW_ADMIN_TOKEN", "test-admin-token")
-    if legacy_override:
-        monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")
-    else:
-        monkeypatch.delenv("ENABLE_PRODUCTION_SEED", raising=False)
+    monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")  # An old override that must stay without effect.
     seed_database = AsyncMock()
     monkeypatch.setattr(main, "seed_database", seed_database)
     response = client.post("/api/seed", headers={"Authorization": "Bearer test-admin-token"})
@@ -326,7 +309,6 @@ def test_seed_api_is_disabled_in_production(client, monkeypatch, legacy_override
     seed_database.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_seed_command_refuses_production_before_database_access(monkeypatch):
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("ENABLE_PRODUCTION_SEED", "true")
@@ -343,8 +325,6 @@ async def test_seed_command_refuses_production_before_database_access(monkeypatc
 
 
 def test_optimize_persists_comparable_schedules_without_mutating_work_orders(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
     invalid = client.post("/api/schedule/optimize", json={"objective_profile": "custom"})
     assert invalid.status_code == 422
@@ -923,8 +903,6 @@ def test_optimize_can_freeze_three_thousand_operations(client, monkeypatch):
 
 
 def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
     optimized = client.post("/api/schedule/optimize", json={"time_limit_seconds": 0.1})
     assert optimized.status_code == 200
@@ -941,6 +919,7 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
     assert response.status_code == 200, response.text
     result = response.json()
     assert len(result["gantt"]) > 0
+    assert result["scenario_inputs"]["down_resource_ids"] == ["CNC-3"]
     assert result["scenario_inputs"]["rush_order_ids"] == ["wo-0001"]
     for provenance in (result["provenance"]["reference"], result["provenance"]["scenario"]):
         assert provenance["objective_profile"] == "due_dates"
@@ -959,8 +938,6 @@ def test_scenario_validates_overrides_and_does_not_persist(client, monkeypatch):
 
 
 def test_prospective_order_promise_checks_capacity_without_persisting(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
     database_path = client.app.state.database_path
     with sqlite3.connect(database_path) as connection:
@@ -1145,8 +1122,6 @@ def test_production_event_import_validates_references_and_timezone(client):
 
 
 def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
     database_path = client.app.state.database_path
     with sqlite3.connect(database_path) as connection:
@@ -1221,8 +1196,6 @@ def test_simulation_keeps_locked_wip_and_excludes_quality_hold(client, monkeypat
 
 
 def test_incomplete_part_master_is_rejected_before_solver_runs(client, monkeypatch):
-    monkeypatch.delenv("INDOFLOW_API_TOKEN", raising=False)
-    monkeypatch.delenv("INDOFLOW_ADMIN_TOKEN", raising=False)
     assert client.post("/api/seed").status_code == 200
     database_path = client.app.state.database_path
     with sqlite3.connect(database_path) as connection:
