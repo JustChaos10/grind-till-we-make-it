@@ -1491,15 +1491,20 @@ async def _reconcile_erp_csv(
         locations = {}
         if plant and stage in selected_route:
             remaining_route = selected_route[selected_route.index(stage):]
+            # The lot has finished the stage before and has not left yet: the row repeats what is recorded.
+            waiting = bool(existing_order and (existing_order.stage_transfers or {}).get(stage)
+                           and (existing_order.current_stage, existing_order.plant) == (stage, plant))
             try:
-                if existing_order and existing_order.stage_transfers and existing_order.current_stage in selected_route:
+                if (not waiting and existing_order and existing_order.stage_transfers
+                        and existing_order.current_stage in selected_route):
                     previous_route = selected_route[selected_route.index(existing_order.current_stage):]
                     expected_plant = stage_plants(
                         existing_order.plant, previous_route, existing_order.stage_transfers
                     ).get(stage)
                     if expected_plant and expected_plant != plant:
                         raise ValueError(f"Work order must be reported at {expected_plant} for {stage}")
-                transfers = erp_transfers(row.get("stage_transfers"), remaining_route, plant, known_plants, existing_order)
+                transfers = erp_transfers(row.get("stage_transfers"), remaining_route, plant, known_plants,
+                                          existing_order, waiting=waiting)
                 locations = stage_plants(plant, remaining_route, transfers)
             except ValueError as exc:
                 errors.append(str(exc))

@@ -73,16 +73,23 @@ def normalize_transfers(transfers, remaining_route, plant, known_plants, *, allo
     return normalized or None
 
 
-def erp_transfers(raw, remaining_route, plant, known_plants, existing_order):
+def erp_transfers(raw, remaining_route, plant, known_plants, existing_order, *, waiting=False):
+    """The order's transfer plan after an ERP row. ``waiting`` marks a lot that has not left for its current stage."""
+    existing = getattr(existing_order, "stage_transfers", None) or {}
     if raw:
         try:
             transfers = json.loads(raw, object_pairs_hook=_unique_object)
         except (ValueError, RecursionError) as exc:
             raise ValueError("stage_transfers must be a JSON object with unique keys") from exc
+        current = remaining_route[0]
+        if waiting and transfers and isinstance(transfers, dict) and current.casefold() not in {
+                name.casefold() for name in transfers}:
+            # The column names future stages, so a new plan for them keeps the move that is still waiting.
+            transfers = {current: existing[current], **transfers}
     else:
-        existing = getattr(existing_order, "stage_transfers", None) or {}
-        transfers = {stage: existing[stage] for stage in remaining_route[1:] if stage in existing}
-    return normalize_transfers(transfers, remaining_route, plant, known_plants)
+        ahead = remaining_route if waiting else remaining_route[1:]
+        transfers = {stage: existing[stage] for stage in ahead if stage in existing}
+    return normalize_transfers(transfers, remaining_route, plant, known_plants, allow_pending=waiting)
 
 
 def _unique_object(pairs):
