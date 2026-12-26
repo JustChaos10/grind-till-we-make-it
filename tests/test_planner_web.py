@@ -345,7 +345,8 @@ def test_browser_admin_routes_keep_named_api_credentials_server_side(tmp_path):
             result = await receive()
             payload += result.get("body", b"")
             more = result.get("more_body", False)
-        calls.append((scope["path"], request["authorization"], payload, request.get("x-source-timestamp")))
+        calls.append((scope["method"], scope["path"], request["authorization"], payload,
+                      request.get("x-source-timestamp")))
         await JSONResponse({"ok": True})(scope, receive, send)
 
     origin = "https://planner.test"
@@ -376,10 +377,10 @@ def test_browser_admin_routes_keep_named_api_credentials_server_side(tmp_path):
         assert web.post(path, auth=planner_auth, json={}, headers={"Origin": origin}).status_code == 404
         assert web.post(path, auth=admin_auth, json={}, headers={"Origin": origin}).status_code == 200
     assert calls == [
-        (preview, f"Bearer {admin_token}", b"sku", timestamp),
-        (detail, f"Bearer {admin_token}", b'{"archived":false}', None),
-        ("/api/catalog", "Bearer planner-token", b"", None),
-        *((path, f"Bearer {admin_token}", b"{}", None) for path in posted),
+        ("POST", preview, f"Bearer {admin_token}", b"sku", timestamp),
+        ("PUT", detail, f"Bearer {admin_token}", b'{"archived":false}', None),
+        ("GET", "/api/catalog", "Bearer planner-token", b"", None),
+        *(("POST", path, f"Bearer {admin_token}", b"{}", None) for path in posted),
     ]
 
 

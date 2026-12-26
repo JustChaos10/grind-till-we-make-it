@@ -8,6 +8,7 @@ from main import lifespan
 
 
 def test_configured_limits_are_parsed():
+    assert solver.configured_solver_limits({}) == (solver.MAX_SOLVER_SECONDS, solver.CP_SAT_MODEL_UNIT_BUDGET)
     assert solver.configured_solver_limits({
         "INDOFLOW_MAX_SOLVER_SECONDS": "10", "INDOFLOW_CP_SAT_MODEL_BUDGET": "90000",
     }) == (10.0, 90_000)
