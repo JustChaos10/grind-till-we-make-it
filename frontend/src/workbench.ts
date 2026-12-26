@@ -27,6 +27,7 @@ import {
   samePlacement,
   togglePinGroup,
 } from './appHelpers'
+import { randomId } from './randomId'
 import type {
   Board,
   ObjectiveProfile,
@@ -523,7 +524,7 @@ export function useWorkbench() {
     scheduleRequestInFlight.current = true
     const submittedSnapshot = pendingOptimizationRevision.current ?? snapshotRevision.current
     pendingOptimizationRevision.current = submittedSnapshot
-    const key = pendingOptimizationKey.current ?? crypto.randomUUID()
+    const key = pendingOptimizationKey.current ?? randomId()
     pendingOptimizationKey.current = key
     navigateTo('optimizer')
     setBusy('optimize')
@@ -614,9 +615,7 @@ export function useWorkbench() {
       let headers: Record<string, string> | undefined
       if (saveName) {
         const key =
-          pendingScenarioSave.current?.body === body
-            ? pendingScenarioSave.current.key
-            : crypto.randomUUID()
+          pendingScenarioSave.current?.body === body ? pendingScenarioSave.current.key : randomId()
         pendingScenarioSave.current = { body, key }
         headers = { 'Idempotency-Key': key }
       }

@@ -10,6 +10,8 @@ from contextlib import closing
 from alembic.config import Config
 from alembic.script import ScriptDirectory
 
+from scripts.verify_postgres_recovery import ALL_TABLES
+
 
 def test_fresh_database_migrates_to_head(tmp_path):
     database_path = tmp_path / "migration-check.db"
@@ -33,6 +35,8 @@ def test_fresh_database_migrates_to_head(tmp_path):
     assert "resource_utilization_windows" in tables
     assert "schedule_lifecycle_events" in tables
     assert {"plan_decisions", "production_events"} <= tables
+    # The PostgreSQL recovery check compares exactly these tables, so a new migration must add its own.
+    assert {name for name in tables if not name.startswith("sqlite_")} == {*ALL_TABLES, "alembic_version"}
     with sqlite3.connect(database_path) as connection:
         resource_columns = {row[1] for row in connection.execute("PRAGMA table_info(resources)")}
         part_columns = {row[1] for row in connection.execute("PRAGMA table_info(parts)")}
