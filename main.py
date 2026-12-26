@@ -302,6 +302,8 @@ class FlowBoardResponse(StrictModel):
     due_within_72h: int = 0
     due_next: list[DueOrder] = []
     needs_decision: NeedsDecision | None = None
+    # The body of GET /api/factory/metadata, so the page needs no third request.
+    dataset: dict | None = None
 
 
 class FreezeWindow(StrictModel):
@@ -2162,8 +2164,10 @@ async def flow_board(session: AsyncSession = Depends(get_session)) -> FlowBoardR
             ))
     active = [order for order in open_orders if order.status.upper() not in UNSCHEDULABLE_ORDER_STATUSES]
     due_next = sorted(active, key=lambda order: (order.due_date_hours, order.wo_number))
-    decisions = await build_exceptions(session, resources, open_orders)
+    dataset = await factory_import.dataset_metadata(session)
+    decisions = await build_exceptions(session, resources, open_orders, dataset_type=dataset["dataset_type"])
     return FlowBoardResponse(
+        dataset=dataset,
         total_wip_orders=total,
         orders_on_hold=total - len(active),
         due_within_72h=sum(order.due_date_hours <= 72 for order in active),

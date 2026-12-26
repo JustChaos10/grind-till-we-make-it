@@ -388,7 +388,11 @@ const responseValidators: Record<string, (value: unknown) => boolean> = {
         number(decisions.total) &&
         kindCounts(decisions.counts_by_kind) &&
         list(decisions.items, exceptionItem),
-    )(value.needs_decision),
+    )(value.needs_decision) &&
+    optional(
+      (dataset) =>
+        record(dataset) && string(dataset.dataset_type) && typeof dataset.seed_safe === 'boolean',
+    )(value.dataset),
   '/api/exceptions': (value) =>
     record(value) &&
     number(value.total) &&
