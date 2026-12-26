@@ -121,11 +121,13 @@ Some demo `resource.id` values include `F-1`, `F-2`, `F-3`, `F-4` (sintering) an
 
 ## D. `POST /api/schedule/optimize`
 
-Request currently defined by strict Pydantic model:
+Example request accepted by the strict Pydantic model:
 
 ```json
 {"time_limit_seconds": 3}
 ```
+
+The request also accepts `objective_profile`, `pin_operation_ids`, and `freeze_window`. Use pins or a freeze window, not both; see [Operation pins](#operation-pins).
 
 Valid interval: `0.1 <= time_limit_seconds <= 60`; default 5. The CP-SAT search itself is capped at 1.8 seconds by default (`MAX_SOLVER_SECONDS` in `solver.py`) to leave time for model construction and serialization. Operators can raise the cap with `INDOFLOW_MAX_SOLVER_SECONDS` (0.5 to 60) and the CP-SAT model-size budget with `INDOFLOW_CP_SAT_MODEL_BUDGET` (1,000 to 300,000; default 30,000; larger models use dispatch). Startup fails unless `INDOFLOW_SOLVE_DEADLINE_SECONDS` (default 30) is at least `12 × cap + 5`, because a scenario runs two solves and a deterministic solve may take six times the cap. With `INDOFLOW_DETERMINISTIC_SEARCH=true` it must be at least `30 × cap + 5`, because a goal comparison runs five solves. `solver_config.time_limit_seconds` in provenance reports the effective limit. When the proposed plan comes from an earlier search of the same inputs, its provenance has `reused: true` and `solved_at` (UTC); `captured_at` is still this request, and `solve_elapsed_ms` is the time of the original search. The API may return HTTP 409 for an empty factory, HTTP 422 on scheduler/constraint errors. It computes baseline and proposed schedule and saves both schedule versions, but **does not update source orders' quantity, stage, due date or status**.
 
@@ -333,7 +335,7 @@ type SeedResponse = {
 
 At inspected revision, seed creates **18 resources, 50 parts, 150 work orders** with reproducible random seed. It deletes existing `ScheduledOperation`, `ScheduleVersion`, `WorkOrder`, `Part`, `Resource` rows. It is safe only for a **dedicated local demo DB** deliberately selected in the backend environment. It is NOT a harmless refresh action.
 
-`POST /api/import/erp-csv` requires administrator access and a CSV request body. It returns `imported`, `rejected`, `rejected_rows`; validation can reject individual records. **Never implement a public browser upload that exposes an administrator bearer token.** Treat UI import as blocked pending approved secure server-side integration.
+`POST /api/import/erp-csv` requires administrator access and a CSV request body. It returns `imported`, `rejected`, `rejected_rows`; validation can reject individual records. **Never implement a public browser upload that exposes an administrator bearer token.** Factory administration provides an ERP CSV import flow with preview and confirmation.
 
 Site-defined stages use the canonical form `Site: CODE` in resources, the ERP order's current stage and part route, schedule rows, and observed queue history. A new SKU supplies a JSON map of minutes per part in `site_cycle_times_mins`. Each remaining site step requires a qualified resource at its assigned plant. The flow board lists the stages as separate queues because the route can vary by SKU.
 
