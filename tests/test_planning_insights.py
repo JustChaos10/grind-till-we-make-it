@@ -147,6 +147,27 @@ def test_plan_decisions_record_reason_and_signed_in_name(client, monkeypatch):
                        headers=reviewer).status_code == 403
 
 
+def test_a_repeated_decision_is_saved_once(client):
+    assert client.post('/api/seed').status_code == 200
+    comparison = client.post('/api/schedule/optimize', json={'time_limit_seconds': 0.1}).json()['comparison']
+    path = f"/api/schedules/{comparison['optimized']['schedule_version_id']}/decisions"
+
+    def decide(decision, reason, name='alex'):
+        response = client.post(path, json={'decision': decision, 'reason': reason},
+                               headers={'X-IndoFlow-User': name})
+        assert response.status_code == 201, response.text
+        return response.json()
+
+    first = decide('accepted', 'Approved after review')
+    assert decide('accepted', 'Approved after review') == first
+    assert len(client.get(path).json()['decisions']) == 1
+    decide('accepted', 'Checked again')
+    decide('accepted', 'Checked again', 'sam')
+    decide('rejected', 'Checked again', 'sam')
+    decide('accepted', 'Checked again', 'sam')
+    assert len(client.get(path).json()['decisions']) == 5
+
+
 def test_gateway_forwards_only_its_own_signed_in_name(tmp_path):
     (tmp_path / 'index.html').write_text('<html></html>')
     seen = []

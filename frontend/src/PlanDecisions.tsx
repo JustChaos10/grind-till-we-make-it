@@ -64,7 +64,8 @@ function DecisionLog({ scheduleId, canDecide }: { scheduleId: string; canDecide:
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ decision, reason: reason.trim() }),
       })
-      setDecisions((current) => [...(current ?? []), saved])
+      // A repeated save answers with the entry that may already be listed.
+      setDecisions((current) => [...(current ?? []).filter((item) => item.id !== saved.id), saved])
       setDecision(null)
       setReason('')
       setAdding(false)
